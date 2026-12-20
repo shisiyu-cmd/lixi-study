@@ -73,17 +73,17 @@ export function QuestionBlock({
 
         {item.figure_svg &&
           (isStudentSheet ? (
-            <div className="mx-auto py-1.5 text-center" style={{ width: figWidth, maxWidth: '100%' }}>
+            <div className="mx-auto py-0.5 text-center" style={{ width: figWidth, maxWidth: '100%' }}>
               <div
                 className="w-full [&_svg]:block [&_svg]:w-full [&_svg]:h-auto"
                 dangerouslySetInnerHTML={{ __html: item.figure_svg }}
               />
               {item.figure_caption && (
-                <div className="text-[11px] text-slate-500 mt-1 font-sans">{item.figure_caption}</div>
+                <div className="text-[10.5px] text-slate-500 mt-0.5 font-sans">{item.figure_caption}</div>
               )}
             </div>
           ) : (
-            <div className="mx-auto py-1 font-sans flex justify-center">
+            <div className="mx-auto py-0.5 font-sans flex justify-center">
               <VectorFigure svg={item.figure_svg} caption={item.figure_caption} maxWidthPx={figWidth} />
             </div>
           ))}

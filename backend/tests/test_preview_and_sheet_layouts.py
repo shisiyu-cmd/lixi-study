@@ -231,7 +231,14 @@ def test_adaptive_figure_sizing_tiers_and_exports():
     svg_s, cap_s = build_question_figure("SP-10", "闭合电路", figure_spec=standard_spec)
     svg_d, cap_d = build_question_figure(None, "", figure_spec=detailed_spec)
 
+    svg_ell, cap_ell = build_question_figure("SM-15", "椭圆的长半轴长为 6，半焦距为 3，求椭圆的离心率。")
+    svg_cube, cap_cube = build_question_figure("SM-12", "在棱长为 2 的正方体 ABCD-A1B1C1D1 中，求点 B 到平面 AB1C 的距离的平方。")
+
     assert classify_figure_tier(compact_spec, svg_c, cap_c) == "compact"
+    assert classify_figure_tier({"type": "ellipse_conic"}, svg_ell, cap_ell) == "compact"
+    assert classify_figure_tier({"type": "solid_coords"}, svg_cube, cap_cube) == "compact"
+    assert classify_figure_tier(None, svg_ell, "图：椭圆与焦点示意图") == "compact"
+    assert classify_figure_tier(None, svg_cube, cap_cube) == "compact"
     assert classify_figure_tier(standard_spec, svg_s, cap_s) == "standard"
     assert classify_figure_tier(detailed_spec, svg_d, cap_d) == "detailed"
     # Fallback without figure_spec still recognizes dense instrument vs simple sketch
@@ -239,6 +246,12 @@ def test_adaptive_figure_sizing_tiers_and_exports():
     assert classify_figure_tier(None, svg_c, cap_c) == "compact"
     # Explicit override respected
     assert classify_figure_tier({"type": "triangle", "size": "detailed"}, svg_c, cap_c) == "detailed"
+
+    # Tall / square SVGs are height-capped narrower than wide SVGs of the same tier
+    tall_svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"></svg>'
+    wide_svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 190"></svg>'
+    assert figure_width_pct("compact", "a4_single", tall_svg) < figure_width_pct("compact", "a4_single", wide_svg)
+    assert figure_width_mm("compact", 165.5, "a4_single", tall_svg) < figure_width_mm("compact", 165.5, "a4_single", wide_svg)
 
     # Percentages & mm strictly increase compact < standard < detailed on all layouts
     for layout in ("a4_single", "a4_double", "a3_double"):
@@ -291,7 +304,7 @@ def test_adaptive_figure_sizing_tiers_and_exports():
     widths_mm = [round(sh.width / 36000, 1) for sh in doc.inline_shapes]
     assert len(widths_mm) == 3
     assert widths_mm[0] < widths_mm[1] < widths_mm[2], widths_mm
-    assert widths_mm[0] <= 66.0 and widths_mm[2] >= 105.0, widths_mm
+    assert widths_mm[0] <= 48.0 and widths_mm[2] >= 84.0, widths_mm
 
     # Real Typst PDF compiles cleanly and compact figure occupies noticeably less width than detailed figure
     def _ink_span_px(svg_markup: str, tier: str) -> int:
@@ -305,8 +318,8 @@ def test_adaptive_figure_sizing_tiers_and_exports():
             pg.render(scale=1.5)
         ) as bm:
             img = bm.to_pil().convert("L")
-            # Sample band containing the figure below header/question line
-            band = img.crop((int(img.width * 0.14), int(img.height * 0.34), int(img.width * 0.90), int(img.height * 0.65)))
+            # Sample band below header and question-1 text line (compact figures finish above 34% height)
+            band = img.crop((int(img.width * 0.14), int(img.height * 0.27), int(img.width * 0.90), int(img.height * 0.65)))
             bbox = band.point(lambda p: 0 if p > 240 else 255).getbbox()
             assert bbox is not None
             return bbox[2] - bbox[0]

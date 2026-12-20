@@ -508,7 +508,7 @@ def compile_exam_typst_pdf(
                     line["svg"],
                     line.get("caption", ""),
                 )
-                width_pct = figure_width_pct(fig_tier, layout)
+                width_pct = figure_width_pct(fig_tier, layout, line["svg"])
                 question.append(f'#align(center)[#image("{fname}", width: {width_pct}%, height: auto)]')
                 if line.get("caption"):
                     question.append(
@@ -844,7 +844,7 @@ def build_word_docx(
                 item["figure_svg"],
                 item.get("figure_caption", ""),
             )
-            target_mm = figure_width_mm(fig_tier, column_mm, layout)
+            target_mm = figure_width_mm(fig_tier, column_mm, layout, item["figure_svg"])
             png_bytes = svg_to_png_bytes(item["figure_svg"], width_pt=max(200, int(round(target_mm * 3.2))))
             if png_bytes:
                 img_p = document.add_paragraph()

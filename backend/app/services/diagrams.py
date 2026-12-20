@@ -2073,11 +2073,18 @@ COMPACT_FIGURE_TYPES: frozenset[str] = frozenset({
     "inverse_k",
     "parabola",
     "parabola_conic",
+    "ellipse_conic",
+    "solid_coords",
+    "solid_geometry",
     "pendulum",
     "block_pull",
+    "circular_motion",
+    "projectile",
+    "refraction",
     "organic_skeletal",
     "buoyancy",
     "ecosystem_pyramid",
+    "population_curve",
     "vt_graph",
 })
 
@@ -2099,6 +2106,10 @@ DETAILED_FIGURE_TYPES: frozenset[str] = frozenset({
 _SVG_TEXT_RE = re.compile(r"<text\b", re.IGNORECASE)
 _SVG_SHAPE_RE = re.compile(r"<(?:line|path|circle|rect|polygon|ellipse|polyline)\b", re.IGNORECASE)
 _SVG_IMAGE_RE = re.compile(r"<image\b", re.IGNORECASE)
+_SVG_VIEWBOX_RE = re.compile(
+    r'\bviewBox=["\']\s*[+-]?\d+(?:\.\d+)?[\s,]+[+-]?\d+(?:\.\d+)?[\s,]+(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)\s*["\']',
+    re.IGNORECASE,
+)
 _SVG_DIM_W_RE = re.compile(r'\bwidth=["\'](\d+(?:\.\d+)?)', re.IGNORECASE)
 _SVG_DIM_H_RE = re.compile(r'\bheight=["\'](\d+(?:\.\d+)?)', re.IGNORECASE)
 
@@ -2109,7 +2120,25 @@ _DETAILED_CAPTION_HINTS = (
 )
 _COMPACT_CAPTION_HINTS = (
     "键线式", "单摆", "切线", "反比例", "金字塔", "v-t", "圆心到直线", "直角三角形",
+    "椭圆", "正方体", "长方体", "建系", "立体几何", "平抛", "圆周运动", "折射", "种群",
 )
+
+
+def _svg_aspect_ratio(svg: str = "") -> float:
+    """Return width/height aspect ratio of an SVG/embedded image, defaulting to 340/190."""
+    markup = svg or ""
+    mv = _SVG_VIEWBOX_RE.search(markup)
+    if mv:
+        w, h = float(mv.group(1)), float(mv.group(2))
+        if w > 0 and h > 0:
+            return max(0.55, min(3.2, w / h))
+    mw = _SVG_DIM_W_RE.search(markup)
+    mh = _SVG_DIM_H_RE.search(markup)
+    if mw and mh:
+        w, h = float(mw.group(1)), float(mh.group(1))
+        if w > 0 and h > 0:
+            return max(0.55, min(3.2, w / h))
+    return 340.0 / 190.0
 
 
 def classify_figure_tier(
@@ -2134,7 +2163,7 @@ def classify_figure_tier(
         h = float(mh.group(1)) if mh else 220.0
         if w >= 420 or (h > 0 and w / h >= 1.9):
             return "detailed"
-        if w <= 250:
+        if w <= 260:
             return "compact"
         return "standard"
 
@@ -2145,7 +2174,7 @@ def classify_figure_tier(
     if fig_type in DETAILED_FIGURE_TYPES:
         return "detailed"
     if fig_type in COMPACT_FIGURE_TYPES:
-        return "standard" if (n_texts >= 15 or n_shapes >= 34) else "compact"
+        return "standard" if (n_texts >= 16 or n_shapes >= 36) else "compact"
     if fig_type in FIGURE_TYPES:
         if n_texts >= 14 or n_shapes >= 36 or any(k in cap for k in _DETAILED_CAPTION_HINTS):
             return "detailed"
@@ -2159,19 +2188,48 @@ def classify_figure_tier(
     return "standard"
 
 
-def figure_width_pct(tier: str | None, layout: str = "a4_single") -> int:
-    """Column-relative Typst image width (%) adapted to visual detail density and column width."""
+def figure_max_height_mm(tier: str | None, layout: str = "a4_single") -> float:
+    """Vertical height cap in mm so square/tall diagrams never dominate half a page."""
     t = tier if tier in ("compact", "standard", "detailed") else "standard"
     if layout == "a4_double":
-        return {"compact": 64, "standard": 80, "detailed": 95}[t]
-    return {"compact": 38, "standard": 50, "detailed": 68}[t]
+        return {"compact": 26.0, "standard": 35.0, "detailed": 48.0}[t]
+    return {"compact": 30.0, "standard": 42.0, "detailed": 56.0}[t]
 
 
-def figure_width_mm(tier: str | None, column_mm: float, layout: str = "a4_double") -> float:
-    """Physical Word (.docx) image width in mm adapted to visual detail density and column width."""
+def figure_width_pct(tier: str | None, layout: str = "a4_single", svg: str = "") -> int:
+    """Column-relative Typst image width (%) adapted to visual detail density, column width, and aspect ratio."""
     t = tier if tier in ("compact", "standard", "detailed") else "standard"
     if layout == "a4_double":
-        target = {"compact": 50.0, "standard": 64.0, "detailed": 74.0}[t]
-        return min(target, max(36.0, column_mm - 3.0))
-    target = {"compact": 64.0, "standard": 84.0, "detailed": 116.0}[t]
-    return min(target, max(48.0, column_mm - 4.0))
+        base_pct = {"compact": 54, "standard": 68, "detailed": 86}[t]
+        col_mm = 78.0
+    elif layout == "a3_double":
+        base_pct = {"compact": 26, "standard": 35, "detailed": 50}[t]
+        col_mm = 181.0
+    else:
+        base_pct = {"compact": 28, "standard": 38, "detailed": 54}[t]
+        col_mm = 165.5
+    if not svg:
+        return base_pct
+    aspect = _svg_aspect_ratio(svg)
+    max_w_by_h = figure_max_height_mm(t, layout) * aspect
+    cap_pct = int(round((max_w_by_h / col_mm) * 100.0))
+    floor_pct = 36 if layout == "a4_double" else 18
+    return max(floor_pct, min(base_pct, cap_pct))
+
+
+def figure_width_mm(tier: str | None, column_mm: float, layout: str = "a4_double", svg: str = "") -> float:
+    """Physical Word (.docx) image width in mm adapted to visual detail density, column width, and aspect ratio."""
+    t = tier if tier in ("compact", "standard", "detailed") else "standard"
+    if layout == "a4_double":
+        target = {"compact": 42.0, "standard": 53.0, "detailed": 67.0}[t]
+        floor_mm = 30.0
+        capped = min(target, max(floor_mm, column_mm - 3.0))
+    else:
+        target = {"compact": 46.0, "standard": 63.0, "detailed": 89.0}[t]
+        floor_mm = 34.0
+        capped = min(target, max(floor_mm, column_mm - 4.0))
+    if not svg:
+        return capped
+    aspect = _svg_aspect_ratio(svg)
+    max_w_by_h = figure_max_height_mm(t, layout) * aspect
+    return max(floor_mm, min(capped, round(max_w_by_h, 1)))

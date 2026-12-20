@@ -17,11 +17,18 @@ const COMPACT_FIGURE_TYPES = new Set([
   'inverse_k',
   'parabola',
   'parabola_conic',
+  'ellipse_conic',
+  'solid_coords',
+  'solid_geometry',
   'pendulum',
   'block_pull',
+  'circular_motion',
+  'projectile',
+  'refraction',
   'organic_skeletal',
   'buoyancy',
   'ecosystem_pyramid',
+  'population_curve',
   'vt_graph',
 ])
 
@@ -68,7 +75,35 @@ const COMPACT_CAPTION_HINTS = [
   'v-t',
   '圆心到直线',
   '直角三角形',
+  '椭圆',
+  '正方体',
+  '长方体',
+  '建系',
+  '立体几何',
+  '平抛',
+  '圆周运动',
+  '折射',
+  '种群',
 ]
+
+function svgAspectRatio(markup: string): number {
+  const mv = markup.match(
+    /\bviewBox=["']\s*[+-]?\d+(?:\.\d+)?[\s,]+[+-]?\d+(?:\.\d+)?[\s,]+(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)\s*["']/i,
+  )
+  if (mv) {
+    const w = Number(mv[1])
+    const h = Number(mv[2])
+    if (w > 0 && h > 0) return Math.max(0.55, Math.min(3.2, w / h))
+  }
+  const mw = markup.match(/\bwidth=["'](\d+(?:\.\d+)?)/i)
+  const mh = markup.match(/\bheight=["'](\d+(?:\.\d+)?)/i)
+  if (mw && mh) {
+    const w = Number(mw[1])
+    const h = Number(mh[1])
+    if (w > 0 && h > 0) return Math.max(0.55, Math.min(3.2, w / h))
+  }
+  return 340 / 190
+}
 
 export function classifyFigureTier(
   item: Pick<PaperItem, 'figure_spec' | 'figure_svg' | 'figure_caption'>,
@@ -86,7 +121,7 @@ export function classifyFigureTier(
     const w = mw ? Number(mw[1]) : 360
     const h = mh ? Number(mh[1]) : 220
     if (w >= 420 || (h > 0 && w / h >= 1.9)) return 'detailed'
-    if (w <= 250) return 'compact'
+    if (w <= 260) return 'compact'
     return 'standard'
   }
 
@@ -96,7 +131,7 @@ export function classifyFigureTier(
 
   if (DETAILED_FIGURE_TYPES.has(figType)) return 'detailed'
   if (COMPACT_FIGURE_TYPES.has(figType)) {
-    return nTexts >= 15 || nShapes >= 34 ? 'standard' : 'compact'
+    return nTexts >= 16 || nShapes >= 36 ? 'standard' : 'compact'
   }
   if (figType) {
     if (nTexts >= 14 || nShapes >= 36 || DETAILED_CAPTION_HINTS.some((k) => cap.includes(k))) {
@@ -122,14 +157,23 @@ export function figureWidthPx(
   const colW = paperSpec(layout).columnWidth
   const pct =
     layout === 'a4_double'
-      ? { compact: 0.64, standard: 0.8, detailed: 0.95 }[tier]
-      : { compact: 0.38, standard: 0.5, detailed: 0.68 }[tier]
-  const target = Math.round(colW * pct)
+      ? { compact: 0.54, standard: 0.68, detailed: 0.86 }[tier]
+      : layout === 'a3_double'
+        ? { compact: 0.26, standard: 0.35, detailed: 0.5 }[tier]
+        : { compact: 0.28, standard: 0.38, detailed: 0.54 }[tier]
   const markup = item.figure_svg || ''
+  const maxHeightPx =
+    layout === 'a4_double'
+      ? { compact: 98, standard: 132, detailed: 181 }[tier]
+      : { compact: 113, standard: 158, detailed: 212 }[tier]
+  const aspect = svgAspectRatio(markup)
+  const floorPx = layout === 'a4_double' ? 112 : 126
+  const heightCapped = Math.round(maxHeightPx * aspect)
+  const target = Math.max(floorPx, Math.min(Math.round(colW * pct), heightCapped))
   if (/<image\b/i.test(markup)) {
     const mw = markup.match(/\bwidth=["'](\d+(?:\.\d+)?)/i)
     const natW = mw ? Number(mw[1]) : 0
-    if (natW > 0) return Math.min(target, Math.max(180, Math.round(natW * 1.35)))
+    if (natW > 0) return Math.min(target, Math.max(150, Math.round(natW * 1.25)))
   }
   return target
 }
