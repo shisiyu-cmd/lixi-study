@@ -1,6 +1,18 @@
-# 理析学情 · 第七版（1.0.0 全能力对齐版）
+# 理析学情（LixiStudy · v1.1.0）
 
-面向个人家教和学校班级的全功能商业级三端学情诊断与中高考出卷平台。后端支持 FastAPI + SQLAlchemy（单机 SQLite 及生产级 PostgreSQL 16/pgvector + Redis 编排），前端为 React + TypeScript + Vite + Tailwind + 同步微信小程序端。原始总览规范见 [ARCHITECTURE_SPEC_FOR_GPT.md](./ARCHITECTURE_SPEC_FOR_GPT.md)，本轮 Phase 1–6 交付规格见 [NEXT_PHASE_EXECUTION_SPEC_FOR_GPT.md](./NEXT_PHASE_EXECUTION_SPEC_FOR_GPT.md)。
+面向个人家教和学校班级的初高中数理化生全功能三端学情诊断、教材知识图谱、智能出卷与 Windows 桌面工作台。后端采用 FastAPI + SQLAlchemy（单机 SQLite 与生产级 PostgreSQL 16/pgvector + Redis 编排），前端采用 React + TypeScript + Vite + Tailwind，并同步提供 Windows WebView2 原生桌面端与微信小程序端。
+
+> **开源与隐私说明**：本项目以 [MIT License](./LICENSE) 开源。仓库**不包含**任何 API Key、`.env`、学生档案、原卷图片或真实数据库；首次运行请复制 `backend/.env.example` 为 `backend/.env` 后在本机填写所需配置。
+
+## v1.1.0 核心升级（桌面工作台 · 多模型接入 · 液态玻璃交互）
+
+- **现代桌面工作台与视觉重构**：Windows WebView2 桌面端支持 DWM 融合标题栏、窗口状态与多标签恢复、退出未保存保护、30 步撤销/重做、右侧题目属性检查器、印前指纹校验、后台任务持久化、双屏教学投屏（自动脱敏答案与学生隐私）以及完整离线备份/校验/回滚安装脚本；顶部主功能入口收拢至统一的液态玻璃「设置」弹层，左侧导航支持平滑折叠（`Ctrl+B`）。
+- **多供应商 AI 模型动态接入与密钥隔离**：内置 9 家主流 OpenAI 兼容视觉/推理供应商目录（阿里百炼 DashScope、智谱 GLM、硅基流动、火山方舟、Moonshot、DeepSeek、Google Gemini、OpenAI、OpenRouter），支持按供应商隔离配置密钥、在线拉取可用模型列表，并带有 SSRF 白名单防护。
+- **严谨梯度出卷与出版级 A4/A3 预览**：强制按低年级到高年级、基础到压轴梯度组卷并锁定位点，单题换题严格限定同一知识点；支持 A4 单栏/双栏、A3 横向双栏翻页预览、配套矢量答题卡以及按复杂度自适应题图缩放。
+
+## 历史总览（1.0.0 全能力基线）
+
+原始总览规范见 [ARCHITECTURE_SPEC_FOR_GPT.md](./ARCHITECTURE_SPEC_FOR_GPT.md)，Phase 1–6 交付规格见 [NEXT_PHASE_EXECUTION_SPEC_FOR_GPT.md](./NEXT_PHASE_EXECUTION_SPEC_FOR_GPT.md)，桌面工作台升级方案见 [DESKTOP_UPGRADE_PLAN.md](./DESKTOP_UPGRADE_PLAN.md)。
 
 ## Windows 桌面版
 

@@ -9,8 +9,17 @@ venv/
 # Environment & Secrets
 .env
 .env.local
+**/.env
+**/.env.*
+!**/.env.example
 backend/.env
 frontend/.env
+ocr-sidecar/.env
+recognition.env
+recognition.path
+*.dpapi
+*.lnk
+window-settings.json
 
 # Local Database & Uploads
 backend/data/
@@ -21,6 +30,7 @@ backend/uploads/
 # Node / Frontend
 node_modules/
 frontend/dist/
+frontend/dist-desktop/
 frontend/.vite/
 *.log
 
