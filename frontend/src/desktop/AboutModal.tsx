@@ -21,6 +21,7 @@ export interface BuildInfoData {
 }
 
 const SHORTCUTS = [
+  { keys: 'Ctrl + B', desc: '平滑收起 / 展开左侧导航边栏' },
   { keys: 'Ctrl + K', desc: '打开全局命令面板，快速跳转或执行操作' },
   { keys: 'Ctrl + N', desc: '新建一份空白仅出卷草稿' },
   { keys: 'Ctrl + O', desc: '打开最近文档与可恢复草稿列表' },

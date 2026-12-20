@@ -43,48 +43,48 @@ export function StatusBar({
   return (
     <footer
       aria-label="工作台状态栏"
-      className="no-print hidden md:flex items-center justify-between gap-3 sticky bottom-0 z-20 h-8 px-4 border-t border-slate-200/90 bg-slate-900 text-slate-200 text-xs select-none"
+      className="no-print hidden md:flex items-center justify-between gap-3 sticky bottom-0 z-20 h-8 px-4 border-t border-slate-200/80 bg-white/85 backdrop-blur-md text-slate-600 text-xs select-none"
     >
-      <div className="flex items-center gap-3 min-w-0">
-        <span className="inline-flex items-center gap-1.5 font-medium text-teal-200 shrink-0">
+      <div className="flex items-center gap-2.5 min-w-0">
+        <span className="inline-flex items-center gap-1.5 font-medium text-teal-800 shrink-0">
           <span className={`w-2 h-2 rounded-full ${dotColor}`} />
           {runtimeMode === 'desktop' ? '本机服务就绪' : '浏览器模式'}
         </span>
-        <span className="text-slate-600">·</span>
-        <span className="truncate text-slate-300" role="status" aria-live="polite">
+        <span className="text-slate-300">·</span>
+        <span className="truncate text-slate-500" role="status" aria-live="polite">
           {saveDetail}
         </span>
         {saveState === 'error' && onRetrySave && (
           <button
             type="button"
             onClick={onRetrySave}
-            className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-200 hover:bg-rose-500/35 font-medium transition-colors"
+            className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 font-medium transition-colors"
           >
             重试保存
           </button>
         )}
         {presentationOpen && (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-500/20 text-teal-200 font-medium">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200/80 font-medium">
             <Layers className="w-3 h-3" />
             副屏讲解中
           </span>
         )}
       </div>
 
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="flex items-center gap-1 shrink-0">
         <button
           type="button"
           onClick={onOpenTasks}
-          className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full hover:bg-white/10 text-slate-200 transition-colors"
+          className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition-colors"
         >
-          <Activity className={`w-3 h-3 ${activeTasksCount > 0 ? 'text-sky-300 animate-pulse' : 'text-slate-400'}`} />
+          <Activity className={`w-3 h-3 ${activeTasksCount > 0 ? 'text-sky-600 animate-pulse' : 'text-slate-400'}`} />
           <span>任务{activeTasksCount > 0 ? ` ${activeTasksCount}` : ''}</span>
         </button>
 
         <button
           type="button"
           onClick={onOpenExports}
-          className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full hover:bg-white/10 text-slate-200 transition-colors"
+          className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition-colors"
         >
           <Download className="w-3 h-3 text-slate-400" />
           <span>导出{exportCount > 0 ? ` ${exportCount}` : ''}</span>
@@ -93,17 +93,17 @@ export function StatusBar({
         <button
           type="button"
           onClick={onOpenCommandPalette}
-          className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-slate-100 transition-colors"
+          className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-100/90 hover:bg-teal-50 text-slate-700 hover:text-teal-900 border border-slate-200/70 transition-colors"
         >
-          <Search className="w-3 h-3 text-teal-300" />
+          <Search className="w-3 h-3 text-teal-700" />
           <span>命令</span>
-          <kbd className="font-mono text-[10px] text-slate-300">Ctrl+K</kbd>
+          <kbd className="font-mono text-[10px] text-slate-500">Ctrl+K</kbd>
         </button>
 
         <button
           type="button"
           onClick={onOpenAbout}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full hover:bg-white/10 text-slate-400 hover:text-slate-100 transition-colors font-mono text-[11px]"
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full hover:bg-slate-100 text-slate-400 hover:text-slate-800 transition-colors font-mono text-[11px]"
           title="查看版本与构建信息"
         >
           <Info className="w-3 h-3" />

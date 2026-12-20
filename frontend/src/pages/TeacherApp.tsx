@@ -13,7 +13,8 @@ import {
   LayoutDashboard,
   ListChecks,
   LogOut,
-  Search,
+  PanelLeftClose,
+  PanelLeftOpen,
   Smartphone,
   Users,
 } from 'lucide-react'
@@ -22,10 +23,12 @@ import { AboutModal, type BuildInfoData } from '../desktop/AboutModal'
 import {
   clearExportHistory,
   closePresentationWindow,
+  hasNativeWebView,
   initDesktopBridge,
   onDesktopCommand,
   onDownloadState,
   onPresentationState,
+  requestServiceRestart,
   syncEditorState,
   useDesktopShell,
   useExportHistory,
@@ -37,6 +40,7 @@ import { ExportHistoryModal } from '../desktop/ExportHistoryModal'
 import { DesktopCloseGuardModal, useLeaveGuardSummary } from '../desktop/leaveGuard'
 import { PresentationModal } from '../desktop/PresentationModal'
 import { RecentDocsModal } from '../desktop/RecentDocsModal'
+import { SettingsMenu } from '../desktop/SettingsMenu'
 import { StatusBar, type SaveIndicatorState } from '../desktop/StatusBar'
 import { TaskCenterModal } from '../desktop/TaskCenterModal'
 import { WorkspaceTabs } from '../desktop/WorkspaceTabs'
@@ -101,6 +105,24 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
   const [examId, chooseExam] = useState<number>(),
     [reviewId, chooseReview] = useState<number>()
   const [menuOpen, showMenu] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('lixi_sidebar_collapsed') === '1'
+    } catch {
+      return false
+    }
+  })
+  const toggleSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem('lixi_sidebar_collapsed', next ? '1' : '0')
+      } catch {
+        // ignore storage errors
+      }
+      return next
+    })
+  }, [])
   const [studioEntry, setStudioEntry] = useState(0)
   const modified = useRef(false)
   const [pendingNav, setPendingNav] = useState<NavTab | null>(null)
@@ -545,6 +567,14 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
         run: () => navigate('ai'),
       },
       {
+        id: 'sidebar.toggle',
+        label: sidebarCollapsed ? '展开左侧边栏' : '收起左侧边栏',
+        category: '视图',
+        shortcut: 'Ctrl+B',
+        keywords: ['侧栏', '折叠', '收起', 'sidebar'],
+        run: toggleSidebar,
+      },
+      {
         id: 'help.shortcuts',
         label: '查看键盘快捷键说明',
         category: '帮助',
@@ -570,6 +600,8 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
       openPresentationForCurrent,
       studioMetaTick,
       toast,
+      sidebarCollapsed,
+      toggleSidebar,
     ],
   )
 
@@ -671,21 +703,37 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
 
   return (
     <div className="min-h-screen flex bg-[var(--bg-canvas)]">
-      {/* Sidebar */}
-      <aside className="no-print w-60 shrink-0 sticky top-0 h-dvh bg-slate-50 border-r border-slate-200/90 hidden md:flex flex-col justify-between">
-        <div className="overflow-y-auto">
-          <div className="px-5 py-4 border-b border-slate-100">
-            <div className="flex items-center gap-2.5 text-slate-900">
-              <div className="w-8 h-8 rounded-lg bg-teal-700 text-white flex items-center justify-center shrink-0 shadow-xs">
+      {/* Collapsible Sidebar */}
+      <aside
+        aria-hidden={sidebarCollapsed || undefined}
+        className={`no-print shrink-0 sticky top-0 h-dvh bg-slate-50/90 backdrop-blur-md hidden md:flex flex-col justify-between transition-[width,opacity] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          sidebarCollapsed
+            ? 'w-0 opacity-0 border-r-0 overflow-hidden pointer-events-none'
+            : 'w-56 opacity-100 border-r border-slate-200/80'
+        }`}
+      >
+        <div className="overflow-y-auto w-56">
+          <div className="px-4 py-3.5 border-b border-slate-200/60 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 text-slate-900 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-teal-700 text-white flex items-center justify-center shrink-0 shadow-xs">
                 <BookOpen className="w-4 h-4" />
               </div>
               <div className="min-w-0">
-                <div className="text-[15px] font-bold tracking-tight leading-tight">理析学情</div>
+                <div className="text-[14.5px] font-bold tracking-tight leading-tight">理析学情</div>
                 <div className="text-[11px] text-slate-500 truncate mt-0.5">
                   {dashboard?.tenant_name || user.tenants[0]?.name || '教学工作空间'}
                 </div>
               </div>
             </div>
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              aria-label="收起侧栏"
+              title="收起左侧边栏 (Ctrl+B)"
+              className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-white/90 transition-colors shrink-0"
+            >
+              <PanelLeftClose className="w-4 h-4" />
+            </button>
           </div>
 
           <nav className="p-3 space-y-4">
@@ -726,7 +774,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
           </nav>
         </div>
 
-        <div className="p-3 border-t border-slate-100 space-y-2 bg-slate-50/50">
+        <div className="p-3 border-t border-slate-200/60 space-y-2 bg-slate-50/50 w-56">
           <Button variant="glass" size="sm" onClick={onSwitchToParentPreview} className="w-full">
             <Smartphone className="w-3.5 h-3.5" />
             切换至家长端视角
@@ -752,9 +800,23 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
 
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar */}
-        <header className="no-print sticky top-0 z-30 ui-glass-bar border-b border-slate-200/90 px-4 sm:px-6 min-h-14 py-2 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
+        {/* Top Bar — minimal modern chrome: sidebar toggle + title on left, Settings popover on right */}
+        <header className="no-print sticky top-0 z-30 ui-glass-bar border-b border-slate-200/75 px-4 sm:px-5 h-13 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {sidebarCollapsed && (
+              <Button
+                variant="glass"
+                size="sm"
+                type="button"
+                aria-label="展开侧栏"
+                title="展开左侧边栏 (Ctrl+B)"
+                className="hidden md:inline-flex shrink-0"
+                onClick={toggleSidebar}
+              >
+                <PanelLeftOpen className="w-4 h-4 text-teal-700" />
+                <span>展开侧栏</span>
+              </Button>
+            )}
             {spaces.length > 1 && (
               <Select
                 className="text-xs font-medium text-slate-700 shrink-0"
@@ -785,7 +847,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
               <Menu size={17} />
               {selectedStudentId ? '学生诊断' : navItems.find((n) => n.id === tab)?.label}
             </Button>
-            <h1 className="hidden md:block text-base font-semibold tracking-tight">
+            <h1 className="hidden md:block text-[15px] font-semibold tracking-tight text-slate-900 truncate">
               {selectedStudentId ? '学生学情诊断' : navItems.find((n) => n.id === tab)?.label}
             </h1>
             <Modal open={menuOpen} title="教师工作台" onClose={() => showMenu(false)}>
@@ -819,33 +881,24 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <Button
-              variant="ghost"
-              size="sm"
-              type="button"
-              className="hidden xl:inline-flex text-slate-500"
-              onClick={() => setPaletteOpen(true)}
-              title="快速查找命令 (Ctrl+K)"
-            >
-              <Search className="w-3.5 h-3.5" />
-              查找命令
-              <kbd className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-slate-100 border border-slate-200 text-slate-600">
-                Ctrl+K
-              </kbd>
-            </Button>
-            <Button variant="glass" type="button" className="hidden md:inline-flex" onClick={() => navigate('papers')}>
-              {tab === 'papers' ? '出卷设置' : '智能出卷'}
-            </Button>{' '}
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                setSelectedStudentId(null)
-                navigate('exams')
-              }}
-            >
-              拍卷批改
-            </Button>
+            {tab === 'papers' && (
+              <Button variant="glass" size="sm" type="button" className="hidden md:inline-flex" onClick={() => navigate('papers')}>
+                出卷设置
+              </Button>
+            )}
+            <SettingsMenu
+              sidebarCollapsed={sidebarCollapsed}
+              isDesktop={buildInfo?.runtime_mode === 'desktop' || hasNativeWebView()}
+              buildVersion={buildInfo?.product_version || '1.1.0'}
+              activeTasksCount={activeTasksCount}
+              exportCount={exportHistory.length}
+              canPrint={tab === 'papers' && Boolean(studioActionsRef.current.hasPaper)}
+              canPresent={Boolean(activePaperDoc)}
+              presentationOpen={extPresentationOpen}
+              onToggleSidebar={toggleSidebar}
+              onCommand={dispatchCommand}
+              onRestartService={() => requestServiceRestart()}
+            />
             <Button variant="secondary" size="sm" onClick={handleLogoutSafe} title="退出登录" className="md:hidden">
               <LogOut className="w-3.5 h-3.5" />
               退出
@@ -853,7 +906,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
           </div>
         </header>
 
-        {(workspace.tabs.length > 0 || buildInfo?.runtime_mode === 'desktop') && (
+        {workspace.tabs.length > 0 && (
           <WorkspaceTabs
             tabs={workspace.tabs}
             activeKey={workspace.activeKey}

@@ -69,7 +69,10 @@ export function useDesktopKeybindings(
       if (modalOpen) return
       if (inInput) return
 
-      if (key === 'n' && !e.shiftKey) {
+      if (key === 'b' && !e.shiftKey) {
+        e.preventDefault()
+        dispatch('sidebar.toggle')
+      } else if (key === 'n' && !e.shiftKey) {
         e.preventDefault()
         dispatch('paper.new')
       } else if (key === 'o' && !e.shiftKey) {

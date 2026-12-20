@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -12,12 +13,18 @@ using Microsoft.Web.WebView2.WinForms;
 internal sealed class StudyWindow : Form
 {
     private const string Protocol = "lixi-desktop-v1";
+    private const int DWMWA_BORDER_COLOR = 34;
+    private const int DWMWA_CAPTION_COLOR = 35;
+    private const int DWMWA_TEXT_COLOR = 36;
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
     private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
 
     private readonly LocalService service;
     private readonly WindowSettings settings;
     private readonly bool previousUncleanShutdown;
-    private readonly DesktopCommands commands;
     private readonly CloseCoordinator closeCoordinator;
     private readonly WebView2 view = new WebView2 { Dock = DockStyle.Fill };
     private readonly Panel splash = new Panel { Dock = DockStyle.Fill };
@@ -48,46 +55,44 @@ internal sealed class StudyWindow : Form
         MinimumSize = new Size(720, 540);
         settings.ApplyTo(this);
 
-        commands = new DesktopCommands(
-            DispatchCommandToWeb,
-            delegate { Close(); },
-            delegate
-            {
-                restartRequested = true;
-                Close();
-            }
-        );
         closeCoordinator = new CloseCoordinator(this, SendCloseRequest, FinalizeCleanClose);
 
-        BackColor = Color.FromArgb(13, 59, 62);
+        // Airy cool slate splash matching the React liquid-glass workspace.
+        BackColor = Color.FromArgb(244, 247, 250);
+        splash.BackColor = Color.FromArgb(244, 247, 250);
         var content = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, ForeColor = Color.White
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, ForeColor = Color.FromArgb(15, 23, 42),
+            BackColor = Color.FromArgb(244, 247, 250)
         };
         content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         content.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-        foreach (int h in new[] { 82, 55, 66, 58 }) content.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
+        foreach (int h in new[] { 84, 50, 44, 56 }) content.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
         content.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
         content.Controls.Add(new PictureBox
         {
-            Anchor = AnchorStyles.None, Size = new Size(72, 72), SizeMode = PictureBoxSizeMode.Zoom,
+            Anchor = AnchorStyles.None, Size = new Size(68, 68), SizeMode = PictureBoxSizeMode.Zoom,
             Image = new Icon(Icon, 64, 64).ToBitmap()
         }, 0, 1);
         content.Controls.Add(new Label
         {
-            Text = Text, Font = new Font("Microsoft YaHei UI", 21, FontStyle.Bold),
+            Text = Text, Font = new Font("Microsoft YaHei UI", 20, FontStyle.Bold),
+            ForeColor = Color.FromArgb(15, 23, 42),
             TextAlign = ContentAlignment.MiddleCenter, Dock = DockStyle.Fill
         }, 0, 2);
         status.Dock = DockStyle.Fill;
         status.TextAlign = ContentAlignment.MiddleCenter;
-        status.Font = new Font("Microsoft YaHei UI", 11);
-        status.ForeColor = Color.FromArgb(187, 231, 221);
+        status.Font = new Font("Microsoft YaHei UI", 10.5F);
+        status.ForeColor = Color.FromArgb(15, 118, 110);
         status.Text = "正在启动本机服务并加载题库…";
         content.Controls.Add(status, 0, 3);
         retry.Text = "重新启动";
-        retry.Size = new Size(124, 38);
-        retry.Font = status.Font;
+        retry.Size = new Size(128, 38);
+        retry.Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold);
         retry.FlatStyle = FlatStyle.Flat;
+        retry.BackColor = Color.FromArgb(15, 118, 110);
+        retry.ForeColor = Color.White;
+        retry.FlatAppearance.BorderSize = 0;
         retry.Anchor = AnchorStyles.None;
         retry.Visible = false;
         retry.Click += delegate
@@ -98,10 +103,9 @@ internal sealed class StudyWindow : Form
         content.Controls.Add(retry, 0, 4);
         splash.Controls.Add(content);
 
-        MainMenuStrip = commands.Strip;
+        // Clean modern chrome: NO WinForms MenuStrip; all commands live inside the in-app liquid-glass Settings popover.
         Controls.Add(view);
         Controls.Add(splash);
-        Controls.Add(commands.Strip);
         splash.BringToFront();
 
         service.StageChanged += delegate(string stageText)
@@ -122,7 +126,26 @@ internal sealed class StudyWindow : Form
             if (service.Stopped) Fail("本机服务已停止。请重新启动。");
         };
         ResizeEnd += delegate { if (!closing) settings.CaptureFrom(this); };
+        HandleCreated += delegate { ApplyModernTitleBar(); };
         Shown += Start;
+    }
+
+    private void ApplyModernTitleBar()
+    {
+        try
+        {
+            // COLORREF is 0x00BBGGRR. Match cool alabaster header (#F4F7FA), slate ink (#0F172A), hairline border (#DCE4EE).
+            int captionColor = 0x00FAF7F4;
+            int textColor = 0x002A170F;
+            int borderColor = 0x00EEE4DC;
+            DwmSetWindowAttribute(Handle, DWMWA_CAPTION_COLOR, ref captionColor, sizeof(int));
+            DwmSetWindowAttribute(Handle, DWMWA_TEXT_COLOR, ref textColor, sizeof(int));
+            DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref borderColor, sizeof(int));
+        }
+        catch
+        {
+            // Gracefully ignored on Windows 10 builds prior to DWMWA_CAPTION_COLOR support.
+        }
     }
 
     public bool RestartRequested { get { return restartRequested; } }
@@ -255,16 +278,6 @@ internal sealed class StudyWindow : Form
         catch { }
     }
 
-    private void DispatchCommandToWeb(string commandId)
-    {
-        if (!webReady || closing || failed) return;
-        PostMessage(new Dictionary<string, object>
-        {
-            { "type", "command.invoke" },
-            { "command", commandId }
-        });
-    }
-
     private void SendCloseRequest(string requestId)
     {
         PostMessage(new Dictionary<string, object>
@@ -299,7 +312,7 @@ internal sealed class StudyWindow : Form
                     {
                         "capabilities", new Dictionary<string, object>
                         {
-                            { "nativeMenu", true },
+                            { "nativeMenu", false },
                             { "closeNegotiation", true },
                             { "downloadEvents", true },
                             { "registeredFileOpen", true },
@@ -313,16 +326,6 @@ internal sealed class StudyWindow : Form
             case "editor.state":
                 {
                     bool auth = ReadBool(msg, "authenticated", false);
-                    bool isTeacher = ReadBool(msg, "isTeacher", false);
-                    bool canSave = ReadBool(msg, "canSave", false);
-                    bool canPrint = ReadBool(msg, "canPrint", false);
-                    bool canUndo = ReadBool(msg, "canUndo", false);
-                    bool canRedo = ReadBool(msg, "canRedo", false);
-                    bool canPresent = ReadBool(msg, "canPresent", false);
-                    commands.UpdateCapabilities(
-                        auth, isTeacher, canSave, canPrint, canUndo, canRedo, canPresent,
-                        presentationWindow != null && !presentationWindow.IsDisposed
-                    );
                     if (!auth)
                     {
                         registeredFiles.Clear();

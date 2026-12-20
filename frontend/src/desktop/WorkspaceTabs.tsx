@@ -43,7 +43,7 @@ export function WorkspaceTabs({
       <div
         role="tablist"
         aria-label="打开的工作文档"
-        className="no-print hidden md:flex items-center gap-1.5 px-4 sm:px-6 py-1.5 bg-slate-100/80 border-b border-slate-200/80 overflow-x-auto"
+        className="no-print hidden md:flex items-center gap-1.5 px-4 sm:px-6 py-1.5 bg-white/65 backdrop-blur-md border-b border-slate-200/70 overflow-x-auto"
       >
         {tabs.map((tab) => {
           const active = tab.key === activeKey
