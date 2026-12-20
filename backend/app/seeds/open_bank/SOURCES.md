@@ -15,7 +15,7 @@
 
 ## 初高中理化生扩充
 
-本地整理自 [zhenliuu/k12-multidisciplinary](https://huggingface.co/datasets/zhenliuu/k12-multidisciplinary)。原始来源包含公开题集、实体书 OCR 和合成改写题。数据页没有明确的商用授权，未核实各题的原始权利归属。仅在本地供教师审阅，不随项目自动发布。题源编号 K12 加学段科目缩写和原记录 id 去掉 k12_ 前缀后的前 16 位，完整快照地址、各包条数和散列见 [K12.json](K12.json)。
+整理自公开数据集 [zhenliuu/k12-multidisciplinary](https://huggingface.co/datasets/zhenliuu/k12-multidisciplinary)。原始来源包含公开题集、实体书 OCR 和合成改写题。上游数据页没有明确的商用授权，未核实各题的原始权利归属。随仓库附带仅用于开源教学研究与教师本地审阅预览，**不适用于未经权利核实的商业再分发**；若相关权利人有异议，请通过仓库 Issue 联系移除。题源编号 K12 加学段科目缩写和原记录 id 去掉 k12_ 前缀后的前 16 位，完整快照地址、各包条数和散列见 [K12.json](K12.json)。
 
 | 学科 | 初中新增选择题 | 高中新增选择题 | 其中附题源解析 |
 | --- | ---: | ---: | ---: |

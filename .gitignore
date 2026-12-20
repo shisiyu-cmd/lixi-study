@@ -60,5 +60,4 @@ output/
 *.parquet
 *.pem
 *.key
-backend/app/seeds/open_bank/*.jsonl.gz
 tmp/
