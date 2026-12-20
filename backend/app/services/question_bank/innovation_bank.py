@@ -1,5 +1,5 @@
 """
-2024-2026 Zhongkao & Gaokao Innovative Question Bank (44 verified templates across Math/Physics/Chemistry/Biology).
+2024-2026 Zhongkao & Gaokao Innovative Question Bank (200+ verified templates across Math/Physics/Chemistry/Biology).
 
 Covers all 5 high-discrimination authentic innovative question archetypes:
   1. new_definition   (新定义压轴探究题: 对标新高考数学第19题, 三阶梯度设问 + 3 阶苏格拉底引导)
@@ -14,7 +14,16 @@ from __future__ import annotations
 import random
 from typing import Any
 
-from .innovation import biology, chemistry, math, physics
+from .innovation import (
+    biology,
+    biology_extra,
+    chemistry,
+    chemistry_extra,
+    math,
+    math_extra,
+    physics,
+    physics_extra,
+)
 from .innovation.base import INNOVATION_LABELS as INNOVATION_LABELS
 
 # ==============================================================================
@@ -75,7 +84,12 @@ INNOVATION_GENERATORS: list[tuple[str, str, str, str, Any]] = [
     # Junior Biology (2)
     ("junior", "biology", "JB-02", "lab_innovation", biology._inn_jb_lab_photo_control),
     ("junior", "biology", "JB-07", "tech_context", biology._inn_jb_ecosystem_energy),
-]
+] + (
+    math_extra.MATH_EXTRA_GENERATORS
+    + physics_extra.PHYSICS_EXTRA_GENERATORS
+    + chemistry_extra.CHEMISTRY_EXTRA_GENERATORS
+    + biology_extra.BIOLOGY_EXTRA_GENERATORS
+)
 
 
 def list_innovation_pool(

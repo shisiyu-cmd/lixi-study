@@ -443,20 +443,74 @@ def test_03b_ai_multipart_verification_and_edge_cases(client, school, monkeypatc
     assert [sq["answer"] for sq in d7["item"]["sub_questions"]] == ["6", "8"]
 
 
-# ==================== #7 All 44 innovation templates points consistency ====================
-def test_07_all_44_innovation_templates_points_consistent():
-    assert len(INNOVATION_GENERATORS) >= 44
+# ==================== #7 All innovation templates & senior science capstones consistency ====================
+def test_07_all_innovation_templates_and_senior_science_capstones_consistent():
+    from collections import Counter
+    from app.seeds.knowledge_graph import KNOWLEDGE_NODES_SEED, PEP_2025_NODES
+    from app.services.question_bank import build_question_bank_templates
+    from app.services.question_bank.innovation_bank import INNOVATION_LABELS
+    from app.services.question_bank.senior_science_caps import TEMPLATES as SC_CAPS
+    from app.services.grading import evaluate_open_constraint
+
+    node_map = {r[0]: (r[1], r[2]) for r in list(KNOWLEDGE_NODES_SEED) + list(PEP_2025_NODES)}
+    assert len(INNOVATION_GENERATORS) >= 200
+    keys = set()
+    buckets = Counter()
+    distinct_nodes = set()
     for st, sub, code, itype, fn in INNOVATION_GENERATORS:
+        key = (st, sub, code, itype)
+        assert key not in keys, f"Duplicate innovation key: {key}"
+        keys.add(key)
+        assert code in node_map and node_map[code] == (st, sub), f"Node mismatch: {key}"
+        assert itype in INNOVATION_LABELS
+        buckets[(st, sub, itype)] += 1
+        distinct_nodes.add(code)
         raw = fn(random.Random(42))
+        assert raw.get("stem") and "{{" not in raw["stem"] and "`" not in raw["stem"], f"Bad stem: {key}"
+        assert raw.get("solution") and "{{" not in raw["solution"], f"Bad solution: {key}"
+        assert len(raw.get("scaffolding_hints") or []) >= 2
         raw_subqs = raw.get("sub_questions") or []
         raw_rubric = raw.get("rubric") or []
         pts, subqs, rubric = ai_variant._reconcile_points_and_rubric(
             raw_subqs, raw_rubric, int(raw.get("points") or (12 if raw_subqs else 6))
         )
+        assert 1 <= pts <= 100
         if subqs:
-            assert pts == sum(s["points"] for s in subqs), f"Mismatch in {st}/{sub}/{code}/{itype}"
+            assert pts == sum(s["points"] for s in subqs), f"Mismatch in {key}"
         if rubric:
-            assert pts == sum(r["points"] for r in rubric), f"Rubric mismatch in {st}/{sub}/{code}/{itype}"
+            assert pts == sum(r["points"] for r in rubric), f"Rubric mismatch in {key}"
+        if raw.get("open_constraints"):
+            assert evaluate_open_constraint(raw, str(raw["answer"]), float(pts))["correct"] is True
+        if raw.get("figure_spec"):
+            fig = build_question_figure(code, raw["stem"], figure_spec=raw["figure_spec"])
+            assert fig is not None
+            ET.fromstring(fig[0])
+
+    assert len(distinct_nodes) >= 170
+    for st in ("junior", "senior"):
+        for sub in ("math", "physics", "chemistry", "biology"):
+            for itype in INNOVATION_LABELS:
+                assert buckets[(st, sub, itype)] >= 1, f"Empty innovation bucket: {(st, sub, itype)}"
+
+    # Verify senior chemistry & biology multi-part capstones expanded to >= 24 each
+    class _T:
+        def __init__(self, code, tier, book, p_est, style, unit, fn):
+            self.code, self.style, self.book = code, style, book
+
+    reg = build_question_bank_templates(_T)
+    sc_mp = sum(1 for c, ts in reg.items() if c.startswith("SC-") for t in ts if t.style == "essay_multi_part")
+    sb_mp = sum(1 for c, ts in reg.items() if c.startswith("SB-") for t in ts if t.style == "essay_multi_part")
+    assert sc_mp >= 24 and sb_mp >= 24
+    for code, tier, book, p_est, style, unit, fn in SC_CAPS:
+        it = fn(random.Random(7))
+        assert len(it["sub_questions"]) == 3
+        assert sum(s["points"] for s in it["sub_questions"]) == 12
+        for s in it["sub_questions"]:
+            assert sum(r["points"] for r in s["rubric"]) == s["points"]
+        if it.get("figure_spec"):
+            fig = build_question_figure(code, it["stem"], figure_spec=it["figure_spec"])
+            assert fig is not None
+            ET.fromstring(fig[0])
 
 
 # ==================== #9 Audit log records exact single-question confirm scope ====================

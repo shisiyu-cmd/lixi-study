@@ -56,9 +56,12 @@ def test_original_staged_questions_and_scoring():
             assert sum(r["points"] for r in part["rubric"]) == part["points"]
     assert counts == Counter(
         {
-            (stage, subject): 38 if stage == "junior" else 6
-            for stage in ("junior", "senior")
-            for subject in ("physics", "chemistry", "biology")
+            ("junior", "physics"): 38,
+            ("junior", "chemistry"): 38,
+            ("junior", "biology"): 38,
+            ("senior", "physics"): 6,
+            ("senior", "chemistry"): 12,
+            ("senior", "biology"): 12,
         }
     )
 

@@ -25,6 +25,7 @@ _MODULE_NAMES = [
     "biology_junior",
     "biology_senior",
     "capstones",
+    "senior_science_caps",
     "science_caps",
 ]
 
