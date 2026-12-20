@@ -1,0 +1,50 @@
+{
+  "GAOKAO-Bench-2010-2022_Biology_MCQs.json": {
+    "url": "https://raw.githubusercontent.com/OpenLMLab/GAOKAO-Bench/6dbb24f8d8439041e5431c4c184a582182a6ce9c/Data/Objective_Questions/2010-2022_Biology_MCQs.json",
+    "sha256": "acdef3dd5b47ab76d27032b5be60bbf0dc7bb6080b34f46a2eff76c226e4974a"
+  },
+  "GAOKAO-Bench-2010-2022_Chemistry_MCQs.json": {
+    "url": "https://raw.githubusercontent.com/OpenLMLab/GAOKAO-Bench/6dbb24f8d8439041e5431c4c184a582182a6ce9c/Data/Objective_Questions/2010-2022_Chemistry_MCQs.json",
+    "sha256": "c14257debeedb4f11122a17d2f92ce8d7cc1713041f5b038f58f4c85739be35e"
+  },
+  "GAOKAO-Bench-2010-2022_Math_I_MCQs.json": {
+    "url": "https://raw.githubusercontent.com/OpenLMLab/GAOKAO-Bench/6dbb24f8d8439041e5431c4c184a582182a6ce9c/Data/Objective_Questions/2010-2022_Math_I_MCQs.json",
+    "sha256": "e1d80fb7e6f1b614edeadf6c9007c3ea0e47540b9c6b41ac68bb414ea39fed4c"
+  },
+  "GAOKAO-Bench-2010-2022_Math_II_MCQs.json": {
+    "url": "https://raw.githubusercontent.com/OpenLMLab/GAOKAO-Bench/6dbb24f8d8439041e5431c4c184a582182a6ce9c/Data/Objective_Questions/2010-2022_Math_II_MCQs.json",
+    "sha256": "5f977c8aefbd54d7de6f630cb7cb4a85ac5391fd96753fb6689aa052819e1df7"
+  },
+  "GAOKAO-Bench-2010-2022_Physics_MCQs.json": {
+    "url": "https://raw.githubusercontent.com/OpenLMLab/GAOKAO-Bench/6dbb24f8d8439041e5431c4c184a582182a6ce9c/Data/Objective_Questions/2010-2022_Physics_MCQs.json",
+    "sha256": "bb0287539421c3d9317f5be3afe7ca0a752da15605f20bf1b4cfc002029532aa"
+  },
+  "GAOKAO-MM-2010-2023_Biology_MCQs.json": {
+    "url": "https://raw.githubusercontent.com/OpenMOSS/GAOKAO-MM/76d5193c89655192d053dcf86ead743e0423ec95/Data/2010-2023_Biology_MCQs.json",
+    "sha256": "f7ad4a9e2c55e8ec02e4b82cf45182d52efbf522eb86d73e111210f9f360408a"
+  },
+  "GAOKAO-MM-2010-2023_Chemistry_MCQs.json": {
+    "url": "https://raw.githubusercontent.com/OpenMOSS/GAOKAO-MM/76d5193c89655192d053dcf86ead743e0423ec95/Data/2010-2023_Chemistry_MCQs.json",
+    "sha256": "298f1b94b100183509a480943a58ca31b4626882cec6e376ad982ae8fb61bec9"
+  },
+  "GAOKAO-MM-2010-2023_Math_MCQs.json": {
+    "url": "https://raw.githubusercontent.com/OpenMOSS/GAOKAO-MM/76d5193c89655192d053dcf86ead743e0423ec95/Data/2010-2023_Math_MCQs.json",
+    "sha256": "85f007fed1d1e1868c78ff0931c5a4f71845955a6f42653edf7b20b2a943e838"
+  },
+  "GAOKAO-MM-2010-2023_Physics_MCQs.json": {
+    "url": "https://raw.githubusercontent.com/OpenMOSS/GAOKAO-MM/76d5193c89655192d053dcf86ead743e0423ec95/Data/2010-2023_Physics_MCQs.json",
+    "sha256": "bbbf59a37f36a304c8dfd1d92732ed406b9ed47ffcb4120ec2fb248fb796dc7f"
+  },
+  "C-MHChem.jsonl": {
+    "url": "https://huggingface.co/datasets/AI4Chem/C-MHChem-Benchmark-Chinese-Middle-high-school-Chemistry-Test/resolve/7c72db9ce7604a04e7574d6019df6b8c7469a584/C-MHChem.jsonl",
+    "sha256": "de172277cea96d3a1fac4d0a8c79434e849b1249adf254528897b5fb26b5b3d6"
+  },
+  "gaokao-mm.zip": {
+    "url": "https://codeload.github.com/OpenMOSS/GAOKAO-MM/zip/76d5193c89655192d053dcf86ead743e0423ec95",
+    "sha256": "77bea17091fc235a37f2c318e2efb0fba4ce45e528542276f2862d0913ec8529"
+  },
+  "cmid.jsonl": {
+    "url": "https://huggingface.co/datasets/Mxode/CMID-Chinese_Math_Instruct_Dataset/resolve/ca453468bf048d445ffbfe11f0f0d8b67105244b/train.jsonl",
+    "sha256": "f99b6103a1b278eaa630706e314cbe7f19b9c8adde663320ebb85bbc664e3d53"
+  }
+}

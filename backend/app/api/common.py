@@ -1,0 +1,192 @@
+"""Shared API helpers used across route modules."""
+
+from __future__ import annotations
+
+from datetime import date
+
+from fastapi import HTTPException
+from sqlalchemy.orm import Session, joinedload
+
+from app.api.deps import SUBJECTS
+from app.core.config import get_settings
+from app.models.entities import (
+    ExamSubmission,
+    QuestionKnowledgeLink,
+    Tenant,
+    TenantMembership,
+    User,
+)
+from app.models.learning import Assignment, Quota
+from app.schemas.schemas import QuestionOut, SubmissionOut, TenantSummary, UserProfile
+from app.services.diagrams import build_question_figure
+from app.services.grading_audit import audit_question_record, audit_submission_summary
+from app.services.parser.vision_parser import parse_exam_images
+
+
+def _build_user_profile(db: Session, user: User) -> UserProfile:
+    memberships = (
+        db.query(TenantMembership)
+        .options(joinedload(TenantMembership.tenant))
+        .filter(TenantMembership.user_id == user.id)
+        .all()
+    )
+    tenants = [
+        TenantSummary(
+            id=m.tenant.id,
+            name=m.tenant.name,
+            tenant_type=m.tenant.tenant_type,
+            role=m.role,
+            subjects=SUBJECTS
+            if m.role == "owner"
+            else sorted(
+                {a.subject for a in db.query(Assignment).filter_by(tenant_id=m.tenant_id, teacher_id=user.id)}
+            ),
+            vision_base_url=m.tenant.vision_base_url,
+            vision_model=m.tenant.vision_model,
+        )
+        for m in memberships
+        if m.tenant
+    ]
+    return UserProfile(
+        id=user.id,
+        phone_or_email=user.phone_or_email,
+        full_name=user.full_name,
+        default_portal=user.default_portal,
+        tenants=tenants,
+    )
+
+def question_totals(sub: ExamSubmission):
+    if not sub.questions:
+        return sub.total_obtained, sub.total_max
+    return (round(sum(q.obtained_score for q in sub.questions), 2),
+            round(sum(q.max_score for q in sub.questions), 2))
+
+
+def _serialize_submission(sub: ExamSubmission) -> SubmissionOut:
+    questions_out = []
+    for q in sub.questions:
+        has_crop = bool(q.evidence and q.evidence.box and sub.raw_images)
+        fig_svg = None
+        fig_cap = None
+        if not has_crop:
+            primary_code = next(
+                (lnk.knowledge_node.code for lnk in q.knowledge_links if lnk.knowledge_node),
+                None,
+            )
+            built = build_question_figure(primary_code, q.stem_latex, q.figure_desc)
+            if built:
+                fig_svg, fig_cap = built
+        open_appeal = next((a.reason for a in q.appeals if not a.resolved), None)
+        q_flags = audit_question_record(
+            obtained_score=q.obtained_score,
+            max_score=q.max_score,
+            confidence=q.confidence,
+            red_score=q.evidence.red_score if q.evidence else None,
+            rubric_hits=q.evidence.hits if q.evidence else None,
+            vlm_answer=q.student_answer_summary,
+            has_open_appeal=bool(open_appeal),
+            question_type=q.question_type,
+        )
+        questions_out.append(
+            QuestionOut(
+                id=q.id,
+                order_index=q.order_index,
+                question_no=q.question_no,
+                question_type=q.question_type,
+                stem_latex=q.stem_latex,
+                figure_desc=q.figure_desc,
+                student_answer_summary=q.student_answer_summary,
+                max_score=q.max_score,
+                obtained_score=q.obtained_score,
+                is_correct=q.is_correct,
+                error_type=q.error_type,
+                ai_analysis=q.ai_analysis,
+                confidence=q.confidence,
+                teacher_verified=q.teacher_verified,
+                rubric=q.evidence.hits if q.evidence else [],
+                crop=has_crop,
+                page=q.evidence.page if q.evidence else None,
+                box=q.evidence.box if q.evidence else None,
+                figure_svg=fig_svg,
+                figure_caption=fig_cap,
+                appeal=open_appeal,
+                knowledge_node_ids=[lnk.knowledge_node_id for lnk in q.knowledge_links],
+                knowledge_node_names=[lnk.knowledge_node.name for lnk in q.knowledge_links if lnk.knowledge_node],
+                audit_flags=q_flags,
+            )
+        )
+    sub_audit = audit_submission_summary(
+        [
+            {
+                "obtained_score": qo.obtained_score,
+                "max_score": qo.max_score,
+                "audit_flags": qo.audit_flags,
+            }
+            for qo in questions_out
+        ],
+        total_obtained=sub.total_obtained,
+        total_max=sub.total_max,
+    )
+    earned, maximum = question_totals(sub)
+    return SubmissionOut(
+        id=sub.id,
+        exam_id=sub.exam_id,
+        exam_title=sub.exam.title,
+        stage=sub.exam.stage,
+        subject=sub.exam.subject,
+        exam_date=sub.exam.exam_date,
+        student_id=sub.student_id,
+        student_name=sub.student.name,
+        uploader_role=sub.uploader_role,
+        status=sub.status,
+        raw_images=sub.raw_images or [],
+        total_obtained=earned,
+        total_max=maximum,
+        ai_summary=sub.ai_summary,
+        parser_provider=sub.parser_provider,
+        created_at=sub.created_at,
+        questions=questions_out,
+        audit_summary=sub_audit,
+    )
+
+def reserve_vision(db, tenant_id, pages):
+    # Serialize the monthly counter in both SQLite and PostgreSQL.
+    db.query(Tenant).filter_by(id=tenant_id).update({Tenant.name: Tenant.name})
+    key = (tenant_id, date.today().strftime("%Y-%m"))
+    row = db.get(Quota, key)
+    if not row:
+        row = Quota(tenant_id=tenant_id, month=key[1], calls=0, pages=0)
+        db.add(row)
+    limit = get_settings().VISION_MONTHLY_LIMIT
+    if limit > 0 and row.calls >= limit:
+        raise HTTPException(429, "本月视觉识别次数已用完")
+    row.calls += 1
+    row.pages += pages
+    db.commit()
+
+def validate_upload_content(ext: str, data: bytes) -> None:
+    signatures = {
+        ".jpg": b"\xff\xd8\xff",
+        ".jpeg": b"\xff\xd8\xff",
+        ".png": b"\x89PNG\r\n\x1a\n",
+        ".pdf": b"%PDF-",
+        ".webp": b"RIFF",
+    }
+    sig = signatures.get(ext)
+    if not sig or not data.startswith(sig) or (ext == ".webp" and data[8:12] != b"WEBP"):
+        raise HTTPException(422, "文件为空或与扩展名不一致")
+
+
+def _parse_or_error(**kwargs):
+    # Preserve backwards-compatible monkeypatch hooks on the legacy routes facade.
+    parser_fn = parse_exam_images
+    try:
+        from app.api import routes as _routes
+
+        parser_fn = getattr(_routes, "parse_exam_images", parse_exam_images)
+    except Exception:
+        parser_fn = parse_exam_images
+    try:
+        return parser_fn(**kwargs)
+    except Exception:
+        raise HTTPException(502, "识别服务不可用，未写入试卷成绩")

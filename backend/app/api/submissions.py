@@ -1,0 +1,452 @@
+"""Exam submission upload, detail, list and teacher review routes."""
+
+from __future__ import annotations
+
+import shutil
+import uuid
+from datetime import date
+from pathlib import Path
+from typing import Literal
+
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
+from sqlalchemy import and_, or_, select
+from sqlalchemy.orm import Session, joinedload
+
+from app.api.common import _parse_or_error, _serialize_submission, question_totals, reserve_vision, validate_upload_content
+from app.api.deps import allowed, assert_student_access, get_active_teacher_tenant, get_current_user, readable_submission
+from app.core.config import get_settings
+from app.core.database import get_db
+from app.models.entities import (
+    Exam,
+    ExamSubmission,
+    KnowledgeNode,
+    QuestionKnowledgeLink,
+    QuestionRecord,
+    Student,
+    Tenant,
+    User,
+)
+from app.models.learning import Evidence, Event, Share
+from app.schemas.schemas import SubmissionListItem, SubmissionOut, SubmissionReviewRequest
+from app.services.audit import record_audit
+from app.services.diagnosis.engine import recompute_student_mastery
+from app.services.parser.vision_parser import preprocess_uploaded_files
+
+router = APIRouter(prefix="/api/v1")
+
+
+# ==================== Exam Upload, Parsing & Review ====================
+@router.post("/submissions/upload", response_model=SubmissionOut)
+def upload_and_parse_exam(
+    student_id: int = Form(...),
+    subject: Literal["math", "physics", "chemistry", "biology"] = Form(...),
+    title: str = Form(...),
+    exam_date_str: str | None = Form(default=None),
+    total_score: float = Form(default=100.0),
+    demo_mode: bool = Form(default=False),
+    files: list[UploadFile] = File(default=[]),
+    x_tenant_id: int | None = Header(default=None, alias="X-Tenant-Id"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    student, role_used = assert_student_access(db, user, student_id, x_tenant_id, subject, write=True)
+    if demo_mode and (files or role_used == "student" or get_settings().APP_ENV != "development"):
+        raise HTTPException(422, "演示模式仅限本地无图体验")
+    if not demo_mode and (not files or not get_settings().VISION_API_KEY.strip()):
+        raise HTTPException(422, "请上传试卷并在服务端配置视觉识别，或明确选择演示模式")
+    if len(files) > 20 or sum(f.size or 0 for f in files) > 50 * 1024**2:
+        raise HTTPException(413, "每次最多上传 20 个文件、共 50 MB")
+    tenant = db.query(Tenant).filter(Tenant.id == student.tenant_id).first()
+
+    parsed_date = date.today()
+    if exam_date_str:
+        try:
+            parsed_date = date.fromisoformat(exam_date_str)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="考试日期格式应为 YYYY-MM-DD")
+
+    settings = get_settings()
+    batch_id = uuid.uuid4().hex[:12]
+    batch_root = settings.upload_path / f"tenant_{student.tenant_id}" / batch_id
+    raw_dir = batch_root / "raw"
+    proc_dir = batch_root / "pages"
+    saved_raw_paths: list[Path] = []
+    processed_images: list[Path] = []
+    max_total_bytes = 50 * 1024**2
+    total_bytes = 0
+
+    try:
+        for idx, f in enumerate(files):
+            if not f.filename:
+                continue
+            ext = Path(f.filename).suffix.lower() or ".jpg"
+            if ext not in {".jpg", ".jpeg", ".png", ".webp", ".pdf"}:
+                raise HTTPException(status_code=400, detail=f"不支持的文件格式：{ext}（仅支持 JPG/PNG/WEBP/PDF）")
+            chunks: list[bytes] = []
+            while True:
+                chunk = f.file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > max_total_bytes:
+                    raise HTTPException(413, "每次最多上传 20 个文件、共 50 MB")
+                chunks.append(chunk)
+            raw_bytes = b"".join(chunks)
+            validate_upload_content(ext, raw_bytes)
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            dst = raw_dir / f"upload_{idx + 1}{ext}"
+            dst.write_bytes(raw_bytes)
+            saved_raw_paths.append(dst)
+
+        if saved_raw_paths:
+            try:
+                processed_images = preprocess_uploaded_files(saved_raw_paths, proc_dir)
+            except Exception:
+                raise HTTPException(422, "试卷文件损坏或格式不符")
+        if not demo_mode and not processed_images:
+            raise HTTPException(422, "未找到可识别的页面")
+
+        rel_image_urls = [f"/uploads/{p.relative_to(settings.upload_path).as_posix()}" for p in processed_images]
+
+        # Fetch controlled curriculum nodes for student's stage + subject
+        kg_nodes = (
+            db.query(KnowledgeNode)
+            .filter(KnowledgeNode.stage == student.stage, KnowledgeNode.subject == subject)
+            .order_by(KnowledgeNode.code.asc())
+            .all()
+        )
+        node_by_code = {n.code: n for n in kg_nodes}
+
+        if not demo_mode:
+            reserve_vision(db, student.tenant_id, len(processed_images))
+        parsed = _parse_or_error(
+            image_paths=processed_images,
+            stage=student.stage,
+            subject=subject,
+            knowledge_nodes=kg_nodes,
+            exam_title=title.strip(),
+            expected_total_score=total_score,
+            base_url_override=tenant.vision_base_url if tenant else None,
+            model_override=tenant.vision_model if tenant else None,
+            force_demo=demo_mode,
+        )
+
+        if not demo_mode and parsed.parser_provider.startswith("demo"):
+            raise HTTPException(502, "识别失败，未写入模拟成绩")
+
+        exam = Exam(
+            tenant_id=student.tenant_id,
+            classroom_id=student.classroom_id,
+            title=title.strip(),
+            stage=student.stage,
+            subject=subject,
+            source_mode="free_photo",
+            exam_date=parsed_date,
+            total_score=parsed.total_max,
+            created_by=user.id,
+        )
+        db.add(exam)
+        db.flush()
+
+        submission = ExamSubmission(
+            tenant_id=student.tenant_id,
+            exam_id=exam.id,
+            student_id=student.id,
+            uploaded_by=user.id,
+            uploader_role=role_used,
+            status="review_needed",
+            raw_images=rel_image_urls,
+            total_obtained=sum(q.obtained_score for q in parsed.questions),
+            total_max=sum(q.max_score for q in parsed.questions),
+            ai_summary=parsed.summary,
+            parser_provider=parsed.parser_provider,
+        )
+        db.add(submission)
+        db.flush()
+
+        for q in parsed.questions:
+            qr = QuestionRecord(
+                submission_id=submission.id,
+                order_index=q.order_index,
+                question_no=q.question_no,
+                question_type=q.question_type,
+                stem_latex=q.stem_latex,
+                figure_desc=q.figure_desc,
+                student_answer_summary=q.student_answer_summary,
+                max_score=q.max_score,
+                obtained_score=q.obtained_score,
+                is_correct=q.is_correct,
+                error_type=q.error_type,
+                ai_analysis=q.ai_analysis,
+                confidence=q.confidence,
+                teacher_verified=False,
+            )
+            db.add(qr)
+            db.flush()
+            if q.rubric or q.box or q.red_score is not None:
+                db.add(Evidence(question_id=qr.id, hits=q.rubric, box=q.box, page=q.page, red_score=q.red_score))
+            for code in q.knowledge_codes:
+                node = node_by_code.get(code)
+                if node:
+                    db.add(QuestionKnowledgeLink(question_record_id=qr.id, knowledge_node_id=node.id, weight=1.0))
+
+        db.commit()
+    except Exception:
+        db.rollback()
+        shutil.rmtree(batch_root, ignore_errors=True)
+        raise
+    recompute_student_mastery(db, student, subject)
+
+    loaded = (
+        db.query(ExamSubmission)
+        .options(
+            joinedload(ExamSubmission.exam),
+            joinedload(ExamSubmission.student),
+            joinedload(ExamSubmission.questions)
+            .joinedload(QuestionRecord.knowledge_links)
+            .joinedload(QuestionKnowledgeLink.knowledge_node),
+        )
+        .filter(ExamSubmission.id == submission.id)
+        .first()
+    )
+    return _serialize_submission(loaded)
+
+
+@router.get("/submissions", response_model=list[SubmissionListItem])
+def list_submissions(
+    subject: str | None = None,
+    student_id: int | None = None,
+    status_filter: str | None = None,
+    x_tenant_id: int | None = Header(default=None, alias="X-Tenant-Id"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    q = (
+        db.query(ExamSubmission)
+        .join(Exam)
+        .options(
+            joinedload(ExamSubmission.exam),
+            joinedload(ExamSubmission.student).joinedload(Student.classroom),
+            joinedload(ExamSubmission.questions),
+        )
+    )
+    role = "teacher"
+    if student_id is not None:
+        st, role = assert_student_access(db, user, student_id, x_tenant_id, subject)
+    if role == "teacher":
+        tenant, mem = get_active_teacher_tenant(
+            user, x_tenant_id or (st.tenant_id if student_id else None), db
+        )
+        own = and_(
+            ExamSubmission.tenant_id == tenant.id,
+            ExamSubmission.student_id.in_(
+                select(Student.id).where(allowed(db, mem, Exam.subject)).correlate(Exam)
+            ),
+        )
+        if student_id:
+            shared = select(Share.source_id).where(
+                Share.target_id == student_id,
+                Share.subject == Exam.subject,
+                Share.target_id.in_(select(Student.id).where(allowed(db, mem, Exam.subject)).correlate(Exam)),
+            )
+            q = q.filter(
+                or_(and_(own, ExamSubmission.student_id == student_id), ExamSubmission.student_id.in_(shared))
+            )
+        else:
+            q = q.filter(own)
+    else:
+        q = q.filter(ExamSubmission.student_id == student_id)
+
+    if subject:
+        q = q.filter(Exam.subject == subject)
+    if status_filter:
+        q = q.filter(ExamSubmission.status == status_filter)
+
+    subs = q.order_by(Exam.exam_date.desc(), ExamSubmission.created_at.desc()).limit(100).all()
+    return [
+        SubmissionListItem(
+            id=s.id,
+            exam_id=s.exam_id,
+            exam_title=s.exam.title,
+            stage=s.exam.stage,
+            subject=s.exam.subject,
+            exam_date=s.exam.exam_date,
+            student_id=s.student_id,
+            student_name=s.student.name,
+            classroom_name=s.student.classroom.name if s.student.classroom else None,
+            uploader_role=s.uploader_role,
+            status=s.status,
+            total_obtained=earned,
+            total_max=maximum,
+            question_count=len(s.questions),
+            low_confidence_count=sum(
+                1 for q_item in s.questions if q_item.confidence < 0.8 and not q_item.teacher_verified
+            ),
+            created_at=s.created_at,
+        )
+        for s in subs
+        for earned, maximum in [question_totals(s)]
+    ]
+
+
+@router.get("/submissions/{submission_id}", response_model=SubmissionOut)
+def get_submission_detail(
+    submission_id: int,
+    x_tenant_id: int | None = Header(default=None, alias="X-Tenant-Id"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    sub = (
+        db.query(ExamSubmission)
+        .options(
+            joinedload(ExamSubmission.exam),
+            joinedload(ExamSubmission.student),
+            joinedload(ExamSubmission.questions)
+            .joinedload(QuestionRecord.knowledge_links)
+            .joinedload(QuestionKnowledgeLink.knowledge_node),
+        )
+        .filter(ExamSubmission.id == submission_id)
+        .first()
+    )
+    if not sub:
+        raise HTTPException(status_code=404, detail="试卷记录不存在")
+    readable_submission(db, user, sub, x_tenant_id)
+    return _serialize_submission(sub)
+
+
+@router.put("/submissions/{submission_id}/review", response_model=SubmissionOut)
+def review_submission(
+    submission_id: int,
+    payload: SubmissionReviewRequest,
+    x_tenant_id: int | None = Header(default=None, alias="X-Tenant-Id"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    sub = (
+        db.query(ExamSubmission)
+        .options(
+            joinedload(ExamSubmission.exam),
+            joinedload(ExamSubmission.student),
+            joinedload(ExamSubmission.questions).joinedload(QuestionRecord.knowledge_links),
+        )
+        .filter(ExamSubmission.id == submission_id)
+        .first()
+    )
+    if not sub:
+        raise HTTPException(status_code=404, detail="试卷记录不存在")
+
+    student, role = assert_student_access(db, user, sub.student_id, x_tenant_id, sub.exam.subject, write=True)
+    if role != "teacher":
+        raise HTTPException(403, "仅任课老师可复核分数")
+    q_map = {q.id: q for q in sub.questions}
+
+    ids = {q.id for q in payload.questions}
+    if not ids or len(ids) != len(payload.questions) or not ids <= q_map.keys():
+        raise HTTPException(422, "题号无效或重复")
+    confirm_scope = set(payload.confirm_question_ids) if payload.confirm_question_ids is not None else None
+    if confirm_scope is not None and (not confirm_scope or not confirm_scope <= ids):
+        raise HTTPException(422, "请指定本次提交中的有效题号")
+    valid_nodes = {
+        i for (i,) in db.query(KnowledgeNode.id).filter_by(subject=sub.exam.subject, stage=sub.exam.stage)
+    }
+    status_before = sub.status
+    confirmed_ids: list[int] = []
+    for item in payload.questions:
+        qr = q_map[item.id]
+        if sub.parser_provider == "rubric" and qr.evidence:
+            hits = qr.evidence.hits
+            if not item.marks or len(hits) != len(item.marks):
+                raise HTTPException(422, "请逐项评定采分点")
+            judged = []
+            for step, mark in zip(hits, item.marks):
+                score = step["points"] * {"hit": 1, "partial": 0.5, "miss": 0}[mark.status]
+                judged.append(dict(step, status=mark.status, score=score, evidence=mark.evidence))
+            qr.evidence.hits = judged
+            item.obtained_score = sum(h["score"] for h in judged)
+            if item.error_type in (None, "待阅卷"):
+                item.error_type = "未完整命中采分点"
+        if sub.parser_provider in ("local", "rubric", "OMR") and item.max_score != qr.max_score:
+            raise HTTPException(422, "派发后不允许单独调整题目满分")
+        if not 0 <= item.obtained_score <= item.max_score <= 10000 or item.max_score <= 0:
+            raise HTTPException(422, "分值超出范围")
+        if not set(item.knowledge_node_ids) <= valid_nodes:
+            raise HTTPException(422, "知识点不属于该学科或学段")
+        db.add(
+            Event(
+                actor=user.id,
+                kind="review",
+                data={"question": qr.id, "before": qr.obtained_score, "after": item.obtained_score},
+            )
+        )
+        verified_for_q = bool(payload.confirm and (confirm_scope is None or qr.id in confirm_scope))
+        if verified_for_q:
+            for appeal in qr.appeals:
+                appeal.resolved = True
+        qr.obtained_score = item.obtained_score
+        qr.max_score = item.max_score
+        qr.is_correct = qr.obtained_score == qr.max_score
+        qr.error_type = None if qr.is_correct else item.error_type
+        if item.ai_analysis is not None:
+            qr.ai_analysis = item.ai_analysis
+        if verified_for_q:
+            qr.teacher_verified = True
+            confirmed_ids.append(qr.id)
+
+        # Replace knowledge links
+        db.query(QuestionKnowledgeLink).filter(QuestionKnowledgeLink.question_record_id == qr.id).delete()
+        for nid in set(item.knowledge_node_ids):
+            db.add(QuestionKnowledgeLink(question_record_id=qr.id, knowledge_node_id=nid, weight=1.0))
+
+    sub.total_obtained = round(sum(q.obtained_score for q in sub.questions), 2)
+    sub.total_max = round(sum(q.max_score for q in sub.questions), 2)
+    if payload.confirm and all(
+        q.teacher_verified
+        or (
+            not (sub.parser_provider or "").startswith(("vlm:", "vlm-two-stage:"))
+            and (confirm_scope is None or sub.parser_provider in ("rubric", "OMR", "local"))
+            and q.confidence >= 0.8
+            and not any(not a.resolved for a in q.appeals)
+        )
+        for q in sub.questions
+    ):
+        sub.status = "confirmed"
+
+    if payload.confirm:
+        record_audit(
+            db,
+            student.tenant_id,
+            user.id,
+            "submission.review_confirm",
+            "submission",
+            sub.id,
+            {
+                "status_before": status_before,
+                "status_after": sub.status,
+                "submission_confirmed": sub.status == "confirmed",
+                "confirmed_question_ids": sorted(confirmed_ids),
+                "submitted_question_ids": sorted(ids),
+                "total_question_count": len(sub.questions),
+                "verified_question_count": sum(1 for q in sub.questions if q.teacher_verified),
+                "total_obtained": sub.total_obtained,
+                "total_max": sub.total_max,
+            },
+        )
+    db.flush()
+    db.expire(sub, ["questions"])
+    for record in q_map.values():
+        db.expire(record, ["knowledge_links"])
+    recompute_student_mastery(db, student, sub.exam.subject)
+
+    reloaded = (
+        db.query(ExamSubmission)
+        .options(
+            joinedload(ExamSubmission.exam),
+            joinedload(ExamSubmission.student),
+            joinedload(ExamSubmission.questions)
+            .joinedload(QuestionRecord.knowledge_links)
+            .joinedload(QuestionKnowledgeLink.knowledge_node),
+        )
+        .filter(ExamSubmission.id == sub.id)
+        .first()
+    )
+    return _serialize_submission(reloaded)

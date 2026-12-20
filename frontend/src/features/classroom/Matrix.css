@@ -1,0 +1,31 @@
+.heat {
+  text-align: center;
+  border-collapse: separate;
+  border-spacing: 4px;
+  width: 100%;
+  table-layout: fixed;
+  font-size: 12.5px;
+}
+
+.heat td,
+.heat th {
+  padding: 8px 6px;
+  white-space: normal;
+  text-align: center;
+  overflow-wrap: anywhere;
+  border-radius: 6px;
+}
+
+.heat th {
+  font-weight: 600;
+  color: #475569;
+  vertical-align: bottom;
+}
+
+.heat td:first-child,
+.heat th:first-child {
+  width: 88px;
+  background: white;
+  text-align: left;
+  font-weight: 600;
+}

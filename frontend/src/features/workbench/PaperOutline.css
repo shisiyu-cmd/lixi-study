@@ -1,0 +1,21 @@
+.outline-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 9px 8px;
+  width: 100%;
+  text-align: left;
+  border-radius: 8px;
+  border: 1px solid transparent;
+}
+
+.outline-row:hover {
+  background: #f8fafc;
+}
+
+.outline-row[aria-pressed='true'] {
+  background: #f0fdfa;
+  border-color: #99f6e4;
+  color: #0f766e;
+}

@@ -1,0 +1,54 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# Environment & Secrets
+.env
+.env.local
+backend/.env
+frontend/.env
+
+# Local Database & Uploads
+backend/data/
+backend/uploads/
+*.db
+*.sqlite3
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+*.log
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+.playwright-cli/
+output/playwright/
+*.tsbuildinfo
+.ruff_cache/
+miniprogram/project.private.config.json
+# Isolated browser test workspace
+output/v2check/
+output/
+.env.*
+!.env.example
+*.sqlite*
+*.db-*
+*.bak
+*.zip
+*.docx
+*.xlsx
+*.pdf
+*.parquet
+*.pem
+*.key
+backend/app/seeds/open_bank/*.jsonl.gz
+tmp/

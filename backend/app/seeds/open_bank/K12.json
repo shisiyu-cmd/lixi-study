@@ -1,0 +1,36 @@
+{
+  "url": "https://huggingface.co/datasets/zhenliuu/k12-multidisciplinary/resolve/c99985f5280a411f3a89441ab9186c605d1fb39f/data/raw-00000-of-00001.parquet",
+  "sha256": "10439d36085ba197bf1ae67350046e22be18e478c36145b39c0fefc2fee7ea7a",
+  "packs": {
+    "JB": {
+      "count": 2371,
+      "solutions": 949,
+      "sha256": "9fccb1c0277f29488f55c7a2dadc3816f590b88d8402ce2426bbb09bdf6a898d"
+    },
+    "JC": {
+      "count": 2443,
+      "solutions": 1007,
+      "sha256": "c56ca5be9785ac77cc61af47a4e59ef66fb9daa54f9a4e27a5cafa08ea962e3a"
+    },
+    "JP": {
+      "count": 1679,
+      "solutions": 626,
+      "sha256": "aa4216281bcd18e35ee742cfdaaf265e07c2b4f2857c63deed45655a3f2754ac"
+    },
+    "SB": {
+      "count": 31065,
+      "solutions": 17149,
+      "sha256": "5c025f3e58ab1eef7e4d47d718e13967520cff69a4e3ba44913192c8eceb7f20"
+    },
+    "SC": {
+      "count": 40070,
+      "solutions": 22175,
+      "sha256": "8ed3d8c4810f5a2ef135c16fc296d6c4fb102e3714737a444f1941dfb1e08f8a"
+    },
+    "SP": {
+      "count": 15750,
+      "solutions": 6837,
+      "sha256": "4893f6c627d28466f2377eedf5d93abc81857124c812d2cd5b690c711b2287ce"
+    }
+  }
+}

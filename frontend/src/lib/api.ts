@@ -1,0 +1,381 @@
+import type {
+  Classroom,
+  KnowledgeGraph,
+  StageType,
+  Student,
+  StudentDiagnosisReport,
+  StudentPanorama,
+  SubjectType,
+  SubmissionDetail,
+  SubmissionListItem,
+  TeacherDashboard,
+  TextbookExperiment,
+  UserProfile,
+} from '../types'
+import type { KnowledgeCardData } from '../features/exam-studio/models'
+
+const TOKEN_KEY = 'lixi_access_token'
+const TENANT_KEY = 'lixi_tenant_id'
+
+export function getStoredToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY)
+}
+
+export function setStoredToken(token: string | null) {
+  if (token) localStorage.setItem(TOKEN_KEY, token)
+  else localStorage.removeItem(TOKEN_KEY)
+}
+
+export function getStoredTenantId(): number | null {
+  const v = localStorage.getItem(TENANT_KEY)
+  return v ? Number(v) : null
+}
+
+export function setStoredTenantId(id: number | null) {
+  if (id !== null) localStorage.setItem(TENANT_KEY, String(id))
+  else localStorage.removeItem(TENANT_KEY)
+}
+
+export async function authorized(path: string, init: RequestInit = {}): Promise<Response> {
+  const token = getStoredToken()
+  const tenantId = getStoredTenantId()
+  const headers = new Headers(init.headers || {})
+
+  if (sessionStorage.portal) headers.set('X-Portal', sessionStorage.portal)
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`)
+  }
+  if (tenantId !== null) {
+    headers.set('X-Tenant-Id', String(tenantId))
+  }
+  if (!(init.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+
+  const res = await fetch(path, { ...init, headers })
+  if (!res.ok) {
+    let detail = `请求失败 (${res.status})`
+    try {
+      const err = await res.json()
+      if (Array.isArray(err.detail)) {
+        const issue = err.detail[0]
+        const num = issue?.loc?.[1] === 'items' ? Number(issue.loc[2]) + 1 : 0
+        const message = String(issue?.msg || '').replace(/^Value error, /, '')
+        detail =
+          (num ? '第 ' + num + ' 题 · ' : '') +
+          (/[一-龥]/.test(message) ? message : '请检查必填项、格式和长度')
+      } else detail = err.detail || detail
+    } catch {
+      // ignore
+    }
+    throw new Error(res.status===403 ? '当前账号无权访问。'+detail : detail)
+  }
+  return res
+}
+
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  return (await authorized(path, init)).json()
+}
+
+export function action<T = unknown>(path: string, data?: unknown, method = 'POST') {
+  return request<T>('/api/v1' + path, {
+    method,
+    body: data instanceof FormData ? data : JSON.stringify(data),
+  })
+}
+
+export async function download(path: string, name: string) {
+  const blob = await (await authorized('/api/v1' + path)).blob()
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000)
+}
+
+export const api = {
+  login: (phone_or_email: string, password: string) =>
+    request<{ access_token: string; user: UserProfile }>('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ phone_or_email, password }),
+    }),
+
+  register: (payload: {
+    phone_or_email: string
+    full_name: string
+    password: string
+    portal: 'teacher' | 'parent'
+    tenant_name?: string
+    tenant_type?: 'tutor' | 'school'
+  }) =>
+    request<{ access_token: string; user: UserProfile }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  me: () => request<UserProfile>('/api/v1/auth/me'),
+
+  getAISettings: () =>
+    request<{
+      calls: number
+      limit: number
+      pages: number
+      has_api_key: boolean
+      effective_base_url: string
+      effective_model: string
+      tenant_base_url: string | null
+      tenant_model: string | null
+      fallback_demo_enabled: boolean
+      local_ocr?: { configured: boolean; provider: string; endpoint: string | null }
+    }>('/api/v1/system/ai-settings'),
+
+  updateAISettings: (payload: { vision_base_url?: string; vision_model?: string }) =>
+    request('/api/v1/system/ai-settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  testVision: () =>
+    request<{ ok: boolean; base_url: string; model: string; message: string }>('/api/v1/system/test-vision', {
+      method: 'POST',
+    }),
+
+  getKnowledgeGraph: (stage: StageType, subject: SubjectType) =>
+    request<KnowledgeGraph>(`/api/v1/knowledge-graph?stage=${stage}&subject=${subject}`),
+  getKnowledgeCard: (nodeId: number) =>
+    request<{
+      node_id: number
+      code: string
+      name: string
+      stage: StageType
+      subject: SubjectType
+      card: KnowledgeCardData | null
+    }>(`/api/v1/knowledge/cards/${nodeId}`),
+  getKnowledgeExperiments: (stage: StageType, subject: SubjectType) =>
+    request<{ stage: string; subject: string; count: number; items: TextbookExperiment[] }>(
+      `/api/v1/knowledge/experiments?stage=${stage}&subject=${subject}`,
+    ),
+
+  listPrivateBank: (params: { subject?: SubjectType; stage?: StageType; innovation_only?: boolean; q?: string; offset?: number }) => {
+    const sp = new URLSearchParams()
+    if (params.subject) sp.set('subject', params.subject)
+    if (params.stage) sp.set('stage', params.stage)
+    if (params.offset) sp.set('offset', String(params.offset))
+    if (params.innovation_only) sp.set('innovation_only', 'true')
+    if (params.q) sp.set('q', params.q)
+    return request<{ count: number; items: Record<string, unknown>[] }>(`/api/v1/my-bank?${sp.toString()}`)
+  },
+  saveToPrivateBank: (payload: Record<string, unknown>) =>
+    request<Record<string, unknown>>('/api/v1/my-bank', { method: 'POST', body: JSON.stringify(payload) }),
+  updatePrivateBankItem: (
+    id: number,
+    payload: { node_id?: number; title?: string; stem?: string; points?: number; key?: string; solution?: string; shared_in_tenant?: boolean },
+  ) =>
+    request<Record<string, unknown>>(`/api/v1/my-bank/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deletePrivateBankItem: (id: number) =>
+    request<{ ok: boolean }>(`/api/v1/my-bank/${id}`, { method: 'DELETE' }),
+  aiInnovateQuestion: (
+    payload: {
+      node_id: number
+      background_material: string
+      innovation_type: 'new_definition' | 'tech_context' | 'open_ended' | 'lab_innovation' | 'cross_discipline'
+      save_to_bank?: boolean
+      auto_save_on_fallback?: boolean
+    },
+    signal?: AbortSignal,
+  ) =>
+    request<{
+      item: Record<string, unknown>
+      bank_item_id: number | null
+      verified?: boolean
+      needs_teacher_review?: boolean
+      is_fallback?: boolean
+      fallback_reason?: string
+      verify_error?: string
+      node_matched?: boolean
+      type_matched?: boolean
+      source_node_code?: string
+      requires_confirmation?: boolean
+    }>('/api/v1/my-bank/ai-innovate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
+    }),
+  preflightCheckPaper: (paper_id: number, days = 30) =>
+    request<{
+      paper_id: number
+      item_count: number
+      duplicate_count: number
+      duplicate_indices: number[]
+      innovation_count: number
+      innovation_ratio: number
+      figure_count: number
+      avg_reading_chars: number
+      health_score: number
+      warnings: string[]
+    }>('/api/v1/papers/preflight-check', {
+      method: 'POST',
+      body: JSON.stringify({ paper_id, days }),
+    }),
+  aiPregradeSubmission: (submissionId: number, mode: 'checklist' | 'model') =>
+    request<{ suggestions: Record<number, string[]>; pregraded_questions: number; flagged_steps: number; submission: SubmissionDetail }>(
+      `/api/v1/submissions/${submissionId}/ai-pregrade?mode=${mode}`,
+      { method: 'POST' },
+    ),
+
+  listClassrooms: () => request<Classroom[]>('/api/v1/classrooms'),
+  createClassroom: (payload: {
+    name: string
+    stage: StageType
+    grade_label: string
+    mode: 'tutor_group' | 'school_class'
+  }) =>
+    request<Classroom>('/api/v1/classrooms', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listStudents: (params?: { classroom_id?: number; stage?: StageType }) => {
+    const qs = new URLSearchParams()
+    if (params?.classroom_id) qs.set('classroom_id', String(params.classroom_id))
+    if (params?.stage) qs.set('stage', params.stage)
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return request<Student[]>(`/api/v1/students${suffix}`)
+  },
+
+  createStudent: (payload: {
+    name: string
+    classroom_id?: number | null
+    student_no?: string
+    stage: StageType
+    grade_label: string
+    notes?: string
+  }) =>
+    request<Student>('/api/v1/students', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listParentStudents: () => request<Student[]>('/api/v1/parent/students'),
+  bindStudent: (bind_code: string, relation_label = '家长') =>
+    request<Student>('/api/v1/parent/bind', {
+      method: 'POST',
+      body: JSON.stringify({ bind_code, relation_label }),
+    }),
+
+  uploadSubmission: (formData: FormData) =>
+    request<SubmissionDetail>('/api/v1/submissions/upload', {
+      method: 'POST',
+      body: formData,
+    }),
+
+  listSubmissions: (params?: { subject?: SubjectType; student_id?: number; status_filter?: string }) => {
+    const qs = new URLSearchParams()
+    if (params?.subject) qs.set('subject', params.subject)
+    if (params?.student_id) qs.set('student_id', String(params.student_id))
+    if (params?.status_filter) qs.set('status_filter', params.status_filter)
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return request<SubmissionListItem[]>(`/api/v1/submissions${suffix}`)
+  },
+
+  getSubmissionDetail: (id: number) => request<SubmissionDetail>(`/api/v1/submissions/${id}`),
+
+  reviewSubmission: (
+    id: number,
+    payload: {
+      questions: {
+        id: number
+        obtained_score: number
+        max_score: number
+        is_correct: boolean
+        error_type: string | null
+        ai_analysis?: string | null
+        knowledge_node_ids: number[]
+        marks?: { status: string; evidence: string }[]
+        teacher_verified: boolean
+      }[]
+      confirm: boolean
+      confirm_question_ids?: number[]
+    },
+  ) =>
+    request<SubmissionDetail>(`/api/v1/submissions/${id}/review`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  getTeacherDashboard: (params: { subject: SubjectType; stage?: StageType; classroom_id?: number }) => {
+    const qs = new URLSearchParams({ subject: params.subject })
+    if (params.stage) qs.set('stage', params.stage)
+    if (params.classroom_id) qs.set('classroom_id', String(params.classroom_id))
+    return request<TeacherDashboard>(`/api/v1/analytics/dashboard?${qs.toString()}`)
+  },
+
+  getStudentDiagnosis: (studentId: number, subject: SubjectType) =>
+    request<StudentDiagnosisReport>(`/api/v1/analytics/students/${studentId}?subject=${subject}`),
+
+  getStudentPanorama: (studentId: number) =>
+    request<StudentPanorama>(`/api/v1/analytics/students/${studentId}/panorama`),
+
+  getTeacherProfile: () =>
+    request<{ user_id: number; subjects: SubjectType[]; stages: StageType[]; bio: string }>('/api/v1/teacher/profile'),
+
+  updateTeacherProfile: (payload: { subjects: SubjectType[]; stages: StageType[]; bio: string }) =>
+    request<{ ok: boolean; subjects: SubjectType[]; stages: StageType[]; bio: string }>('/api/v1/teacher/profile', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  getTenantCompliance: () =>
+    request<{ tenant_id: number; can_edit: boolean; show_ranking_to_family: boolean }>('/api/v1/tenant/compliance'),
+
+  updateTenantCompliance: (show_ranking_to_family: boolean) =>
+    request<{ ok: boolean; show_ranking_to_family: boolean }>('/api/v1/tenant/compliance', {
+      method: 'PUT',
+      body: JSON.stringify({ show_ranking_to_family }),
+    }),
+
+  getClassroomJoinCode: (cid: number) =>
+    request<{ classroom_id: number; classroom_name: string; join_code: string }>(`/api/v1/classrooms/${cid}/join-code`),
+
+  requestJoinClassroom: (payload: { join_code: string; student_name: string; student_no?: string }) =>
+    request<{ id: number; classroom_id: number; classroom_name: string; student_name: string; status: string }>(
+      '/api/v1/classrooms/join',
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  listClassJoinRequests: () =>
+    request<
+      {
+        id: number
+        classroom_id: number
+        classroom_name: string
+        student_name: string
+        student_no?: string
+        status: string
+        created_at: string
+      }[]
+    >('/api/v1/classrooms/join-requests'),
+
+  reviewClassJoinRequest: (reqId: number, approve: boolean) =>
+    request<{ ok: boolean; status: string; student_id?: number; sid?: string }>(
+      `/api/v1/classrooms/join-requests/${reqId}`,
+      { method: 'PUT', body: JSON.stringify({ approve }) },
+    ),
+
+  gradeStepPhoto: (pid: number, itemIndex: number, file: File) => {
+    const fd = new FormData()
+    fd.append('item_index', String(itemIndex))
+    fd.append('file', file)
+    return request<{
+      provider: string
+      student_steps_summary: string
+      hits: { name: string; points: number; status: 'hit' | 'partial' | 'miss'; evidence: string }[]
+      earned_score: number
+      max_score: number
+      coaching_tip: string
+    }>(`/api/v1/papers/${pid}/grade-step-photo`, { method: 'POST', body: fd })
+  },
+}

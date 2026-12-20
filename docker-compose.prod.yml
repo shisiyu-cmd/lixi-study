@@ -1,0 +1,49 @@
+# Production multi-school deployment stack: PostgreSQL 16 (pgvector) + Redis 7 + Backend + Nginx Frontend
+# Usage: docker compose -f docker-compose.prod.yml up -d --build
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: lixi_study
+      POSTGRES_USER: lixi
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_strong_password}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    restart: unless-stopped
+
+  backend:
+    build: ./backend
+    depends_on:
+      - postgres
+      - redis
+    env_file:
+      - ./backend/.env
+    environment:
+      APP_ENV: production
+      CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}"
+      DATABASE_URL: postgresql+psycopg://lixi:${POSTGRES_PASSWORD:-change_me_strong_password}@postgres:5432/lixi_study
+      REDIS_URL: redis://redis:6379/0
+      UPLOAD_DIR: ./uploads
+    volumes:
+      - uploads:/app/uploads
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      - backend
+    ports:
+      - "127.0.0.1:8080:80"
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
+  uploads:

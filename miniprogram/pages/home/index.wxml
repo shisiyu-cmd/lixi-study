@@ -1,0 +1,206 @@
+<view class="wrap">
+  <view class="top">
+    <text>理析学情</text>
+    <view class="top-actions">
+      <button wx:if="{{logged && panorama}}" size="mini" bindtap="togglePanorama">{{showPanorama?'收起全景':'四科全景'}}</button>
+      <button wx:if="{{logged}}" size="mini" bindtap="logout" disabled="{{busy}}">退出</button>
+    </view>
+  </view>
+  <view class="error" wx:if="{{msg}}">{{msg}}</view>
+  <view wx:if="{{!logged}}" class="card">
+    <view class="row">
+      <button class="{{role==='student'?'active':''}}" data-role="student" bindtap="switchRole">学生</button>
+      <button class="{{role==='parent'?'active':''}}" data-role="parent" bindtap="switchRole">家长</button>
+    </view>
+    <form bindsubmit="login">
+      <input name="account" placeholder="{{role==='student'?'SID 或独立账号':'手机号或邮箱'}}"/>
+      <input name="password" password placeholder="{{role==='student'?'学习码或账号密码':'密码'}}"/>
+      <button class="active" form-type="submit" loading="{{busy}}">登录</button>
+    </form>
+  </view>
+  <block wx:else>
+    <form wx:if="{{role==='parent'}}" class="card" bindsubmit="bind">
+      <input name="code" placeholder="输入绑定码添加孩子"/>
+      <button form-type="submit" size="mini">绑定孩子</button>
+    </form>
+    <block wx:if="{{students.length}}">
+      <view class="row card">
+        <picker range="{{students}}" range-key="name" value="{{index}}" data-field="index" bindchange="change">{{students[index].name}} · {{students[index].sid}} ▾</picker>
+        <picker range="{{subjects}}" value="{{subject}}" data-field="subject" bindchange="change">{{subjects[subject]}} ▾</picker>
+      </view>
+
+      <!-- 四科全景概览 -->
+      <view wx:if="{{showPanorama && panorama}}" class="card">
+        <view class="title">四科全景对比（均掌握 {{panorama.overall_avg_mastery}}%）</view>
+        <view class="box-grid">
+          <view wx:for="{{panorama.subjects}}" wx:key="subject" class="kp-box {{item.overall_mastery<60?'box-red':item.overall_mastery<75?'box-amber':'box-green'}}">
+            <view class="box-title">{{item.label}}</view>
+            <view class="box-score">{{item.submission_count?item.overall_mastery+'%':'暂无'}}</view>
+            <view class="box-sub">IRT {{item.ability_score}}</view>
+          </view>
+        </view>
+      </view>
+
+      <view class="row"><button wx:for="{{tabs}}" wx:key="*this" data-key="{{index}}" class="{{tab===index?'active':''}}" bindtap="tab">{{item}}</button></view>
+
+      <!-- TAB 0: 叙事解读 + 知识点方框墙 -->
+      <block wx:if="{{tab===0}}">
+        <view wx:if="{{role==='parent' && report.narratives && report.narratives.parent}}" class="card narrative-card">
+          <view class="badge">家长去焦虑解读</view>
+          <view class="title">{{report.narratives.parent.headline}}</view>
+          <view class="line">{{report.narratives.parent.core_loss_detail}}</view>
+          <view class="line">{{report.narratives.parent.root_cause_plain}}</view>
+          <view class="plan-box">
+            <view class="plan-title">今晚 20 分钟补救清单</view>
+            <view wx:for="{{report.narratives.parent.tonight_plan}}" wx:key="*this" class="plan-item">{{item}}</view>
+          </view>
+        </view>
+
+        <view wx:if="{{role==='student' && report.narratives && report.narratives.student}}" class="card student-hero">
+          <view class="badge-light">{{report.narratives.student.badge_level}} · 已点亮 {{report.narratives.student.conquered_count}} 点</view>
+          <view>{{report.narratives.student.headline}}</view>
+        </view>
+
+        <view class="card">
+          <view class="title">薄弱知识点方框墙（点击查看详情）</view>
+          <view wx:if="{{!report.weak_points.length}}" class="sub">当前暂无明显薄弱知识点</view>
+          <view class="box-grid">
+            <view wx:for="{{report.weak_points}}" wx:key="knowledge_node_id" data-idx="{{index}}" bindtap="inspectBox" class="kp-box {{item.mastery_score<60?'box-red':'box-amber'}}">
+              <view class="box-title">{{item.name}}</view>
+              <view class="box-score">{{item.mastery_score}}%</view>
+              <view class="box-sub">{{item.top_error_type || item.module}}</view>
+            </view>
+          </view>
+          <view wx:if="{{selectedBox}}" class="detail-sheet">
+            <view class="row">
+              <text class="title">{{selectedBox.name}}</text>
+              <button size="mini" bindtap="closeBox">关闭</button>
+            </view>
+            <view class="sub">章节：{{selectedBox.module}} · {{selectedBox.chapter}}</view>
+            <view class="sub">掌握度：{{selectedBox.mastery_score}}% · 正确 {{selectedBox.correct_count}}/{{selectedBox.attempt_count}} 题</view>
+            <view class="sub" wx:if="{{selectedBox.top_error_type}}">高频错因：{{selectedBox.top_error_type}}</view>
+            <button class="active" data-node="{{selectedBox.knowledge_node_id}}" bindtap="generate">针对此点立即出题</button>
+          </view>
+          <view class="line">
+            <button bindtap="photo" loading="{{busy}}">拍卷同步（自动识别并同步老师）</button>
+          </view>
+        </view>
+      </block>
+
+      <!-- TAB 1: FSRS 记忆错题本 -->
+      <block wx:elif="{{tab===1}}">
+        <view class="card" wx:if="{{!mistakes.length}}">暂无错题</view>
+        <view wx:for="{{mistakes}}" wx:key="id" class="card">
+          <view class="row">
+            <view class="title">{{item.exam}} · 第 {{item.question_no}} 题</view>
+            <text wx:if="{{item.retrievability!=null}}" class="fsrs-tag">记忆 {{item.retrievability}}%</text>
+          </view>
+          <view>{{item.stem_latex}}</view>
+          <view class="line">{{item.ai_analysis}}</view>
+          <text wx:if="{{item.ready}}" class="due-tag">今日到期必清</text>
+        </view>
+      </block>
+
+      <!-- TAB 2: 练习与巩固 -->
+      <block wx:elif="{{tab===2}}">
+        <button class="active" bindtap="generate" loading="{{busy}}">{{role==='parent'?'派发 5 题巩固卷':'生成 3 题自测'}}</button>
+        <form wx:if="{{paper}}" bindsubmit="submit" class="card">
+          <view class="title">{{paper.title}}</view>
+          <view wx:if="{{score && score.status==='review_needed'}}">待老师复核</view>
+          <view wx:elif="{{score}}">{{score.total_obtained}} / {{score.total_max}} 分</view>
+          <view wx:for="{{paper.items}}" wx:key="index" class="line">
+            {{index+1}}. {{item.stem}}
+            <text wx:if="{{item.question_kind==='multi_choice' || (item.key && item.key.length>1)}}" class="fsrs-tag">多项选择</text>
+            <text wx:if="{{item.question_kind==='multi_blank'}}" class="fsrs-tag">一题多空</text>
+            <text wx:if="{{item.kind==='number' && item.unit}}">（单位 {{item.unit}}）</text>
+            <view wx:if="{{item.choices.length}}">A. {{item.choices[0]}}　B. {{item.choices[1]}}　C. {{item.choices[2]}}　D. {{item.choices[3]}}</view>
+            <block wx:if="{{item.sub_questions && item.sub_questions.length}}">
+              <view wx:for="{{item.sub_questions}}" wx:for-item="sq" wx:for-index="si" class="sub">
+                ({{sq.label || si+1}}) {{sq.prompt}}（{{sq.points}} 分）
+                <input wx:if="{{role==='student' && !score && item.question_kind==='multi_blank'}}" name="q{{index}}__{{si}}" placeholder="填写本空答案"/>
+              </view>
+            </block>
+            <view wx:if="{{score}}">{{score.questions[index].ai_analysis}}</view>
+            <textarea wx:elif="{{role==='student' && item.kind==='manual'}}" maxlength="3000" name="q{{index}}" placeholder="输入解题过程" />
+            <input wx:elif="{{role==='student' && item.question_kind!=='multi_blank'}}" name="q{{index}}" placeholder="{{item.question_kind==='multi_choice' || (item.key && item.key.length>1) ? '填写多选字母（如 ABD）' : item.choices.length ? '填写选项字母' : '填写答案'}}"/>
+          </view>
+          <button wx:if="{{role==='student' && !score}}" class="active" form-type="submit">提交答案</button>
+        </form>
+        <view wx:for="{{papers}}" wx:key="id" class="card" data-key="{{index}}" bindtap="open">{{item.title}} #{{item.id}} · {{item.status==='review_needed'?'待复核':item.submission?'已完成':'待完成'}} 〉</view>
+      </block>
+
+      <!-- TAB 3: 人教版知识库（四级目录 / 经典例题 / 易混辨析 / 实验专题） -->
+      <block wx:elif="{{tab===3}}">
+        <form class="card" bindsubmit="searchKnowledge">
+          <view class="title">人教版知识库 · 例题精讲与实验专题</view>
+          <input name="q" value="{{knowledgeQuery}}" placeholder="搜索公式、模型、易错点或题干描述"/>
+          <button class="active" form-type="submit" loading="{{busy}}">搜索知识库</button>
+        </form>
+        <view class="card">
+          <view class="title">当前学科知识点（{{knowledgeNodes.length}}）</view>
+          <view class="chips">
+            <button wx:for="{{knowledgeNodes}}" wx:key="id" size="mini" class="{{selectedNode && selectedNode.id===item.id ? 'active' : ''}}" data-id="{{item.id}}" bindtap="selectKnowledge">{{item.code}} {{item.name}}</button>
+          </view>
+        </view>
+        <view wx:if="{{selectedNode}}" class="card">
+          <view class="row">
+            <view>
+              <view class="title">{{selectedNode.code}} · {{selectedNode.name}}</view>
+              <view class="sub">{{selectedNode.module}} · {{selectedNode.chapter}}</view>
+            </view>
+            <text class="badge">{{selectedNode.book_title}}</text>
+          </view>
+          <view wx:if="{{nodeCard}}">
+            <view class="badge-light" style="color:#065f52;background:#d6f2ec">{{nodeCard.textbook_tree_path}}</view>
+            <view class="line" style="border-top:none">
+              <view class="title">核心速记</view>
+              <view class="line">{{selectedNode.rule}}</view>
+            </view>
+            <view class="line">
+              <view class="title">精讲卡要点</view>
+              <view wx:for="{{nodeCard.core_concepts}}" wx:key="*this" class="sub">• {{item}}</view>
+              <view wx:for="{{nodeCard.problem_models}}" wx:key="*this" class="sub">模型：{{item}}</view>
+              <view wx:for="{{nodeCard.common_pitfalls}}" wx:key="*this" class="sub">易错：{{item}}</view>
+            </view>
+            <view class="line">
+              <view class="title">经典例题精讲（{{nodeCard.worked_examples.length}}）</view>
+              <view wx:for="{{nodeCard.worked_examples}}" wx:key="id" class="detail-sheet">
+                <view class="row"><text class="title">{{item.title}}</text><text class="fsrs-tag">{{item.tier==='hard'?'压轴':'中档'}}</text></view>
+                <view class="line">{{item.stem}}</view>
+                <view class="sub">思路拆解：</view>
+                <view wx:for="{{item.thought_process}}" wx:for-item="step" wx:for-index="si" wx:key="*this" class="sub">{{si+1}}. {{step}}</view>
+                <view class="sub">规范主解：{{item.solution_primary}}</view>
+                <view class="sub">快速解法：{{item.solution_fast}}</view>
+                <view class="sub">关键结论：{{item.key_takeaway}}</view>
+              </view>
+            </view>
+            <view class="line">
+              <view class="title">易混辨析（{{nodeCard.confusion_table.length}}）</view>
+              <view wx:for="{{nodeCard.confusion_table}}" wx:key="index" class="detail-sheet">
+                <view class="sub">概念 A：{{item.concept_a}}</view>
+                <view class="sub">概念 B：{{item.concept_b}}</view>
+                <view class="sub">核心区别：{{item.difference}}</view>
+                <view class="sub">题干信号：{{item.exam_cue}}</view>
+              </view>
+            </view>
+          </view>
+          <view wx:else class="sub">该知识点暂未写入精讲卡，请老师在网页端蒸馏导入。</view>
+          <view wx:if="{{nodeExperiment}}" class="line">
+            <view class="title">实验专题 · {{nodeExperiment.title}}</view>
+            <view class="sub">实验原理：{{nodeExperiment.principle}}</view>
+            <view class="sub">实验器材：{{nodeExperiment.apparatus}}</view>
+            <view wx:for="{{nodeExperiment.steps}}" wx:key="*this" class="sub">步骤：{{item}}</view>
+            <view class="sub">数据处理：{{nodeExperiment.data_formula}}</view>
+            <view class="sub">误差口诀：{{nodeExperiment.error_tips}}</view>
+          </view>
+        </view>
+        <view class="card" wx:if="{{experiments.length}}">
+          <view class="title">教材必做实验专题库（{{experiments.length}}）</view>
+          <view wx:for="{{experiments}}" wx:key="id" class="line" data-code="{{item.node_code}}" bindtap="openNodeExperiment">
+            {{item.node_code}} · {{item.title}} 〉
+          </view>
+        </view>
+      </block>
+    </block>
+  </block>
+</view>

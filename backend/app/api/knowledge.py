@@ -1,0 +1,161 @@
+"""Knowledge Library API: textbook-mandatory experiment library (Phase 4)."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_active_teacher_tenant
+from app.core.database import get_db
+from app.schemas.schemas import KnowledgeGraphOut, KnowledgeNodeOut
+from app.seeds.knowledge_graph import SUBJECT_ERROR_TYPES
+from app.models.entities import KnowledgeEdge, KnowledgeNode
+from app.models.learning import KnowledgeCard
+from app.services.distiller import distill_textbook_section
+from app.services.knowledge_extras import list_experiments
+from app.services.tiered_bank import available_tiers_for_code
+
+router = APIRouter(prefix="/api/v1")
+
+
+@router.get("/knowledge/experiments")
+def get_knowledge_experiments(
+    stage: Literal["junior", "senior"] | None = Query(default=None),
+    subject: Literal["math", "physics", "chemistry", "biology"] | None = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    """PEP textbook mandatory experiments: principle, parametric apparatus SVG, steps, data formula, error tips."""
+    items = list_experiments(db, stage, subject)
+    return {
+        "stage": stage or "all",
+        "subject": subject or "all",
+        "count": len(items),
+        "items": items,
+    }
+
+
+class DistillRequest(BaseModel):
+    node_id: int
+    textbook_book: str = Field(min_length=1, max_length=120)
+    section_title: str = Field(min_length=1, max_length=160)
+    raw_text: str = Field(min_length=10, max_length=12000)
+    offline_only: bool = False
+
+
+@router.post("/knowledge/distill")
+def distill_knowledge(
+    body: DistillRequest,
+    ctx=Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    node = db.get(KnowledgeNode, body.node_id)
+    if not node:
+        raise HTTPException(404, "知识点不存在")
+    return distill_textbook_section(
+        db,
+        node,
+        body.textbook_book.strip(),
+        body.section_title.strip(),
+        body.raw_text.strip(),
+        offline_only=body.offline_only,
+    )
+
+
+@router.get("/knowledge/cards/{node_id}")
+def get_knowledge_card(node_id: int, db: Session = Depends(get_db)):
+    node = db.get(KnowledgeNode, node_id)
+    if not node:
+        raise HTTPException(404, "知识点不存在")
+    card = db.get(KnowledgeCard, node_id)
+    if card is not None:
+        from app.services.knowledge_extras import ensure_card_enriched, serialize_card
+
+        ensure_card_enriched(db, node, card)
+        db.commit()
+        card_payload = serialize_card(card, node.code)
+    else:
+        card_payload = None
+    return {
+        "node_id": node.id,
+        "code": node.code,
+        "name": node.name,
+        "stage": node.stage,
+        "subject": node.subject,
+        "module": node.module,
+        "chapter": node.chapter,
+        "tiers": available_tiers_for_code(node.code),
+        "card": card_payload,
+    }
+
+
+@router.get("/knowledge-graph", response_model=KnowledgeGraphOut)
+def get_knowledge_graph(
+    stage: Literal["junior", "senior"],
+    subject: Literal["math", "physics", "chemistry", "biology"],
+    db: Session = Depends(get_db),
+):
+    nodes = (
+        db.query(KnowledgeNode)
+        .filter(KnowledgeNode.stage == stage, KnowledgeNode.subject == subject)
+        .order_by(KnowledgeNode.code.asc())
+        .all()
+    )
+    node_ids = {n.id for n in nodes}
+    edges = (
+        db.query(KnowledgeEdge)
+        .filter(
+            KnowledgeEdge.source_node_id.in_(node_ids),
+            KnowledgeEdge.target_node_id.in_(node_ids),
+        )
+        .all()
+        if node_ids
+        else []
+    )
+    from app.models.learning import KnowledgeCard
+    from app.services.catalog import PEP_BOOK_TITLES
+    from app.services.knowledge_extras import build_tree_path
+    from app.services.variants import BANK
+
+    cards = (
+        {c.node_id: c for c in db.query(KnowledgeCard).filter(KnowledgeCard.node_id.in_(node_ids)).all()}
+        if node_ids
+        else {}
+    )
+    book_titles = PEP_BOOK_TITLES.get((stage, subject), {})
+    node_out = []
+    for n in nodes:
+        volume = int(BANK[n.code][0]) if n.code in BANK else 1
+        card = cards.get(n.id)
+        node_out.append(
+            KnowledgeNodeOut(
+                id=n.id,
+                code=n.code,
+                stage=n.stage,
+                subject=n.subject,
+                module=n.module,
+                chapter=n.chapter,
+                name=n.name,
+                difficulty=n.difficulty,
+                curriculum_ref=n.curriculum_ref,
+                book=volume,
+                book_title=book_titles.get(volume, f"第 {volume} 册"),
+                textbook_tree_path=(card.textbook_tree_path if card and card.textbook_tree_path else build_tree_path(n, card)),
+            )
+        )
+    return KnowledgeGraphOut(
+        stage=stage,
+        subject=subject,
+        nodes=node_out,
+        edges=[
+            {
+                "source_node_id": e.source_node_id,
+                "target_node_id": e.target_node_id,
+                "relation_type": e.relation_type,
+            }
+            for e in edges
+        ],
+        error_types=SUBJECT_ERROR_TYPES.get(subject, []),
+    )

@@ -1,0 +1,37 @@
+page{background:#f3f7f7;color:#18333a;font-size:28rpx;line-height:1.65}
+.wrap{padding:28rpx}
+.top,.row{display:flex;align-items:center;justify-content:space-between;gap:14rpx;margin-bottom:22rpx}
+.top{font-size:40rpx;font-weight:bold}
+.top-actions{display:flex;gap:10rpx}
+.top button{margin:0}
+.row button{flex:1}
+button{font-size:28rpx;border-radius:16rpx}
+.active{background:#087c6b;color:#fff}
+.card{display:block;background:white;border-radius:22rpx;padding:28rpx;margin:20rpx 0}
+.row.card{display:flex}
+.title{font-size:32rpx;font-weight:600;margin-bottom:14rpx}
+.sub{font-size:24rpx;color:#5a6d73;margin-bottom:10rpx}
+input{padding:18rpx;background:#f3f7f7;margin:20rpx 0;border-radius:14rpx}
+.line{padding:18rpx 0;border-top:1px solid #e4ece9;margin-top:16rpx}
+.error{color:#a64830;margin-bottom:12rpx}
+.narrative-card{border:2rpx solid #99d5cb;background:#f4fbfa}
+.student-hero{background:#087c6b;color:#fff}
+.badge{display:inline-block;font-size:22rpx;background:#d6f2ec;color:#065f52;padding:4rpx 14rpx;border-radius:99rpx;margin-bottom:12rpx}
+.badge-light{display:inline-block;font-size:22rpx;background:rgba(255,255,255,0.2);color:#fff;padding:4rpx 14rpx;border-radius:99rpx;margin-bottom:10rpx}
+.plan-box{background:#0f3d37;color:#ecfdf5;border-radius:16rpx;padding:20rpx;margin-top:16rpx}
+.plan-title{font-weight:600;margin-bottom:8rpx;font-size:26rpx}
+.plan-item{font-size:24rpx;margin-top:6rpx}
+.box-grid{display:flex;flex-wrap:wrap;gap:14rpx;margin:14rpx 0}
+.kp-box{width:44%;border-radius:16rpx;padding:18rpx;box-sizing:border-box;border:2rpx solid #e2e8f0}
+.box-red{background:#fff1f2;border-color:#fecdd3;color:#9f1239}
+.box-amber{background:#fffbeb;border-color:#fde68a;color:#92400e}
+.box-green{background:#ecfdf5;border-color:#a7f3d0;color:#065f46}
+.box-title{font-size:25rpx;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.box-score{font-size:34rpx;font-weight:700;margin:6rpx 0}
+.box-sub{font-size:21rpx;opacity:0.85}
+.detail-sheet{margin-top:18rpx;padding:22rpx;background:#f8fafc;border-radius:16rpx;border:2rpx solid #cbd5e1}
+.fsrs-tag{font-size:22rpx;background:#fef3c7;color:#92400e;padding:4rpx 12rpx;border-radius:10rpx}
+.due-tag{display:inline-block;margin-top:10rpx;font-size:22rpx;background:#ffe4e6;color:#be123c;padding:4rpx 12rpx;border-radius:10rpx}
+.chips{display:flex;flex-wrap:wrap;gap:10rpx;margin:12rpx 0}
+.chips button{margin:0;font-size:22rpx;padding:6rpx 14rpx;line-height:1.5}
+.detail-sheet .line{font-size:25rpx}

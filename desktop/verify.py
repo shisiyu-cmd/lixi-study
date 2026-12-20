@@ -1,0 +1,127 @@
+"""Exercise the packaged service with disposable local credentials and storage."""
+
+import queue
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+import httpx
+
+
+def verify(folder: Path, profile: Path):
+    token = secrets.token_urlsafe(40)
+    # A pre-existing listener must never receive desktop traffic or credentials.
+    with socket.socket() as occupied:
+        try:
+            occupied.bind(("127.0.0.1", 18647))
+            occupied.listen(1)
+        except OSError:
+            pass
+        with subprocess.Popen(
+            [
+                str(folder / "runtime/python.exe"),
+                "-B",
+                "-X",
+                "utf8",
+                "backend/server.py",
+                str(profile),
+            ],
+            cwd=folder,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            encoding="utf8",
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        ) as child:
+            try:
+                child.stdin.write(f"{secrets.token_urlsafe(48)}\n{token}\n")
+                child.stdin.flush()
+                lines = queue.Queue()
+                threading.Thread(
+                    target=lambda: lines.put(child.stdout.readline()), daemon=True
+                ).start()
+                status = lines.get(timeout=180)
+                assert status.startswith("READY "), "Service failed to start"
+                port = int(status.split()[1])
+                assert port != 18647
+                with httpx.Client(
+                    base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=30
+                ) as client:
+                    check_http(client, token)
+            finally:
+                child.stdin.close()
+                child.wait(timeout=15)
+            assert child.returncode == 0
+    assert (profile / "data/study_diag.db").is_file()
+    assert not list((profile / "uploads").iterdir())
+
+
+def check_http(client: httpx.Client, token: str):
+    assert client.get("/").status_code == 403
+    client.headers["X-Lixi-Session"] = token
+    assert (
+        client.get("/", headers={"Origin": "https://example.invalid"}).status_code
+        == 403
+    )
+    assert '<div id="root">' in client.get("/").raise_for_status().text
+    assert client.get("/api/v1/auth/me").status_code == 401
+    login = (
+        client.post(
+            "/api/v1/auth/register",
+            json={
+                "phone_or_email": "teacher@desktop.test",
+                "password": secrets.token_urlsafe(16),
+                "full_name": "桌面测试",
+                "portal": "teacher",
+                "tenant_type": "tutor",
+            },
+        )
+        .raise_for_status()
+        .json()
+    )
+    client.headers.update(
+        {
+            "X-Tenant-Id": str(login["user"]["tenants"][0]["id"]),
+            "Authorization": "Bearer " + login["access_token"],
+            "X-Portal": "teacher",
+        }
+    )
+    for subject in ("physics", "chemistry", "biology"):
+        result = (
+            client.get(
+                "/api/v1/open-bank",
+                params={
+                    "subject": subject,
+                    "stage": "junior",
+                    "kind": "essay_multi_part",
+                    "limit": 1,
+                },
+            )
+            .raise_for_status()
+            .json()
+        )
+        assert result["size"] >= 107308 and result["total"] >= 38
+        assert len(result["items"][0]["sub_questions"]) == 3
+    print("Packaged API, isolation, shutdown and question bank checks passed.")
+
+
+if __name__ == "__main__":
+    package = Path(sys.argv[1]).resolve()
+    for path in ("uploads", "data", "backend/data", "backend/uploads"):
+        assert not (package / path).exists(), path
+    for item in package.rglob("*"):
+        assert item.name not in {".env", "recognition.path", "session.dpapi"}, item
+        assert item.suffix.lower() not in {
+            ".db",
+            ".sqlite",
+            ".sqlite3",
+            ".log",
+            ".bak",
+            ".key",
+        }
+    with tempfile.TemporaryDirectory(prefix="lixi-check-") as tmp:
+        verify(package, Path(tmp))
