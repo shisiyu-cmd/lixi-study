@@ -560,6 +560,7 @@ def _sm14_mc(rng: random.Random):
         ],
         "ABD",
         "相交 ⇔ d<r，A 对；圆上一点切线唯一，B 对；圆心距大于半径和应外离，C 错；D 为垂径定理弦长公式，正确。",
+        fig={"type": "circle_line", "params": {"r": 5, "d": 3}, "strict_match": True},
     )
 
 

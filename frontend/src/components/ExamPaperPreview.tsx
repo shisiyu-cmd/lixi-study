@@ -1,7 +1,7 @@
 import { ExportMenu } from '../features/exam-studio/ExportMenu'
 import { Eye, FileSpreadsheet, FileText, Table2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import type { KP, Paper } from '../features/exam-studio/models'
+import { bookTitleOf, type KP, type Paper, type PaperItem } from '../features/exam-studio/models'
 import { VectorFigure } from './FigureBox'
 import { MathText } from './MathText'
 import { Button, DataTable, Input, Select, SegmentedControl, TierBadge } from './ui'
@@ -112,6 +112,15 @@ export function ExamPaperPreview({
     }
     return counts
   }, [paper.items])
+
+  const catalogById = useMemo(() => new Map(catalog.map((k) => [k.id, k])), [catalog])
+  const bookLabelOf = (it: PaperItem) => {
+    if (it.book_title) return it.book_title
+    const kp = catalogById.get(it.node)
+    if (kp?.book_title) return kp.book_title
+    const bk = it.book || kp?.book
+    return bk ? bookTitleOf(paper.stage, paper.subject, bk) : '—'
+  }
 
   const secCols = ['一', '二', '三', '四'].slice(0, Math.max(1, Math.min(4, sectionSummary.length)))
   const isStudentSheet = viewMode === 'student' || viewMode === 'a3'
@@ -385,10 +394,11 @@ export function ExamPaperPreview({
                 <tr>
                   <th className="px-3 py-2 font-semibold">题号</th>
                   <th className="px-3 py-2 font-semibold">所属大题</th>
+                  <th className="px-3 py-2 font-semibold">册别/年级</th>
                   <th className="px-3 py-2 font-semibold">知识模块</th>
                   <th className="px-3 py-2 font-semibold">核心考点</th>
                   <th className="px-3 py-2 font-semibold text-right">分值</th>
-                  <th className="px-3 py-2 font-semibold text-center">梯度</th>
+                  <th className="px-3 py-2 font-semibold text-center">梯度与难度</th>
                   <th className="px-3 py-2 font-semibold text-center">配图</th>
                 </tr>
               </thead>
@@ -401,17 +411,30 @@ export function ExamPaperPreview({
                     <td data-label="所属大题" className="px-3 py-2 text-slate-600">
                       {it.section || (it.choices?.length ? '选择题' : '填空/解答')}
                     </td>
+                    <td data-label="册别/年级" className="px-3 py-2">
+                      <span className="inline-flex rounded-full bg-teal-50 border border-teal-200/80 px-2 py-0.5 text-[11px] text-teal-800 font-medium">
+                        {bookLabelOf(it)}
+                      </span>
+                    </td>
                     <td data-label="知识模块" className="px-3 py-2 text-slate-700 font-medium">
                       {((it as Record<string, unknown>).module as string) || '—'}
                     </td>
                     <td data-label="核心考点" className="px-3 py-2 text-slate-800">
+                      {it.code ? <span className="font-mono text-slate-500 mr-1">{it.code}</span> : null}
                       {it.name}
                     </td>
                     <td data-label="分值" className="px-3 py-2 text-right font-semibold tabular-nums">
                       {it.points || 5} 分
                     </td>
-                    <td data-label="梯度" className="px-3 py-2 text-center">
-                      <TierBadge tier={it.tier || 'basic'} />
+                    <td data-label="梯度与难度" className="px-3 py-2 text-center">
+                      <span className="inline-flex items-center gap-1.5">
+                        <TierBadge tier={it.tier || 'basic'} />
+                        {it.difficulty_p != null && (
+                          <span className="text-[11px] tabular-nums text-slate-500">
+                            p={Math.round(it.difficulty_p * 100)}%
+                          </span>
+                        )}
+                      </span>
                     </td>
                     <td data-label="配图" className="px-3 py-2 text-center text-slate-500">
                       {it.figure_svg ? '矢量图 ✓' : '—'}
@@ -511,14 +534,25 @@ export function ExamPaperPreview({
                   return (
                     <div key={idx} className="relative group space-y-2.5">
                       {editable && (
-                        <div className="item-tools no-print flex flex-wrap items-center justify-end gap-1.5 px-2 py-1 font-sans">
+                        <div className="item-tools no-print flex flex-wrap items-center justify-between gap-1.5 px-2 py-1 font-sans">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
+                            <span className="rounded-full bg-teal-50 border border-teal-200/80 px-2 py-0.5 text-teal-800 font-medium">
+                              {bookLabelOf(item)}
+                            </span>
+                            <span className="rounded-full bg-slate-100 border border-slate-200/80 px-2 py-0.5 text-slate-700">
+                              {item.code ? `${item.code} · ` : ''}
+                              {item.name}
+                            </span>
+                            <TierBadge tier={item.tier || 'basic'} />
+                          </div>
+                          <div className="flex flex-wrap items-center justify-end gap-1.5 ml-auto">
                           <button
                             type="button"
                             disabled={busy}
                             className="ui-press ui-btn ui-primary px-2.5 py-1 text-[11px] min-h-7"
-                            onClick={() => onReplace?.(idx, 'same_node', item.tier || 'medium')}
+                            onClick={() => onReplace?.(idx, 'same_node')}
                           >
-                            换一题
+                            换同考点题
                           </button>
                           {!item.sub_questions?.length && item.question_kind !== 'multi_choice' && (
                             <button
@@ -584,6 +618,7 @@ export function ExamPaperPreview({
                           >
                             删除
                           </button>
+                          </div>
                         </div>
                       )}
                       {showSec && sec && (

@@ -13,6 +13,7 @@ from app.api.papers import (
     PaperItemsUpdate,
     ReplaceItemBody,
     build_items,
+    filter_pool,
     paper_details,
     prepare_structure,
     replace_question,
@@ -25,7 +26,6 @@ from app.models.entities import Exam
 from app.models.learning import PaperDraft
 from app.schemas.schemas import StageType, SubjectType
 from app.services import omr
-from app.services.catalog import catalog
 
 router = APIRouter(prefix="/api/v1/paper-drafts")
 
@@ -88,12 +88,10 @@ def create_draft(
         or bp["subject"] not in ("all", b.subject)
     ):
         raise HTTPException(422, "请选择与学段和学科匹配的蓝图")
-    pool = catalog(db, b.stage, b.subject, b.book)
-    if b.node_id is not None:
-        pool = [n for n in pool if n.id == b.node_id]
-    if not pool:
-        raise HTTPException(422, "当前进度内暂无该知识点母题")
+    pool, full_catalog = filter_pool(db, b.stage, b.subject, b)
     title, total = paper_details(b, bp, slots)
+    if b.planned_slots:
+        total = sum(int(sl.points or (12 if sl.slot_kind == "essay" else 5)) for sl in b.planned_slots)
     items = build_items(
         db,
         b,
@@ -106,7 +104,9 @@ def create_draft(
         {n.id: 0 for n in pool},
         allow_ai=True,
         student_ids=[],
+        full_catalog=full_catalog,
     )
+    total = sum(int(it.get("points", 5)) for it in items)
     exam = Exam(
         tenant_id=tenant.id,
         created_by=member.user_id,

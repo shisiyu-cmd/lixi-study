@@ -1,5 +1,5 @@
-import { Sparkles } from 'lucide-react'
-import { Button, Hint, Input, SegmentedControl, Select, Switch } from '../../components/ui'
+import { ArrowUpDown, RefreshCw, Sparkles, X } from 'lucide-react'
+import { Button, Hint, Input, SegmentedControl, Select, Switch, TierBadge } from '../../components/ui'
 
 import type { useStudio } from './useStudio'
 export function PracticeSettings(model: ReturnType<typeof useStudio>) {
@@ -19,10 +19,24 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
     size,
     target,
     setTarget,
+    bookFrom,
+    setBookFrom,
     book,
     progress,
+    availableBooks,
     node,
     pick,
+    selectedNodeIds,
+    addNodeId,
+    removeNodeId,
+    clearNodeIds,
+    planData,
+    planLoading,
+    planError,
+    planDirty,
+    updatePlanSlotNode,
+    sortPlanSlots,
+    refreshPlan,
     paperFormat,
     total,
     points,
@@ -39,6 +53,13 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
     effectiveCount,
     create,
   } = model
+  const bookOptions = availableBooks.length
+    ? availableBooks
+    : [1, 2, 3, 4, 5, 6].map((b) => ({ book: b, title: b === 6 ? '本学段全部' : `第 ${b} 册` }))
+  const maxBookVal = bookOptions[bookOptions.length - 1]?.book ?? 6
+  const effectiveBook = Math.min(book, maxBookVal)
+  const effectiveBookFrom = Math.min(bookFrom, effectiveBook)
+  const slotKindLabel: Record<string, string> = { choice: '选择', blank: '填空', essay: '解答' }
 
   return (
     <>
@@ -127,33 +148,137 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
         </div>
       )}{' '}
       <div className="grid gap-3 grid-cols-[minmax(0,1fr)]">
-        <label>
-          教材进度
-          <Select
-            value={book}
-            onChange={(e) => {
-              progress(+e.target.value)
-              pick(0)
-            }}
-          >
-            {[1, 2, 3, 4, 5, 6].map((b) => (
-              <option key={b} value={b}>
-                {b === 6 ? '本学段全部' : '前 ' + b + ' 册'}
-              </option>
-            ))}
-          </Select>
-        </label>
-        <label className="min-w-0">
-          练习内容
-          <Select value={node} onChange={(e) => pick(+e.target.value)}>
-            <option value="0">{draft ? '按教材范围综合出题' : '优先练习薄弱点'}</option>
-            {catalog?.map((n) => (
-              <option key={n.id} value={n.id}>
-                {n.chapter} · {n.name}
-              </option>
-            ))}
-          </Select>
-        </label>
+        {teacher ? (
+          <>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="min-w-0">
+                起始册别（低年级起）
+                <Select
+                  aria-label="起始册别"
+                  value={effectiveBookFrom}
+                  onChange={(e) => setBookFrom(+e.target.value)}
+                >
+                  {bookOptions.map((b) => (
+                    <option key={b.book} value={b.book}>
+                      {b.title}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+              <label className="min-w-0">
+                截止册别（高年级止）
+                <Select
+                  aria-label="截止册别"
+                  value={effectiveBook}
+                  onChange={(e) => progress(+e.target.value)}
+                >
+                  {bookOptions.map((b) => (
+                    <option key={b.book} value={b.book}>
+                      {b.title}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+            </div>
+            <div className="space-y-2 min-w-0">
+              <label className="min-w-0">
+                指定知识点范围（可多选，按低→高年级递增）
+                <Select
+                  aria-label="添加指定知识点"
+                  value=""
+                  onChange={(e) => {
+                    const val = +e.target.value
+                    if (val) addNodeId(val)
+                  }}
+                >
+                  <option value="">
+                    {selectedNodeIds.length
+                      ? `已限定 ${selectedNodeIds.length} 个知识点，点击继续添加…`
+                      : draft
+                        ? '全范围综合出题（可选加特定知识点）'
+                        : '优先薄弱点（可选加特定知识点）'}
+                  </option>
+                  {catalog?.map((n) => (
+                    <option key={n.id} value={n.id} disabled={selectedNodeIds.includes(n.id)}>
+                      {n.book_title ? `[${n.book_title}] ` : ''}
+                      {n.code} · {n.name}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+              {selectedNodeIds.length > 0 && (
+                <div className="space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5">
+                  <div className="flex items-center justify-between text-[11px] text-slate-600">
+                    <span className="font-semibold text-slate-700">
+                      已选知识点（{selectedNodeIds.length} 个 · 自动由低到高排布）
+                    </span>
+                    <button
+                      type="button"
+                      className="text-teal-700 hover:text-teal-900 font-medium"
+                      onClick={clearNodeIds}
+                    >
+                      清空范围
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedNodeIds.map((nid) => {
+                      const kp = catalog?.find((k) => k.id === nid)
+                      if (!kp) return null
+                      return (
+                        <span
+                          key={nid}
+                          className="inline-flex items-center gap-1 rounded-full border border-teal-200 bg-white px-2.5 py-0.5 text-[11px] text-slate-700 shadow-2xs"
+                        >
+                          <span className="text-teal-700 font-medium">{kp.book_title || `第${kp.book}册`}</span>
+                          <span>{kp.code}</span>
+                          <span className="max-w-[110px] truncate">{kp.name}</span>
+                          <button
+                            type="button"
+                            aria-label={`移除 ${kp.name}`}
+                            className="ml-0.5 text-slate-400 hover:text-rose-600"
+                            onClick={() => removeNodeId(nid)}
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </>
+        ) : (
+          <>
+            <label>
+              教材进度
+              <Select
+                value={book}
+                onChange={(e) => {
+                  progress(+e.target.value)
+                  pick(0)
+                }}
+              >
+                {[1, 2, 3, 4, 5, 6].map((b) => (
+                  <option key={b} value={b}>
+                    {b === 6 ? '本学段全部' : '前 ' + b + ' 册'}
+                  </option>
+                ))}
+              </Select>
+            </label>
+            <label className="min-w-0">
+              练习内容
+              <Select value={node} onChange={(e) => pick(+e.target.value)}>
+                <option value="0">{draft ? '按教材范围综合出题' : '优先练习薄弱点'}</option>
+                {catalog?.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.chapter} · {n.name}
+                  </option>
+                ))}
+              </Select>
+            </label>
+          </>
+        )}
       </div>
       {selected && <p className="rounded-lg bg-slate-50 text-sm text-slate-700 p-3.5">{selected.rule}</p>}
 {teacher&&<h3 className="studio-group">03　难度与变式</h3>}
@@ -232,6 +357,91 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
         </div>
       )}
 
+      {teacher && (
+        <div className="space-y-2.5 border-t border-slate-100 pt-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="studio-group !mt-0 !mb-0">04　出题前考点规划</h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                已按低年级→高年级与基础→压轴锁定每题考点，可直接微调后生成
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {planDirty && (
+                <Button type="button" size="sm" variant="glass" onClick={sortPlanSlots}>
+                  <ArrowUpDown className="w-3 h-3" />
+                  按年级重排
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="glass"
+                disabled={planLoading || busy}
+                onClick={refreshPlan}
+              >
+                <RefreshCw className={`w-3 h-3 ${planLoading ? 'animate-spin' : ''}`} />
+                重新规划
+              </Button>
+            </div>
+          </div>
+
+          {planError && (
+            <p className="text-xs text-rose-700 bg-rose-50/70 border border-rose-200 rounded-lg px-2.5 py-1.5" role="alert">
+              {planError}
+            </p>
+          )}
+
+          {planData?.slots?.length ? (
+            <div
+              className="max-h-64 overflow-y-auto space-y-1.5 pr-0.5"
+              aria-label="出题前逐题考点细目"
+            >
+              {planData.slots.map((sl, idx) => (
+                <div
+                  key={`${idx}-${sl.slot_kind}`}
+                  className="rounded-xl border border-slate-200/90 bg-slate-50/60 px-2.5 py-2 space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="font-mono font-bold text-slate-800">第 {idx + 1} 题</span>
+                    <span className="rounded-full bg-white border border-slate-200 px-1.5 py-0.2 text-slate-600">
+                      {sl.section ? sl.section.replace(/^[一二三四]、/, '') : slotKindLabel[sl.slot_kind] || sl.slot_kind}
+                    </span>
+                    <span className="rounded-full bg-teal-50 border border-teal-200/80 px-2 py-0.2 text-teal-800 font-medium">
+                      {sl.book_title}
+                    </span>
+                    <TierBadge tier={sl.tier} />
+                    {sl.is_innovation && (
+                      <span className="rounded-full bg-indigo-50 border border-indigo-200 px-1.5 py-0.2 text-indigo-700 font-medium">
+                        创新
+                      </span>
+                    )}
+                    <span className="ml-auto tabular-nums text-slate-500">
+                      p={sl.band}% · {sl.points}分
+                    </span>
+                  </div>
+                  <Select
+                    aria-label={`第 ${idx + 1} 题锁定知识点`}
+                    className="pr-8 text-xs"
+                    value={sl.node_id}
+                    disabled={busy}
+                    onChange={(e) => updatePlanSlotNode(idx, +e.target.value)}
+                  >
+                    {(catalog || []).map((k) => (
+                      <option key={k.id} value={k.id}>
+                        [{k.book_title || `第${k.book}册`}] {k.code} · {k.name}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              ))}
+            </div>
+          ) : planLoading ? (
+            <p className="text-xs text-slate-500 py-2">正在规划逐题考点与难度递进曲线…</p>
+          ) : null}
+        </div>
+      )}
+
 <div className={teacher?'studio-submit ui-glass-bar':'grid'}>
       {model.createError && <p className="text-sm text-rose-700" role="alert">{model.createError}</p>}
       <Button
@@ -239,7 +449,7 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
         disabled={
           busy ||
           !catalog?.length ||
-          Boolean(node && !selected) ||
+          Boolean(!teacher && node && !selected) ||
           (teacher && paperFormat === 'exam_mix' && !model.blueprint) ||
           effectiveCount < 1 ||
           effectiveCount > 30
@@ -250,7 +460,7 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
         {busy ? '处理中…' : student ? '生成 3 道自测题' : `${draft ? '生成试卷' : '生成并派发'}（共 ${effectiveCount} 题）`}
       </Button>
       {catalog && !catalog.length && <Hint>当前进度暂无模板</Hint>}
-      {node > 0 && catalog && !selected && <Hint>该知识点不在当前教材范围内，请重新选择练习内容。</Hint>}
+      {!teacher && node > 0 && catalog && !selected && <Hint>该知识点不在当前教材范围内，请重新选择练习内容。</Hint>}
       {teacher && paperFormat === 'exam_mix' && model.blueprints?.length === 0 && (
         <Hint>当前学科没有适用的蓝图，请选择自定义题型配比。</Hint>
       )}

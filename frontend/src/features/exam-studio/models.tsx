@@ -102,6 +102,8 @@ export type PaperItem = {
   node: number
   code?: string
   module?: string
+  book?: number
+  book_title?: string
   name: string
   stem: string
   key?: string
@@ -116,6 +118,7 @@ export type PaperItem = {
   partial_credit?: boolean
   competency_tags?: string[]
   difficulty_p?: number
+  p?: number
   verified?: boolean
   is_innovation?: boolean
   innovation_type?: string
@@ -123,6 +126,49 @@ export type PaperItem = {
   context_carrier?: string
   scaffolding_hints?: string[]
   open_constraints?: Record<string, unknown>
+}
+export type PlannedSlotItem = {
+  index: number
+  section: string
+  section_note?: string
+  slot_kind: 'choice' | 'blank' | 'essay'
+  node_id: number
+  code: string
+  name: string
+  module: string
+  book: number
+  book_title: string
+  tier: 'basic' | 'medium' | 'hard'
+  band: number
+  points: number
+  is_innovation: boolean
+  has_innovation_template?: boolean
+}
+export type PaperPlanResponse = {
+  title: string
+  stage: StageType
+  subject: SubjectType
+  count: number
+  total: number
+  book_from: number
+  book: number
+  available_books: { book: number; title: string }[]
+  slots: PlannedSlotItem[]
+}
+export const PEP_BOOK_TITLES: Record<string, Record<number, string>> = {
+  'junior:math': { 1: '七年级上册', 2: '七年级下册', 3: '八年级上册', 4: '八年级下册', 5: '九年级上册', 6: '九年级下册' },
+  'senior:math': { 1: '必修第一册', 2: '必修第二册', 3: '选择性必修一', 4: '选择性必修二', 5: '选择性必修三' },
+  'junior:physics': { 1: '八年级上册', 2: '八年级下册', 3: '九年级全一册' },
+  'senior:physics': { 1: '必修第一册', 2: '必修第二册', 3: '必修第三册', 4: '选择性必修一', 5: '选择性必修二', 6: '选择性必修三' },
+  'junior:chemistry': { 1: '九年级上册', 2: '九年级下册' },
+  'senior:chemistry': { 1: '必修第一册', 2: '必修第二册', 3: '选择性必修1(原理)', 4: '选择性必修2(结构)', 5: '选择性必修3(有机)' },
+  'junior:biology': { 1: '七年级上册', 2: '七年级下册', 3: '八年级上册', 4: '八年级下册' },
+  'senior:biology': { 1: '必修1(分子与细胞)', 2: '必修2(遗传与进化)', 3: '选必1(稳态与调节)', 4: '选必2(生物与环境)', 5: '选必3(生物技术与工程)' },
+}
+export function bookTitleOf(stage?: StageType, subject?: SubjectType, book?: number): string {
+  if (!book) return ''
+  const map = stage && subject ? PEP_BOOK_TITLES[`${stage}:${subject}`] : undefined
+  return map?.[book] || `第 ${book} 册`
 }
 export type Paper = {
   subject?: SubjectType

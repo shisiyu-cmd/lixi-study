@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload, object_session
 
-from app.api.deps import allowed, assert_student_access, get_active_teacher_tenant, get_current_user
+from app.api.deps import allowed, assert_student_access, check_subject, get_active_teacher_tenant, get_current_user
 from app.api.learning import tenant_header
 from app.api.common import _serialize_submission
 from app.core.database import get_db
@@ -33,14 +33,29 @@ from app.models.entities import (
     StudentMasterySnapshot,
 )
 from app.services.diagrams import build_question_figure, resolve_figure_spec
-from app.models.learning import Enrollment, Evidence, Paper, PaperDraft, Publication
+from app.models.learning import Enrollment, Evidence, Paper, PaperDraft, Publication, TeacherQuestionBankItem
 from app.schemas.schemas import StageType, SubjectType
 from app.services import omr
 from app.services.grading import evaluate, evaluate_score, explanation
 from app.services.ai_variant import generate_verified_ai_variant
-from app.services.catalog import lookup, catalog
+from app.services.catalog import PEP_BOOK_TITLES, catalog, lookup
 from app.services.tiered_bank import EXAM_BLUEPRINTS
-from app.services.variants import _scale_sub_questions, choice_identity, ensure_section_slots, generate, inject_innovation_items, plan
+from app.services.variants import (
+    _allocate_points,
+    _format_innovation_entry,
+    _scale_rubric,
+    _scale_sub_questions,
+    _stem_key,
+    band_to_tier,
+    book_of,
+    choice_identity,
+    ensure_section_slots,
+    generate,
+    inject_innovation_items,
+    node_progression_key,
+    order_selection_by_slots,
+    plan,
+)
 from app.services.diagnosis.engine import recompute_student_mastery
 from app.seeds.knowledge_graph import SUBJECT_LABELS
 
@@ -52,6 +67,17 @@ def search(subject: SubjectType, stage: StageType, book: int = 6, q: str = "", d
     return lookup(db, stage, subject, book, q)
 
 
+class PlannedSlot(BaseModel):
+    node_id: int
+    slot_kind: Literal["choice", "blank", "essay"] | None = None
+    tier: Literal["basic", "medium", "hard"] | None = None
+    band: int | None = Field(default=None, ge=35, le=90)
+    points: int | None = Field(default=None, ge=1, le=100)
+    section: str | None = None
+    section_note: str | None = None
+    is_innovation: bool = False
+
+
 class Blueprint(BaseModel):
     subject: SubjectType
     mode: Literal["single", "class", "tiers", "personal"] = "single"
@@ -59,8 +85,10 @@ class Blueprint(BaseModel):
     classroom_id: int | None = None
     count: int = Field(default=3, ge=1, le=30)
     target: int = Field(default=65, ge=35, le=90)
+    book_from: int = Field(default=1, ge=1, le=6)
     book: int = Field(default=6, ge=1, le=6)
     node_id: int | None = None
+    node_ids: list[int] | None = None
     choice: bool = False
     total: int | None = Field(default=None, ge=1, le=200)
     blueprint: str | None = None
@@ -71,6 +99,12 @@ class Blueprint(BaseModel):
     use_ai_variants: bool = False
     include_innovation: bool = False
     innovation_ratio: float = Field(default=0.0, ge=0.0, le=0.5)
+    planned_slots: list[PlannedSlot] | None = None
+
+
+class PlanRequest(Blueprint):
+    stage: StageType | None = None
+    plan_seed: int = Field(default=0, ge=0, le=10000)
 
 
 from app.api.paper_helpers import _QTYPE_LABELS, _difficulty_of, _public_item, _qtype_of, _tier_band
@@ -174,41 +208,289 @@ def paper_details(b, bp, slots):
     return title, default_total
 
 
-def build_items(db, b, bp, slots, pool, stage, target, default_total, weights, *, allow_ai, student_ids):
+def filter_pool(db, stage: str, subject: str, b: Blueprint):
+    """Filter authorized knowledge nodes by textbook range (book_from..book) and optional node_ids/node_id."""
+    if b.book_from > b.book:
+        raise HTTPException(422, "起始教材册别不能高于截止册别")
+    full_catalog = sorted(catalog(db, stage, subject, 6), key=node_progression_key)
+    full_by_id = {n.id: n for n in full_catalog}
+    pool = [n for n in full_catalog if b.book_from <= book_of(n) <= b.book]
+    if b.node_ids:
+        wanted: list[int] = []
+        seen_ids: set[int] = set()
+        for raw_id in b.node_ids:
+            if raw_id not in full_by_id:
+                raise HTTPException(422, "所选知识点与当前学段或学科不符")
+            if raw_id not in seen_ids:
+                seen_ids.add(raw_id)
+                wanted.append(raw_id)
+        pool = [n for n in pool if n.id in seen_ids]
+        if len(pool) < len(wanted):
+            raise HTTPException(422, "所选知识点超出当前教材范围")
+    elif b.node_id:
+        pool = [n for n in pool if n.id == b.node_id]
+    if not pool:
+        raise HTTPException(422, "当前进度内暂无该知识点母题")
+    pool.sort(key=node_progression_key)
+    return pool, full_catalog
+
+
+def _slot_section_meta(b: Blueprint, bp: dict | None, slots: list[str] | None, count: int, default_total: int):
+    """Compute per-slot (slot_kind, section, section_note, points) matching generate()."""
+    sec_specs = bp.get("sections") if bp else None
+    explicit_sections: list[tuple[str, str, str, int | None]] = []
+    if sec_specs:
+        for sec in sec_specs:
+            sec_title = str(sec.get("title", ""))
+            sec_note = str(sec.get("note", ""))
+            sec_slot = str(sec.get("slot", "choice"))
+            sec_pts = sec.get("points") or []
+            sec_cnt = int(sec.get("count", len(sec_pts) or 1))
+            for j in range(sec_cnt):
+                pt = int(sec_pts[j]) if j < len(sec_pts) else None
+                explicit_sections.append((sec_slot, sec_title, sec_note, pt))
+
+    if explicit_sections and len(explicit_sections) >= count:
+        effective_slots = [x[0] for x in explicit_sections[:count]]
+        allocated = [x[3] for x in explicit_sections[:count]]
+        if any(p is None for p in allocated):
+            allocated = _allocate_points(effective_slots, default_total or 100)
+        sections = [(x[1], x[2]) for x in explicit_sections[:count]]
+        return effective_slots, [int(p) for p in allocated], sections
+
+    effective_slots = list(slots) if slots else [("choice" if b.choice else "blank") for _ in range(count)]
+    if len(effective_slots) < count:
+        effective_slots.extend(["choice" if b.choice else "blank"] * (count - len(effective_slots)))
+    effective_slots = effective_slots[:count]
+    allocated = (
+        _allocate_points(effective_slots, default_total)
+        if (slots and default_total)
+        else [max(1, int(round((default_total or 5 * count) / max(1, count))))] * count
+    )
+    section_titles = {"choice": "一、选择题", "blank": "二、填空题", "essay": "三、解答题"}
+    section_notes = {
+        "choice": "在每小题给出的四个选项中，只有一项是符合题目要求的。",
+        "blank": "请把最简结果（必要时带标准物理/化学单位）填写在题中横线上。",
+        "essay": "解答应写出必要的文字说明、方程式和重要演算步骤。",
+    }
+    has_mixed = len(set(effective_slots)) > 1
+    sections = []
+    for sk in effective_slots:
+        s_name = section_titles[sk] if (has_mixed or sk == "essay" or slots) else ""
+        s_note = section_notes[sk] if s_name else ""
+        sections.append((s_name, s_note))
+    return effective_slots, [int(p) for p in allocated], sections
+
+
+def build_paper_plan(
+    b: Blueprint,
+    bp: dict | None,
+    slots: list[str] | None,
+    pool: list,
+    stage: str,
+    target: int,
+    default_total: int,
+    weights: dict[int, int],
+) -> dict:
+    """Determine every question's locked knowledge point, grade/book order, difficulty ramp, and points BEFORE generation."""
+    from app.services.question_bank.innovation_bank import list_innovation_pool
+
+    sec_specs = bp.get("sections") if bp else None
+    mod_weights = bp.get("module_weights") if bp else None
+    inn_only = bool(bp and bp.get("innovation_only"))
+    inn_codes = {row[2] for row in list_innovation_pool(stage=stage, subject=b.subject)}
+
+    selection = plan(
+        pool,
+        b.count,
+        target,
+        weights,
+        module_weights=mod_weights,
+        preferred_codes=(inn_codes if inn_only else None),
+        plan_seed=int(getattr(b, "plan_seed", 0) or 0),
+    )
+    if sec_specs:
+        selection = ensure_section_slots(selection, pool, sec_specs)
+    selection = order_selection_by_slots(selection, slots=slots, section_specs=sec_specs)
+
+    effective_slots, allocated, sections = _slot_section_meta(b, bp, slots, len(selection), default_total)
+
+    eff_inn_ratio = b.innovation_ratio if b.innovation_ratio > 0 else (0.2 if b.include_innovation else 0.0)
+    inn_slot_set: set[int] = set()
+    if inn_only or eff_inn_ratio > 0:
+        n_sel = len(selection)
+        target_inn = n_sel if inn_only else max(1, min(n_sel, round(n_sel * min(0.5, eff_inn_ratio))))
+        non_mc = [
+            i
+            for i in range(n_sel)
+            if not ("多项选择" in sections[i][0] or "多选" in sections[i][0])
+        ]
+        # Prefer back-most essay -> blank -> choice slots whose locked node has an innovation template
+        essay_back = [i for i in reversed(non_mc) if effective_slots[i] == "essay" and selection[i][0].code in inn_codes]
+        other_back = [i for i in reversed(non_mc) if effective_slots[i] != "essay" and selection[i][0].code in inn_codes]
+        ordered_inn = essay_back + other_back
+        if inn_only:
+            extra_back = [i for i in reversed(non_mc) if i not in ordered_inn]
+            ordered_inn = ordered_inn + extra_back
+        for i in ordered_inn[:target_inn]:
+            inn_slot_set.add(i)
+
+    book_titles = PEP_BOOK_TITLES.get((stage, b.subject), {})
+    title, _ = paper_details(b, bp, slots)
+    slot_rows = []
+    for idx, ((nd, band), sk, pts, (s_name, s_note)) in enumerate(
+        zip(selection, effective_slots, allocated, sections)
+    ):
+        bk = book_of(nd)
+        slot_rows.append(
+            {
+                "index": idx,
+                "section": s_name,
+                "section_note": s_note,
+                "slot_kind": sk,
+                "node_id": nd.id,
+                "code": nd.code,
+                "name": nd.name,
+                "module": nd.module,
+                "book": bk,
+                "book_title": book_titles.get(bk, f"第 {bk} 册"),
+                "tier": band_to_tier(int(band)),
+                "band": int(band),
+                "points": int(pts),
+                "is_innovation": idx in inn_slot_set,
+                "has_innovation_template": nd.code in inn_codes,
+            }
+        )
+    return {
+        "title": title,
+        "stage": stage,
+        "subject": b.subject,
+        "count": len(slot_rows),
+        "total": sum(r["points"] for r in slot_rows),
+        "book_from": b.book_from,
+        "book": b.book,
+        "available_books": [{"book": k, "title": v} for k, v in sorted(book_titles.items())],
+        "slots": slot_rows,
+    }
+
+
+def _section_specs_from_planned(planned_slots: list[PlannedSlot], effective_slots: list[str], explicit_points: list[int]):
+    """Group contiguous planned slots into section_specs so generate() preserves exact titles/notes/points."""
+    section_titles = {"choice": "一、选择题", "blank": "二、填空题", "essay": "三、解答题"}
+    section_notes = {
+        "choice": "在每小题给出的四个选项中，只有一项是符合题目要求的。",
+        "blank": "请把最简结果（必要时带标准物理/化学单位）填写在题中横线上。",
+        "essay": "解答应写出必要的文字说明、方程式和重要演算步骤。",
+    }
+    has_named = any(bool(sl.section) for sl in planned_slots)
+    has_mixed = len(set(effective_slots)) > 1
+    if not has_named and not has_mixed and "essay" not in effective_slots:
+        return None
+    specs: list[dict] = []
+    for sl, sk, pts in zip(planned_slots, effective_slots, explicit_points):
+        title = (sl.section or "").strip() or section_titles.get(sk, "一、练习题")
+        note = (sl.section_note or "").strip() or section_notes.get(sk, "")
+        if specs and specs[-1]["slot"] == sk and specs[-1]["title"] == title:
+            specs[-1]["count"] += 1
+            specs[-1]["points"].append(pts)
+        else:
+            specs.append({"slot": sk, "title": title, "note": note, "count": 1, "points": [pts]})
+    return specs
+
+
+def build_items(
+    db,
+    b,
+    bp,
+    slots,
+    pool,
+    stage,
+    target,
+    default_total,
+    weights,
+    *,
+    allow_ai,
+    student_ids,
+    full_catalog: list | None = None,
+):
     try:
-        mod_weights = bp.get("module_weights") if bp else None
         sec_specs = bp.get("sections") if bp else None
         dur_min = bp.get("duration_min") if bp else None
         ex_tag = bp.get("exam_tag") if bp else None
-        selection = plan(
-            pool,
-            b.count,
-            target,
-            weights,
-            module_weights=mod_weights,
-        )
-        selection = ensure_section_slots(selection, pool, sec_specs)
-        generated_items = generate(
-            selection,
-            target,
-            b.choice,
-            slots=slots,
-            total_score=default_total,
-            section_specs=sec_specs,
-            duration_min=dur_min,
-            exam_tag=ex_tag,
-        )
         inn_only = bool(bp and bp.get("innovation_only"))
         eff_inn_ratio = b.innovation_ratio if b.innovation_ratio > 0 else (0.2 if b.include_innovation else 0.0)
-        if inn_only or eff_inn_ratio > 0:
-            generated_items = inject_innovation_items(
-                generated_items,
-                pool,
-                stage,
-                b.subject,
-                innovation_ratio=eff_inn_ratio,
-                innovation_only=inn_only,
+
+        if b.planned_slots:
+            if len(b.planned_slots) < 1 or len(b.planned_slots) > 30:
+                raise HTTPException(422, "命题计划题量须在 1~30 题之间")
+            catalog_by_id = {n.id: n for n in (full_catalog or pool)}
+            default_sk = "choice" if b.choice else ("essay" if b.paper_format == "all_essay" else "blank")
+            selection = []
+            explicit_slots: list[str] = []
+            explicit_points: list[int] = []
+            locked_inn_indices: list[int] = []
+            band_shift = int(target) - int(b.target)
+            for idx, sl in enumerate(b.planned_slots):
+                nd = catalog_by_id.get(sl.node_id)
+                if not nd:
+                    raise HTTPException(422, "命题计划中包含非当前学段/学科的知识点")
+                if not (b.book_from <= book_of(nd) <= b.book):
+                    raise HTTPException(422, "命题计划中的知识点超出当前教材范围")
+                base_band = sl.band if sl.band is not None else _tier_band(sl.tier)
+                eff_band = max(35, min(90, int(base_band) + band_shift))
+                selection.append((nd, eff_band))
+                sk = sl.slot_kind or (slots[idx] if slots and idx < len(slots) else default_sk)
+                explicit_slots.append(sk)
+                explicit_points.append(int(sl.points or (12 if sk == "essay" else 5)))
+                if sl.is_innovation:
+                    locked_inn_indices.append(idx)
+            custom_secs = _section_specs_from_planned(b.planned_slots, explicit_slots, explicit_points)
+            generated_items = generate(
+                selection,
+                target,
+                all(sk == "choice" for sk in explicit_slots),
+                slots=explicit_slots,
+                total_score=sum(explicit_points),
+                section_specs=custom_secs,
+                duration_min=dur_min,
+                exam_tag=ex_tag,
+                explicit_points=explicit_points,
             )
+            if locked_inn_indices or inn_only:
+                generated_items = inject_innovation_items(
+                    generated_items,
+                    full_catalog or pool,
+                    stage,
+                    b.subject,
+                    innovation_ratio=eff_inn_ratio,
+                    innovation_only=inn_only,
+                    locked_indices=locked_inn_indices if locked_inn_indices else None,
+                )
+        else:
+            plan_res = build_paper_plan(b, bp, slots, pool, stage, target, default_total, weights)
+            pool_by_id = {n.id: n for n in pool}
+            selection = [(pool_by_id[row["node_id"]], row["band"]) for row in plan_res["slots"]]
+            locked_inn_indices = [row["index"] for row in plan_res["slots"] if row["is_innovation"]]
+            generated_items = generate(
+                selection,
+                target,
+                b.choice,
+                slots=slots,
+                total_score=default_total,
+                section_specs=sec_specs,
+                duration_min=dur_min,
+                exam_tag=ex_tag,
+            )
+            if locked_inn_indices or inn_only:
+                generated_items = inject_innovation_items(
+                    generated_items,
+                    pool,
+                    stage,
+                    b.subject,
+                    innovation_ratio=eff_inn_ratio,
+                    innovation_only=inn_only,
+                    locked_indices=locked_inn_indices if locked_inn_indices else None,
+                )
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     if b.use_ai_variants and allow_ai:
@@ -275,6 +557,60 @@ def build_items(db, b, bp, slots, pool, stage, target, default_total, weights, *
     return generated_items
 
 
+@router.post("/papers/plan")
+def plan_paper(
+    b: PlanRequest,
+    user=Depends(get_current_user),
+    tid: int | None = tenant_header,
+    db: Session = Depends(get_db),
+):
+    """Preview & lock per-question knowledge points, grade progression, difficulty ramp, and points BEFORE generation."""
+    _, mem = get_active_teacher_tenant(user, tid, db)
+    check_subject(db, mem, b.subject)
+    bp, slots = prepare_structure(b)
+
+    students: list[Student] = []
+    if b.mode == "single" and b.student_id:
+        st, _ = assert_student_access(db, user, b.student_id, tid, b.subject, write=True)
+        students = [st]
+        stage = st.stage
+    elif b.mode != "single" and b.classroom_id:
+        students = (
+            db.query(Student)
+            .filter(allowed(db, mem, b.subject), Student.classroom_id == b.classroom_id)
+            .all()
+        )
+        if not students:
+            raise HTTPException(403, "该班没有获授权的在读学生")
+        stage = students[0].stage
+    elif b.stage:
+        stage = b.stage
+    else:
+        raise HTTPException(422, "请指定学段、学生或班级")
+
+    if b.blueprint and (
+        not bp or bp["stage"] not in ("all", stage) or bp["subject"] not in ("all", b.subject)
+    ):
+        raise HTTPException(422, "请选择与学段和学科匹配的蓝图")
+
+    pool, _ = filter_pool(db, stage, b.subject, b)
+    stats = defaultdict(dict)
+    if students:
+        for snap in db.query(StudentMasterySnapshot).filter(
+            StudentMasterySnapshot.subject == b.subject,
+            StudentMasterySnapshot.student_id.in_([s.id for s in students]),
+        ):
+            stats[snap.student_id][snap.knowledge_node_id] = int(100 - snap.mastery_score)
+    weights = {
+        n.id: round(statistics.mean(s.get(n.id, 0) for s in stats.values())) if stats else 0 for n in pool
+    }
+    _, default_total = paper_details(b, bp, slots)
+    try:
+        return build_paper_plan(b, bp, slots, pool, stage, b.target, default_total, weights)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
 @router.post("/papers")
 def create(
     b: Blueprint,
@@ -285,7 +621,13 @@ def create(
     bp, slots = prepare_structure(b)
     if b.mode == "single" and b.student_id:
         st, role = assert_student_access(db, user, b.student_id, tid, b.subject, write=True)
-        if role != "teacher" and (b.count > (3 if role == "student" else 5) or b.total or b.choice or slots):
+        if role != "teacher" and (
+            b.count > (3 if role == "student" else 5)
+            or b.total
+            or b.choice
+            or slots
+            or b.planned_slots
+        ):
             raise HTTPException(403, "家庭端仅可生成个人巩固小卷")
         students = [st]
     elif b.mode != "single" and b.classroom_id:
@@ -301,11 +643,7 @@ def create(
     else:
         raise HTTPException(422, "请选择学生或班级")
     st = students[0]
-    pool = catalog(db, st.stage, b.subject, b.book)
-    if b.node_id:
-        pool = [n for n in pool if n.id == b.node_id]
-    if not pool:
-        raise HTTPException(422, "当前进度内暂无该知识点母题")
+    pool, full_catalog = filter_pool(db, st.stage, b.subject, b)
     stats = defaultdict(dict)
     for snap in db.query(StudentMasterySnapshot).filter(
         StudentMasterySnapshot.subject == b.subject,
@@ -316,6 +654,8 @@ def create(
         n.id: round(statistics.mean(s.get(n.id, 0) for s in stats.values())) if stats else 0 for n in pool
     }
     title, default_total = paper_details(b, bp, slots)
+    if b.planned_slots:
+        default_total = sum(int(sl.points or (12 if sl.slot_kind == "essay" else 5)) for sl in b.planned_slots)
     exam = Exam(
         tenant_id=st.tenant_id,
         classroom_id=st.classroom_id,
@@ -341,11 +681,14 @@ def create(
                 stats[s.id] if b.mode == "personal" else weights,
                 allow_ai=role == "teacher",
                 student_ids=[s.id] if b.mode in ("single", "personal") else [x.id for x in students],
+                full_catalog=full_catalog,
             )
             cache[target] = generated_items
         p = Paper(student_id=s.id, exam_id=exam.id, items=cache[target], token=secrets.token_hex(12))
         db.add(p)
         papers.append(p)
+    if papers and b.planned_slots:
+        exam.total_score = sum(int(it.get("points", 5)) for it in papers[0].items)
     db.commit()
     return [summary(p, role) for p in papers]
 
@@ -415,8 +758,15 @@ def download(
     return Response(omr.pdf(p, sid, kind, layout=layout or "a4_single"), media_type="application/pdf")
 
 
-def _generate_single_item(node: KnowledgeNode, tier: str | None, like: dict) -> dict:
-    """Generate one replacement item matching the old item's题型/分值 as closely as possible."""
+def _generate_single_item(
+    node: KnowledgeNode,
+    tier: str | None,
+    like: dict,
+    *,
+    exclude_stems: set[str] | None = None,
+    allow_basic_structured: bool = False,
+) -> dict:
+    """Generate one replacement item matching the old item's 题型/分值 while avoiding excluded stems."""
     band = _tier_band(tier)
     points = int(like.get("points") or 5)
     qk = like.get("question_kind")
@@ -425,26 +775,32 @@ def _generate_single_item(node: KnowledgeNode, tier: str | None, like: dict) -> 
     is_essay = like.get("kind") == "manual" or qk == "essay_multi_part"
     is_text = like.get("kind") == "text"
 
+    kw = dict(
+        exclude_stems=exclude_stems,
+        explicit_points=[points],
+        allow_basic_structured=allow_basic_structured,
+    )
     if is_mc:
         sec = [{"slot": "choice", "title": "多项选择与综合辨析", "note": "", "count": 1, "points": [points]}]
-        item = generate([(node, band)], band, True, total_score=points, section_specs=sec)[0]
+        item = generate([(node, band)], band, True, total_score=points, section_specs=sec, **kw)[0]
     elif is_exp:
         sec = [{"slot": "blank", "title": "实验探究题", "note": "", "count": 1, "points": [points]}]
-        item = generate([(node, band)], band, False, total_score=points, section_specs=sec)[0]
+        item = generate([(node, band)], band, False, total_score=points, section_specs=sec, **kw)[0]
     elif is_essay:
         sec = [{"slot": "essay", "title": "解答题", "note": "", "count": 1, "points": [points]}]
-        item = generate([(node, band)], band, False, total_score=points, section_specs=sec)[0]
+        item = generate([(node, band)], band, False, total_score=points, section_specs=sec, **kw)[0]
     elif tier != "basic" and is_text:
         sec = [{"slot": "blank", "title": "填空题", "note": "", "count": 1, "points": [points]}]
-        item = generate([(node, band)], band, False, total_score=points, section_specs=sec)[0]
+        item = generate([(node, band)], band, False, total_score=points, section_specs=sec, **kw)[0]
     elif like.get("choices") and not is_mc:
-        item = generate([(node, band)], band, True)[0]
+        item = generate([(node, band)], band, True, **kw)[0]
         item["kind"] = "choice"
     else:
-        item = generate([(node, band)], band, False)[0]
+        item = generate([(node, band)], band, False, **kw)[0]
         if not is_text:
             item["kind"] = "number"
     item["points"] = points
+    item["book"] = book_of(node)
     if tier:
         item["tier"] = tier
     if not item.get("kind"):
@@ -453,6 +809,298 @@ def _generate_single_item(node: KnowledgeNode, tier: str | None, like: dict) -> 
         if like.get(k) is not None:
             item[k] = like[k]
     return item
+
+
+def _is_replacement_compatible(cand: dict | None, old: dict, paper_stem_keys: set[str]) -> bool:
+    """Validate freshness against ALL paper stems, unique options, and question-style compatibility."""
+    if not cand or not str(cand.get("stem", "")).strip():
+        return False
+    if _stem_key(cand["stem"]) in paper_stem_keys:
+        return False
+    opts = cand.get("choices") or []
+    if opts and len(set(map(choice_identity, opts))) != len(opts):
+        return False
+    old_qk = old.get("question_kind")
+    cand_qk = cand.get("question_kind")
+    if old_qk == "multi_choice":
+        return cand_qk == "multi_choice" and len(opts) >= 4
+    if old.get("choices"):
+        return bool(opts) and cand_qk != "multi_choice"
+    if old.get("sub_questions"):
+        if not cand.get("sub_questions"):
+            return False
+        if old.get("kind") == "manual":
+            return cand.get("kind") == "manual" or cand_qk == "essay_multi_part"
+        return True
+    if opts:
+        return False
+    return True
+
+
+def _format_original_row(row: dict, node: KnowledgeNode, old: dict, rng: random.Random) -> dict:
+    """Convert one verified 理析原创 row into a full paper item matching slot points and metadata."""
+    points = int(old.get("points") or row.get("points") or 5)
+    qk = row.get("question_kind") or ("single_choice" if row.get("choices") else "essay_multi_part")
+    item: dict = {
+        "node": node.id,
+        "code": node.code,
+        "name": node.name,
+        "module": node.module,
+        "book": book_of(node),
+        "stem": row["stem"],
+        "unit": str(row.get("unit") or ""),
+        "solution": str(row.get("solution") or ""),
+        "question_kind": qk,
+        "points": points,
+        "verified": True,
+        "choices": list(row.get("choices") or []),
+        "key": str(row.get("key") or ""),
+        "rubric": list(row.get("rubric") or []),
+    }
+    if qk == "essay_multi_part" or row.get("sub_questions"):
+        subs = _scale_sub_questions(row.get("sub_questions") or [], points)
+        item["kind"] = "manual"
+        item["key"] = ""
+        item["sub_questions"] = subs
+        item["rubric"] = [
+            {"name": f"{s.get('label', '')} {r['name']}".strip()[:120], "points": int(r["points"])}
+            for s in subs
+            for r in (s.get("rubric") or [])
+        ]
+    elif item["choices"]:
+        # Shuffle choices while preserving correct key
+        if item["key"] in ("A", "B", "C", "D") and len(item["choices"]) == 4:
+            correct_text = item["choices"]["ABCD".index(item["key"])]
+            shuffled = list(item["choices"])
+            rng.shuffle(shuffled)
+            item["choices"] = shuffled
+            item["key"] = "ABCD"[shuffled.index(correct_text)]
+        item["kind"] = "choice"
+    else:
+        item["kind"] = "number"
+    fspec = resolve_figure_spec(node.code, item["stem"])
+    if fspec:
+        fig = build_question_figure(node.code, item["stem"], figure_spec=fspec)
+        if fig:
+            item["figure_spec"] = fspec
+            item["figure_svg"], item["figure_caption"] = fig
+    return item
+
+
+def _pick_same_node_replacement(
+    db: Session,
+    p,
+    node: KnowledgeNode,
+    tier: str,
+    old: dict,
+    paper_stems: set[str],
+    paper_stem_keys: set[str],
+) -> dict | None:
+    """Multi-source strictly same-node replacement avoiding EVERY stem currently on the paper."""
+    from app.services.question_bank.concept_checks import APPLIED, CHECKS
+    from app.services.question_bank.innovation_bank import list_innovation_pool
+    from app.services.question_bank.junior_cases import CASES as JUNIOR_CASES, COUNT as JUNIOR_COUNT
+    from app.services.question_bank.science_caps import junior_row, review_rows
+
+    rng = random.Random()
+    points = int(old.get("points") or 5)
+
+    def try_innovation() -> dict | None:
+        if old.get("question_kind") == "multi_choice":
+            return None
+        inn_pool = [r for r in list_innovation_pool(stage=node.stage, subject=node.subject) if r[2] == node.code]
+        if not inn_pool:
+            return None
+        rng.shuffle(inn_pool)
+        for _, _, _, _, fn in inn_pool:
+            for attempt in range(6):
+                try:
+                    raw_inn = dict(fn(random.Random(rng.randint(1, 10**7))))
+                    cand = _format_innovation_entry(raw_inn, old, node, seed_idx=rng.randint(1, 10**6) + attempt)
+                except Exception:
+                    continue
+                if _is_replacement_compatible(cand, old, paper_stem_keys):
+                    return cand
+        return None
+
+    def try_structured(tiers_to_try: list[str], allow_basic_struct: bool) -> dict | None:
+        for t_cand in tiers_to_try:
+            for _ in range(4):
+                try:
+                    cand = _generate_single_item(
+                        node,
+                        t_cand,
+                        old,
+                        exclude_stems=paper_stems,
+                        allow_basic_structured=allow_basic_struct,
+                    )
+                except ValueError:
+                    break
+                if _is_replacement_compatible(cand, old, paper_stem_keys):
+                    return cand
+        return None
+
+    def try_original_verified() -> dict | None:
+        if old.get("question_kind") == "multi_choice":
+            return None
+        # 1) Junior science 200-variant original verified multi-part cases
+        if old.get("sub_questions") and node.code in JUNIOR_CASES:
+            sample_nums = rng.sample(range(1, JUNIOR_COUNT + 1), min(24, JUNIOR_COUNT))
+            for num in sample_nums:
+                row = junior_row(node.code, num)
+                cand = _format_original_row(row, node, old, rng)
+                if _is_replacement_compatible(cand, old, paper_stem_keys):
+                    return cand
+        # 2) Original verified capstone review rows (LX / LI / LJ)
+        if old.get("sub_questions"):
+            matching_rows = [r for r in review_rows() if r.get("code") == node.code]
+            rng.shuffle(matching_rows)
+            for row in matching_rows:
+                cand = _format_original_row(row, node, old, rng)
+                if _is_replacement_compatible(cand, old, paper_stem_keys):
+                    return cand
+        # 3) Original concept checks for single-choice items
+        if old.get("choices"):
+            for check_map in (CHECKS, APPLIED):
+                chk = check_map.get(node.code)
+                if not chk:
+                    continue
+                item_data = chk.generate(rng)
+                cand = {
+                    "node": node.id,
+                    "code": node.code,
+                    "name": node.name,
+                    "module": node.module,
+                    "book": book_of(node),
+                    "stem": item_data["stem"],
+                    "choices": list(item_data["choices"]),
+                    "key": item_data["key"],
+                    "solution": item_data["solution"],
+                    "unit": "",
+                    "rubric": item_data.get("rubric") or [],
+                    "kind": "choice",
+                    "question_kind": "single_choice",
+                    "points": points,
+                    "verified": True,
+                }
+                if item_data.get("figure_spec"):
+                    fig = build_question_figure(node.code, cand["stem"], figure_spec=item_data["figure_spec"])
+                    if fig:
+                        cand["figure_spec"] = item_data["figure_spec"]
+                        cand["figure_svg"], cand["figure_caption"] = fig
+                if _is_replacement_compatible(cand, old, paper_stem_keys):
+                    return cand
+        return None
+
+    def try_teacher_bank() -> dict | None:
+        rows = (
+            db.query(TeacherQuestionBankItem)
+            .filter(
+                TeacherQuestionBankItem.tenant_id == p.exam.tenant_id,
+                TeacherQuestionBankItem.stage == node.stage,
+                TeacherQuestionBankItem.subject == node.subject,
+                (TeacherQuestionBankItem.node_id == node.id) | (TeacherQuestionBankItem.node_code == node.code),
+            )
+            .all()
+        )
+        rows = [r for r in rows if r.shared_in_tenant or r.created_by == p.exam.created_by]
+        rng.shuffle(rows)
+        for row in rows:
+            cand: dict = {
+                "node": node.id,
+                "code": node.code,
+                "name": node.name,
+                "module": node.module,
+                "book": book_of(node),
+                "stem": row.stem,
+                "kind": row.kind,
+                "question_kind": row.question_kind,
+                "points": points,
+                "choices": list(row.choices or []),
+                "key": row.key or "",
+                "solution": row.solution or "",
+                "unit": "",
+                "rubric": list(row.rubric or []),
+                "verified": True,
+            }
+            if row.sub_questions:
+                subs = _scale_sub_questions(row.sub_questions, points)
+                cand["sub_questions"] = subs
+                if cand["kind"] == "manual":
+                    cand["rubric"] = [
+                        {"name": f"{s.get('label', '')} {r['name']}".strip()[:120], "points": int(r["points"])}
+                        for s in subs
+                        for r in (s.get("rubric") or [])
+                    ]
+            elif cand["kind"] == "manual":
+                cand["rubric"] = _scale_rubric(cand["rubric"], points, node.name, cand["key"], "")
+            if row.figure_svg:
+                cand["figure_svg"] = row.figure_svg
+                cand["figure_caption"] = row.figure_caption or ""
+            if row.is_innovation:
+                cand["is_innovation"] = True
+                cand["innovation_type"] = row.innovation_type
+                cand["innovation_label"] = row.innovation_label
+                cand["context_carrier"] = row.context_carrier
+                cand["scaffolding_hints"] = list(row.scaffolding_hints or [])
+            if _is_replacement_compatible(cand, old, paper_stem_keys):
+                return cand
+        return None
+
+    def try_parametric_bank() -> dict | None:
+        if old.get("sub_questions") or old.get("question_kind") in ("multi_choice", "experiment") or old.get("kind") == "multi_blank":
+            return None
+        is_choice = bool(old.get("choices"))
+        is_essay = old.get("kind") == "manual" or old.get("question_kind") == "essay_multi_part"
+        slot_kind = "choice" if is_choice else ("essay" if is_essay else "blank")
+        try:
+            cand = generate(
+                [(node, 80)],
+                80,
+                is_choice,
+                slots=[slot_kind],
+                total_score=points,
+                exclude_stems=paper_stems,
+                explicit_points=[points],
+                allow_basic_structured=False,
+            )[0]
+        except ValueError:
+            return None
+        return cand if _is_replacement_compatible(cand, old, paper_stem_keys) else None
+
+    # Search strictly on THIS node across all verified same-node sources
+    if old.get("is_innovation"):
+        found = try_innovation()
+        if found:
+            return found
+
+    found = try_structured([tier], allow_basic_struct=False)
+    if found:
+        return found
+    if tier == "basic":
+        found = try_structured(["basic"], allow_basic_struct=True)
+        if found:
+            return found
+
+    if not old.get("is_innovation"):
+        found = try_innovation()
+        if found:
+            return found
+
+    found = try_original_verified()
+    if found:
+        return found
+
+    found = try_teacher_bank()
+    if found:
+        return found
+
+    other_tiers = [t for t in ("medium", "hard", "basic") if t != tier]
+    found = try_structured(other_tiers, allow_basic_struct=True)
+    if found:
+        return found
+
+    return try_parametric_bank()
 
 
 class ReplaceItemBody(BaseModel):
@@ -485,9 +1133,15 @@ def replace_question(db, p, index, body):
     node = db.get(KnowledgeNode, old.get("node"))
     if not node:
         raise HTTPException(422, "原题知识点不存在")
+    if node.subject != p.exam.subject:
+        raise HTTPException(422, "替换题目学科不一致")
     tier = body.tier or str(old.get("tier") or "medium")
     if tier not in ("basic", "medium", "hard"):
         tier = "medium"
+
+    paper_stems = {str(it.get("stem", "")).strip() for it in items if it.get("stem")}
+    paper_stem_keys = {_stem_key(s) for s in paper_stems}
+    points = int(old.get("points") or 5)
 
     new_item: dict | None = None
     if body.mode == "ai_variant" and not old.get("sub_questions") and old.get("question_kind") not in ("multi_choice", "experiment") and old.get("kind") != "multi_blank":
@@ -520,28 +1174,34 @@ def replace_question(db, p, index, body):
         cand["code"] = node.code
         cand["name"] = node.name
         cand["module"] = node.module
+        cand["book"] = book_of(node)
         new_item = cand
-    else:
-        target_node = node
-        if body.mode == "same_module":
-            pool = (
-                db.query(KnowledgeNode)
-                .filter_by(stage=node.stage, subject=node.subject, module=node.module)
-                .all()
-            )
-            if pool:
-                target_node = random.choice(pool)
-        for _ in range(8):
-            cand = _generate_single_item(target_node, tier, old)
-            # Ensure the replaced item remains linked to a same-subject node
+    elif body.mode == "same_module":
+        pool = (
+            db.query(KnowledgeNode)
+            .filter_by(stage=node.stage, subject=node.subject, module=node.module)
+            .all()
+        )
+        others = [n for n in pool if n.id != node.id]
+        random.shuffle(others)
+        candidates_nodes = others + [node]
+        for target_node in candidates_nodes[:12]:
             if target_node.subject != p.exam.subject:
-                raise HTTPException(422, "替换题目学科不一致")
-            if cand.get("stem") != old.get("stem"):
+                continue
+            try:
+                cand = _generate_single_item(target_node, tier, old, exclude_stems=paper_stems)
+            except ValueError:
+                continue
+            if _is_replacement_compatible(cand, old, paper_stem_keys):
                 new_item = cand
                 break
-            new_item = cand
-        if new_item and new_item.get("stem") == old.get("stem"):
-            raise HTTPException(422, "该知识点在当前条件下暂无更多不重复变式，请更换难度或模式")
+        if new_item is None:
+            raise HTTPException(422, "该模块在当前条件下暂无更多不重复题目，请更换难度或模式")
+    else:
+        # Strictly same_node replacement across all verified same-node pools, avoiding every stem on the paper
+        new_item = _pick_same_node_replacement(db, p, node, tier, old, paper_stems, paper_stem_keys)
+        if new_item is None:
+            raise HTTPException(422, f"知识点「{node.name}」暂无更多不重复同题型题目，可尝试 AI 情境改数或补充校本题库")
 
     opts = (new_item or {}).get("choices") or []
     if len(set(map(choice_identity, opts))) != len(opts):
@@ -549,8 +1209,34 @@ def replace_question(db, p, index, body):
     if old.get("sub_questions") and not (new_item or {}).get("sub_questions"):
         raise HTTPException(422, "该知识点缺少同题型变式，已保留原题")
     new_item = dict(new_item or old)
-    new_item["node"] = node.id if body.mode != "same_module" else new_item.get("node", node.id)
-    new_item.setdefault("points", old.get("points", 5))
+    if body.mode != "same_module":
+        new_item["node"] = node.id
+        new_item["code"] = node.code
+        new_item["name"] = node.name
+        new_item["module"] = node.module
+        new_item["book"] = book_of(node)
+    new_item["points"] = points
+    new_item["tier"] = tier
+    if body.tier is None and old.get("difficulty_p") is not None:
+        new_item["difficulty_p"] = old["difficulty_p"]
+        if old.get("p") is not None:
+            new_item["p"] = old["p"]
+    else:
+        b_val = _tier_band(tier)
+        new_item["p"] = b_val
+        new_item["difficulty_p"] = round(min(0.95, max(0.05, b_val / 100.0)), 2)
+    for k in ("section", "section_note", "duration_min", "exam_tag"):
+        if old.get(k) is not None:
+            new_item[k] = old[k]
+    if new_item.get("sub_questions"):
+        subs = _scale_sub_questions(new_item["sub_questions"], points)
+        new_item["sub_questions"] = subs
+        if new_item.get("kind") == "manual":
+            new_item["rubric"] = [
+                {"name": f"{s.get('label', '')} {r['name']}".strip()[:120], "points": int(r["points"])}
+                for s in subs
+                for r in (s.get("rubric") or [])
+            ]
     if old.get("external_id") and new_item["stem"] != old["stem"]:
         new_item.pop("external_id", None)
         new_item.pop("source_note", None)

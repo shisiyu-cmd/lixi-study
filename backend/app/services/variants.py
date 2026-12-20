@@ -32,61 +32,68 @@ def _is_numeric_answer(data: dict) -> bool:
         return False
 
 
-def _pick_question_bank_template(code: str, band: int, *, slot_kind: str, section_title: str, allow_text: bool, rng, seen: set[str]):
-    """Select a Phase-2 structured template matching the slot kind / tier / requested section.
+def _candidate_question_bank_templates(
+    code: str,
+    band: int,
+    *,
+    slot_kind: str,
+    section_title: str,
+    allow_text: bool,
+    rng,
+    seen: set[str],
+    allow_basic_structured: bool = False,
+) -> list:
+    """Return all eligible Phase-2 structured templates for ``code`` ordered by best tier fit.
 
-    Returns None above band 72 so the legacy basic tier still guarantees 20+ unique variants per node.
+    Returns an empty list above band 72 (unless multi-choice/experiment or ``allow_basic_structured``)
+    so the basic tier still uses foundational BANK variants first.
     """
-    if band > 72 and not any(word in section_title for word in ("多项选择", "多选", "实验")):
-        return None
+    title = section_title or ""
+    if not allow_basic_structured and band > 72 and not any(word in title for word in ("多项选择", "多选", "实验")):
+        return []
     pool = question_bank_templates().get(code, [])
     if not pool:
-        return None
+        return []
     tier_pref = "hard" if band <= 52 else "medium"
-    title = section_title or ""
 
     def tier_sorted(items):
-        rng.shuffle(items)  # Stable sort below only randomizes ties.
+        items = list(items)
+        rng.shuffle(items)  # Stable sort below only randomizes ties within the same tier.
         return sorted(items, key=lambda t: t.tier != tier_pref)
 
     if slot_kind == "choice":
         if "多项选择" in title or "多选" in title:
-            mc = [t for t in pool if t.question_style == "multi_choice"]
-            return tier_sorted(mc)[0] if mc else None
+            return tier_sorted([t for t in pool if t.question_style == "multi_choice"])
         eligible = [t for t in pool if t.question_style in ("number", "calculation")]
         eligible.extend(
             t for t in pool if t.question_style == "single_choice"
             and getattr(getattr(t.generator, "__self__", None), "stem", None) not in seen
         )
-        ordered = tier_sorted(eligible)
-        return ordered[0] if ordered else None
+        return tier_sorted(eligible)
 
     if slot_kind == "essay":
         mp = [t for t in pool if t.question_style == "essay_multi_part"]
-        if mp and "实验" not in title:
-            return tier_sorted(mp)[0]
-        if "实验" in title or "探究" in title:
-            exp = [t for t in pool if t.question_style == "experiment"]
-            if exp:
-                return tier_sorted(exp)[0]
+        exp = [t for t in pool if t.question_style == "experiment"]
         num = [t for t in pool if t.question_style in ("number", "calculation")]
-        ordered = tier_sorted(num)
-        return ordered[0] if ordered else None
+        if "实验" in title or "探究" in title:
+            return tier_sorted(exp) + tier_sorted(mp) + tier_sorted(num)
+        return tier_sorted(mp) + tier_sorted(num)
 
     # blank slot
+    out = []
     if "实验" in title:
-        exp = [t for t in pool if t.question_style == "experiment"]
-        if exp:
-            return tier_sorted(exp)[0]
-    numeric = [t for t in pool if t.question_style in ("number", "calculation")]
-    ordered_num = tier_sorted(numeric)
-    if ordered_num:
-        return ordered_num[0]
+        out.extend(tier_sorted([t for t in pool if t.question_style == "experiment"]))
+    out.extend(tier_sorted([t for t in pool if t.question_style in ("number", "calculation")]))
     if allow_text:
-        text = tier_sorted([t for t in pool if t.question_style == "text"])
-        if text:
-            return text[0]
-    return None
+        out.extend(tier_sorted([t for t in pool if t.question_style == "text"]))
+    return out
+
+
+def _pick_question_bank_template(code: str, band: int, *, slot_kind: str, section_title: str, allow_text: bool, rng, seen: set[str]):
+    cands = _candidate_question_bank_templates(
+        code, band, slot_kind=slot_kind, section_title=section_title, allow_text=allow_text, rng=rng, seen=seen
+    )
+    return cands[0] if cands else None
 
 
 def _template_style_available(code: str, style: str) -> bool:
@@ -166,16 +173,87 @@ def ensure_section_slots(selection, pool, section_specs):
                 sel[idx] = (chosen, band)
                 reserved.add((want, chosen.code))
                 continue
-        # Never go outside the authorised book/node pool. Prefer distinct topics per section.
-        random.shuffle(candidates)
+        # Never go outside the authorised book/node pool. Prefer distinct topics per section,
+        # ordering ties from lower book/grade to higher book/grade.
         chosen = min(candidates, key=lambda n: (
             (want, n.code) in reserved, bool(preferred) and n.code not in preferred,
             n.code != node.code and n.code in used, n.code != node.code,
             getattr(n, "module", "") != getattr(node, "module", ""),
+            book_of(n), getattr(n, "difficulty", 3), n.code,
         ))
         sel[idx] = (chosen, band)
         used.add(chosen.code)
         reserved.add((want, chosen.code))
+
+    # Re-order nodes within every contiguous section (preserving mixed-chemistry sub-groups)
+    # strictly from low-grade/earlier-book to high-grade/later-book, while keeping monotonically
+    # decreasing bands (increasing difficulty).
+    subkeys = [
+        (
+            flat[k][0],
+            flat[k][1],
+            flat[k][0] == "essay" and _mixed_chemistry_problem(sel[k][0].code, flat[k][1], flat[:k].count(flat[k])),
+        )
+        for k in range(min(len(flat), len(sel)))
+    ]
+    i = 0
+    while i < len(subkeys):
+        key = subkeys[i]
+        j = i + 1
+        while j < len(subkeys) and subkeys[j] == key:
+            j += 1
+        sec_nodes = [sel[k][0] for k in range(i, j)]
+        sec_bands = sorted((sel[k][1] for k in range(i, j)), reverse=True)
+        sec_nodes.sort(key=node_progression_key)
+        for offset, (nd, bd) in enumerate(zip(sec_nodes, sec_bands)):
+            sel[i + offset] = (nd, bd)
+        i = j
+    return sel
+
+
+def order_selection_by_slots(selection, slots: list[str] | None = None, section_specs: list[dict] | None = None):
+    """Order nodes from lower grade/book to higher grade/book within each contiguous section/slot group."""
+    sel = list(selection)
+    if not sel:
+        return sel
+    if section_specs:
+        groups: list[tuple[str, str]] = []
+        for sec in section_specs:
+            title = str(sec.get("title", ""))
+            slot = str(sec.get("slot", "choice"))
+            count = int(sec.get("count", len(sec.get("points") or []) or 1))
+            groups.extend([(slot, title)] * count)
+        base_keys = groups[: len(sel)]
+        if len(base_keys) < len(sel):
+            base_keys.extend([("default", "")] * (len(sel) - len(base_keys)))
+        keys = [
+            (
+                base_keys[k][0],
+                base_keys[k][1],
+                base_keys[k][0] == "essay"
+                and _mixed_chemistry_problem(sel[k][0].code, base_keys[k][1], base_keys[:k].count(base_keys[k])),
+            )
+            for k in range(len(sel))
+        ]
+    elif slots:
+        keys = [(s, s, False) for s in slots[: len(sel)]]
+        if len(keys) < len(sel):
+            keys.extend([("default", "", False)] * (len(sel) - len(keys)))
+    else:
+        keys = [("all", "all", False)] * len(sel)
+
+    i = 0
+    while i < len(sel):
+        k0 = keys[i]
+        j = i + 1
+        while j < len(sel) and keys[j] == k0:
+            j += 1
+        sec_nodes = [sel[idx][0] for idx in range(i, j)]
+        sec_bands = sorted((sel[idx][1] for idx in range(i, j)), reverse=True)
+        sec_nodes.sort(key=node_progression_key)
+        for offset, (nd, bd) in enumerate(zip(sec_nodes, sec_bands)):
+            sel[i + offset] = (nd, bd)
+        i = j
     return sel
 
 
@@ -558,25 +636,147 @@ BANK = {
 }
 
 
-def plan(nodes, count, target, weights, module_weights: dict[str, float] | None = None):
+def book_of(node) -> int:
+    """Canonical grade/textbook order (1 = earliest textbook / lowest grade, up to 6 = highest)."""
+    code = getattr(node, "code", "")
+    entry = BANK.get(code)
+    if entry:
+        return int(entry[0])
+    return 1
+
+
+def band_to_tier(band: int) -> str:
+    """Map expected passing-rate p (35..90) to pedagogical difficulty tier."""
+    if band >= 73:
+        return "basic"
+    if band <= 52:
+        return "hard"
+    return "medium"
+
+
+def node_progression_key(node) -> tuple[int, int, str]:
+    """Canonical pedagogical order: lower grade/book -> higher grade/book, then easier -> harder."""
+    return (book_of(node), int(getattr(node, "difficulty", 3) or 3), str(getattr(node, "code", "")))
+
+
+def _build_ramped_bands(count: int, target: int) -> list[int]:
+    """Build a smooth monotonically non-increasing p-value ramp (increasing difficulty) centered on ``target``.
+
+    Guarantees:
+    - ``bands[0] >= bands[1] >= ... >= bands[-1]`` (difficulty strictly non-decreasing from Q1 to QN)
+    - ``abs(sum(bands) / count - target) <= 2`` for every ``target`` in [35, 90] and every ``count >= 1``
+    - Real easy -> medium -> hard progression even when ``target`` sits exactly on 65, 80, or 45.
     """
-    Fast globally-optimal exam planner:
-    1. When official Zhongkao/Gaokao module_weights are provided, allocate exact per-module quotas
-       (Largest Remainder Method) while prioritizing weakest nodes inside each module.
-    2. Otherwise rank nodes by weakness weight (maximizing distinct weak-point coverage).
-    3. Use OR-Tools CP-SAT over the 7 difficulty bands (O(1) variables -> ~2ms guaranteed optimal)
-       so average difficulty stays strictly within ±2 of target for any catalog size.
+    t = max(35, min(90, int(target)))
+    if count <= 0:
+        return []
+    if count == 1:
+        return [t]
+    half = min(18, 90 - t, t - 35)
+    if half >= 4:
+        hi, lo = t + half, t - half
+    elif t >= 87:
+        hi, lo = 90, max(82, 2 * t - 90)
+    else:
+        lo, hi = 35, min(43, 2 * t - 35)
+    bands = [int(round(hi - (hi - lo) * i / (count - 1))) for i in range(count)]
+    # Nudge gently if rounding drifted beyond ±1 while preserving strict monotonicity
+    while len(bands) > 1 and sum(bands) - t * count > count:
+        for idx in range(len(bands) - 1, -1, -1):
+            if bands[idx] > 35 and (idx == len(bands) - 1 or bands[idx] - 1 >= bands[idx + 1]):
+                bands[idx] -= 1
+                break
+        else:
+            break
+    while len(bands) > 1 and t * count - sum(bands) > count:
+        for idx in range(len(bands)):
+            if bands[idx] < 90 and (idx == 0 or bands[idx] + 1 <= bands[idx - 1]):
+                bands[idx] += 1
+                break
+        else:
+            break
+    return bands
+
+
+def plan(
+    nodes,
+    count,
+    target,
+    weights,
+    module_weights: dict[str, float] | None = None,
+    *,
+    preferred_codes: set[str] | None = None,
+    plan_seed: int = 0,
+):
+    """
+    Pedagogically ordered exam planner:
+    1. Selects ``count`` knowledge nodes prioritizing weakness weights (and official module_weights
+       when a Zhongkao/Gaokao blueprint is chosen, or ``preferred_codes`` for innovation-only papers).
+       When equal-weight nodes span multiple textbooks, stratifies evenly from lower books to higher books
+       so papers genuinely cover the grade progression (rotating within each book when ``plan_seed > 0``).
+    2. Orders selected nodes strictly from lower grade/book to higher grade/book (and easier -> harder
+       within the same book), BOTH for full-scope papers and for fixed knowledge-point subsets.
+    3. Assigns a smooth monotonically ramping difficulty curve (high p -> low p, i.e., easy -> medium -> hard)
+       whose mean stays within ±2 of ``target``.
     """
     if not nodes or count < 1:
         raise ValueError("无可行方案")
 
-    # Step 1: Select nodes (module-weighted when blueprint specifies authentic exam proportions)
-    ranked = list(nodes)
-    # 等权时打散初中理化生考点，避免同一班反复抽到目录中固定位置的压轴题。
-    # 稳定排序保留弱项优先级，下方仍按蓝图模块配额选取。
-    if all(getattr(n, "code", "").startswith(("JP-", "JC-", "JB-")) for n in ranked):
-        random.shuffle(ranked)
-    ranked.sort(key=lambda n: -weights.get(n.id, 0))
+    # Step 1: Select nodes (prioritizing preferred/weakness weights)
+    base_pool = list(nodes)
+    is_junior_sci = all(getattr(n, "code", "").startswith(("JP-", "JC-", "JB-")) for n in base_pool)
+    if is_junior_sci:
+        random.shuffle(base_pool)
+        ranked = sorted(
+            base_pool,
+            key=lambda n: (
+                0 if (preferred_codes and getattr(n, "code", "") in preferred_codes) else 1,
+                -weights.get(n.id, 0),
+            ),
+        )
+    else:
+        base_pool.sort(key=node_progression_key)
+        # Stratify equal-weight nodes evenly across books (low -> high grade) with optional rotation via plan_seed
+        by_book: dict[int, list] = {}
+        for n in base_pool:
+            by_book.setdefault(book_of(n), []).append(n)
+        books_sorted = sorted(by_book)
+        if plan_seed and books_sorted:
+            for bk in books_sorted:
+                arr = by_book[bk]
+                shift = plan_seed % len(arr)
+                if shift:
+                    by_book[bk] = arr[shift:] + arr[:shift]
+        # Build stratified tie-break order across books: if count < len(books), pick evenly spaced books
+        # from lowest to highest first (always including min & max book), then round-robin the rest.
+        stratified: list = []
+        if len(books_sorted) > 1 and count < len(books_sorted):
+            pick_idxs = (
+                [0]
+                if count == 1
+                else [int(round(i * (len(books_sorted) - 1) / (count - 1))) for i in range(count)]
+            )
+            primary_books = []
+            for pi in pick_idxs:
+                bk = books_sorted[pi]
+                if bk not in primary_books:
+                    primary_books.append(bk)
+            book_order = primary_books + [bk for bk in books_sorted if bk not in primary_books]
+        else:
+            book_order = books_sorted
+        max_len = max((len(by_book[bk]) for bk in book_order), default=0)
+        for depth in range(max_len):
+            for bk in book_order:
+                arr = by_book[bk]
+                if depth < len(arr):
+                    stratified.append(arr[depth])
+        ranked = sorted(
+            stratified,
+            key=lambda n: (
+                0 if (preferred_codes and getattr(n, "code", "") in preferred_codes) else 1,
+                -weights.get(n.id, 0),
+            ),
+        )
     selected_nodes = []
     if module_weights and len({getattr(n, "module", "") for n in nodes}) > 1:
         by_mod: dict[str, list] = {}
@@ -600,15 +800,12 @@ def plan(nodes, count, target, weights, module_weights: dict[str, float] | None 
                     picked = pool_m[i % len(pool_m)]
                     selected_nodes.append(picked)
                     used_ids.add(picked.id)
-            # Fill any shortfall from remaining ranked nodes
             for n in ranked:
                 if len(selected_nodes) >= count:
                     break
                 if n.id not in used_ids:
                     selected_nodes.append(n)
                     used_ids.add(n.id)
-            # Ramp node difficulty smoothly from easier (front choices) to harder (back essays)
-            selected_nodes.sort(key=lambda n: (getattr(n, "difficulty", 3), -weights.get(n.id, 0)))
 
     if not selected_nodes:
         if count <= len(ranked):
@@ -619,22 +816,11 @@ def plan(nodes, count, target, weights, module_weights: dict[str, float] | None 
             for i in range(rem):
                 selected_nodes.append(ranked[i % len(ranked)])
 
-    # Step 2: Solve exact band distribution via compact 7-variable CP-SAT
-    model = cp_model.CpModel()
-    bands = (35, 45, 55, 65, 75, 80, 90)
-    band_vars = {b: model.new_int_var(0, count, f"band_{b}") for b in bands}
-    model.add(sum(band_vars.values()) == count)
-    deviation = model.new_int_var(0, 2 * count, "difficulty_deviation")
-    model.add_abs_equality(deviation, sum(b * v for b, v in band_vars.items()) - target * count)
-    model.minimize(500 * deviation + sum(abs(target - b) * v for b, v in band_vars.items()))
-    solver = cp_model.CpSolver()
-    solver.parameters.max_time_in_seconds = 2.0
-    if solver.solve(model) not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-        raise ValueError("无可行方案")
+    # Always order selected nodes from lower grade/book -> higher grade/book, then easier -> harder
+    selected_nodes.sort(key=node_progression_key)
 
-    chosen_bands = [b for b in bands for _ in range(solver.value(band_vars[b]))]
-    # Order bands from easier to harder (descending p) so exams ramp naturally from basic -> medium -> hard
-    chosen_bands.sort(reverse=True)
+    # Step 2: Smooth monotonic difficulty ramp centered on target (within ±2)
+    chosen_bands = _build_ramped_bands(len(selected_nodes), target)
     return list(zip(selected_nodes, chosen_bands))
 
 
@@ -732,6 +918,14 @@ def _scale_rubric(rubric: list[dict], target_points: int, rule: str, ans_str: st
     return scaled
 
 
+def _stem_key(text: str) -> str:
+    """Normalize a question stem for deduplication across unit/instruction suffixes."""
+    s = str(text or "").strip()
+    s = re.sub(r"（请写出[^）]*）$", "", s).strip()
+    s = re.sub(r"（单位[^）]*）$", "", s).strip()
+    return s.rstrip("？?。 ")
+
+
 def generate(
     nodes,
     target,
@@ -742,8 +936,12 @@ def generate(
     section_specs: list[dict] | None = None,
     duration_min: int | None = None,
     exam_tag: str | None = None,
+    exclude_stems: set[str] | None = None,
+    explicit_points: list[int] | None = None,
+    allow_basic_structured: bool = False,
 ):
-    seen = set()
+    seen = {_stem_key(s) for s in (exclude_stems or ()) if str(s).strip()}
+    raw_seen = {str(s).strip() for s in (exclude_stems or ()) if str(s).strip()}
     result = []
     rng = random.Random()
 
@@ -769,6 +967,8 @@ def generate(
         if len(effective_slots) < len(nodes):
             effective_slots.extend(["choice" if choice else "blank"] * (len(nodes) - len(effective_slots)))
         allocated = _allocate_points(effective_slots[: len(nodes)], total_score) if (slots and total_score) else None
+    if explicit_points and len(explicit_points) >= len(nodes):
+        allocated = [int(p) for p in explicit_points[: len(nodes)]]
 
     section_titles = {"choice": "一、选择题", "blank": "二、填空题", "essay": "三、解答题"}
     section_notes = {
@@ -797,177 +997,183 @@ def generate(
             node.code, template_title, sum(s[1] == section_name for s in explicit_sections[:idx])
         ):
             template_title = "综合计算题"
-        qb_tmpl = _pick_question_bank_template(
+        qb_candidates = _candidate_question_bank_templates(
             node.code,
             min(band, 52) if is_essay else band,
             slot_kind=slot_kind,
             section_title=template_title,
             allow_text=bool(slots or explicit_sections),
             rng=rng,
-            seen=seen,
+            seen=raw_seen,
+            allow_basic_structured=allow_basic_structured,
         )
-        if qb_tmpl is not None:
-            picked = None
+        qb_tmpl = None
+        picked = None
+        for cand_tmpl in qb_candidates:
             for _ in range(18):
-                item_data = qb_tmpl.generator(rng)
+                item_data = cand_tmpl.generator(rng)
                 opts = item_data.get("choices") or []
                 if opts and len({choice_identity(v) for v in opts}) != len(opts):
                     continue
-                if item_data["stem"] not in seen:
+                if _stem_key(item_data["stem"]) not in seen:
+                    qb_tmpl = cand_tmpl
                     picked = item_data
                     break
             if picked is not None:
-                seen.add(picked["stem"])
-                style = qb_tmpl.question_style
-                qk = picked.get("question_kind") or {
-                    "multi_choice": "multi_choice",
-                    "experiment": "experiment",
-                    "essay_multi_part": "essay_multi_part",
-                    "text": "blank",
-                }.get(style, "single_choice" if is_choice else "blank")
-                entry = dict(
-                    node=node.id,
-                    code=node.code,
-                    name=node.name,
-                    module=getattr(node, "module", ""),
-                    book=qb_tmpl.book,
-                    tier=qb_tmpl.tier,
-                    question_kind=qk,
-                    competency_tags=list(picked.get("competency_tags") or []),
-                    difficulty_p=round(min(0.95, max(0.05, qb_tmpl.p_estimate / 100)), 2),
-                    solution=picked["solution"],
-                    p=band,
-                    verified=True,
-                )
-                stem_out = picked["stem"]
-                unit = str(picked.get("unit", "") or "")
+                break
+        slot_diff_p = round(min(0.95, max(0.05, band / 100.0)), 2)
+        slot_tier = band_to_tier(band)
+        if qb_tmpl is not None and picked is not None:
+            seen.add(_stem_key(picked["stem"]))
+            raw_seen.add(str(picked["stem"]).strip())
+            style = qb_tmpl.question_style
+            qk = picked.get("question_kind") or {
+                "multi_choice": "multi_choice",
+                "experiment": "experiment",
+                "essay_multi_part": "essay_multi_part",
+                "text": "blank",
+            }.get(style, "single_choice" if is_choice else "blank")
+            entry = dict(
+                node=node.id,
+                code=node.code,
+                name=node.name,
+                module=getattr(node, "module", ""),
+                book=book_of(node),
+                tier=slot_tier,
+                question_kind=qk,
+                competency_tags=list(picked.get("competency_tags") or []),
+                difficulty_p=slot_diff_p,
+                solution=picked["solution"],
+                p=band,
+                verified=True,
+            )
+            stem_out = picked["stem"]
+            unit = str(picked.get("unit", "") or "")
 
-                if style in ("single_choice", "multi_choice") or qk == "multi_choice":
+            if style in ("single_choice", "multi_choice") or qk == "multi_choice":
+                entry.update(
+                    stem=stem_out,
+                    choices=[str(c) for c in picked["choices"]],
+                    key=str(picked["key"]),
+                    unit="",
+                    partial_credit=qk == "multi_choice",
+                    rubric=picked.get("rubric") or [],
+                    kind="choice",
+                )
+            elif style == "essay_multi_part" or qk == "essay_multi_part":
+                subs = _scale_sub_questions(picked.get("sub_questions") or [], item_points or 12)
+                flat = [
+                    {"name": f"{s.get('label', '')} {r['name']}".strip()[:120], "points": int(r["points"])}
+                    for s in subs
+                    for r in (s.get("rubric") or [])
+                ]
+                entry.update(
+                    stem=stem_out,
+                    choices=[],
+                    key="",
+                    unit="",
+                    kind="manual",
+                    sub_questions=subs,
+                    rubric=flat,
+                )
+            elif style == "experiment" or qk in ("experiment", "multi_blank"):
+                subs = _scale_sub_questions(picked.get("sub_questions") or [], item_points if slots or explicit_sections else None)
+                entry.update(
+                    question_kind="experiment" if style == "experiment" else qk,
+                    stem=stem_out,
+                    choices=[],
+                    key="",
+                    unit="",
+                    kind="multi_blank",
+                    sub_questions=subs,
+                    rubric=picked.get("rubric") or [],
+                    partial_credit=True,
+                )
+            elif style == "text" or picked.get("answer_kind") == "text":
+                entry.update(
+                    stem=stem_out,
+                    choices=[],
+                    key=str(picked["answer"]),
+                    unit="",
+                    kind="text",
+                    rubric=picked.get("rubric") or [],
+                )
+            else:
+                ans = picked["answer"]
+                if not equal(str(ans), ans):
+                    raise ValueError("数值校验失败")
+                if is_choice:
+                    d_pool = [str(v) for v in _safe_distractors(ans, picked.get("distractors", []))]
+                    ans_s = str(ans)
+                    opt_pool = [ans_s] + [x for x in d_pool if x != ans_s][:3]
+                    choices = list(opt_pool)
+                    rng.shuffle(choices)
+                    key = "ABCD"[choices.index(ans_s)]
+                    stem_final = stem_out + (f"（单位 {unit}）" if unit and unit not in stem_out else "")
                     entry.update(
-                        stem=stem_out,
-                        choices=[str(c) for c in picked["choices"]],
-                        key=str(picked["key"]),
+                        stem=stem_final,
+                        choices=choices,
+                        key=key,
                         unit="",
-                        partial_credit=qk == "multi_choice",
-                        rubric=picked.get("rubric") or [],
-                        kind="choice",
+                        kind="choice" if (slots or explicit_sections) else "",
+                        rubric=picked.get("rubric", []),
                     )
-                elif style == "essay_multi_part" or qk == "essay_multi_part":
-                    subs = _scale_sub_questions(picked.get("sub_questions") or [], item_points or 12)
-                    flat = [
+                else:
+                    stem_final = stem_out + (f"（单位 {unit}）" if unit and unit not in stem_out else "")
+                    if is_essay and "请写出" not in stem_final and "（要求写出" not in stem_final:
+                        stem_final += "（请写出必要的文字说明、方程式和重要演算步骤）"
+                    rubric_out = (
+                        _scale_rubric(picked.get("rubric", []), item_points or 10, node.name, str(ans), unit)
+                        if is_essay
+                        else picked.get("rubric", [])
+                    )
+                    entry.update(
+                        stem=stem_final,
+                        choices=[],
+                        key="" if is_essay else str(ans),
+                        unit=unit,
+                        rubric=rubric_out,
+                    )
+                    if is_essay:
+                        entry["kind"] = "manual"
+                        entry["question_kind"] = "essay_multi_part"
+                    elif slots or explicit_sections:
+                        entry["kind"] = "number"
+                    else:
+                        entry.pop("kind", None)
+            if not entry.get("kind"):
+                entry.pop("kind", None)
+            if item_points is not None:
+                entry["points"] = item_points
+                # Re-scale sub-question/rubric points once final item points are known
+                if entry.get("kind") == "manual" and entry.get("sub_questions"):
+                    subs = _scale_sub_questions(entry["sub_questions"], item_points)
+                    entry["sub_questions"] = subs
+                    entry["rubric"] = [
                         {"name": f"{s.get('label', '')} {r['name']}".strip()[:120], "points": int(r["points"])}
                         for s in subs
                         for r in (s.get("rubric") or [])
                     ]
-                    entry.update(
-                        stem=stem_out,
-                        choices=[],
-                        key="",
-                        unit="",
-                        kind="manual",
-                        sub_questions=subs,
-                        rubric=flat,
-                    )
-                    entry["tier"] = "hard"
-                elif style == "experiment" or qk in ("experiment", "multi_blank"):
-                    subs = _scale_sub_questions(picked.get("sub_questions") or [], item_points if slots or explicit_sections else None)
-                    entry.update(
-                        question_kind="experiment" if style == "experiment" else qk,
-                        stem=stem_out,
-                        choices=[],
-                        key="",
-                        unit="",
-                        kind="multi_blank",
-                        sub_questions=subs,
-                        rubric=picked.get("rubric") or [],
-                        partial_credit=True,
-                    )
-                elif style == "text" or picked.get("answer_kind") == "text":
-                    entry.update(
-                        stem=stem_out,
-                        choices=[],
-                        key=str(picked["answer"]),
-                        unit="",
-                        kind="text",
-                        rubric=picked.get("rubric") or [],
-                    )
-                else:
-                    ans = picked["answer"]
-                    if not equal(str(ans), ans):
-                        raise ValueError("数值校验失败")
-                    if is_choice:
-                        d_pool = [str(v) for v in _safe_distractors(ans, picked.get("distractors", []))]
-                        ans_s = str(ans)
-                        opt_pool = [ans_s] + [x for x in d_pool if x != ans_s][:3]
-                        choices = list(opt_pool)
-                        rng.shuffle(choices)
-                        key = "ABCD"[choices.index(ans_s)]
-                        stem_final = stem_out + (f"（单位 {unit}）" if unit and unit not in stem_out else "")
-                        entry.update(
-                            stem=stem_final,
-                            choices=choices,
-                            key=key,
-                            unit="",
-                            kind="choice" if (slots or explicit_sections) else "",
-                            rubric=picked.get("rubric", []),
-                        )
-                    else:
-                        stem_final = stem_out + (f"（单位 {unit}）" if unit and unit not in stem_out else "")
-                        if is_essay and "请写出" not in stem_final and "（要求写出" not in stem_final:
-                            stem_final += "（请写出必要的文字说明、方程式和重要演算步骤）"
-                        rubric_out = (
-                            _scale_rubric(picked.get("rubric", []), item_points or 10, node.name, str(ans), unit)
-                            if is_essay
-                            else picked.get("rubric", [])
-                        )
-                        entry.update(
-                            stem=stem_final,
-                            choices=[],
-                            key="" if is_essay else str(ans),
-                            unit=unit,
-                            rubric=rubric_out,
-                        )
-                        if is_essay:
-                            entry["kind"] = "manual"
-                            entry["question_kind"] = "essay_multi_part"
-                        elif slots or explicit_sections:
-                            entry["kind"] = "number"
-                        else:
-                            entry.pop("kind", None)
-                if not entry.get("kind"):
-                    entry.pop("kind", None)
-                if item_points is not None:
-                    entry["points"] = item_points
-                    # Re-scale sub-question/rubric points once final item points are known
-                    if entry.get("kind") == "manual" and entry.get("sub_questions"):
-                        subs = _scale_sub_questions(entry["sub_questions"], item_points)
-                        entry["sub_questions"] = subs
-                        entry["rubric"] = [
-                            {"name": f"{s.get('label', '')} {r['name']}".strip()[:120], "points": int(r["points"])}
-                            for s in subs
-                            for r in (s.get("rubric") or [])
-                        ]
-                if section_name:
-                    entry["section"] = section_name
-                if section_note:
-                    entry["section_note"] = section_note
-                if idx == 0 and duration_min:
-                    entry["duration_min"] = duration_min
-                if idx == 0 and exam_tag:
-                    entry["exam_tag"] = exam_tag
-                figure_spec = picked.get("figure_spec")
-                if style not in ("essay_multi_part", "single_choice") and not figure_spec:
-                    figure_spec = resolve_figure_spec(node.code, entry["stem"])
-                if figure_spec:
-                    entry["figure_spec"] = figure_spec
-                fig = build_question_figure(node.code, entry["stem"], figure_spec=figure_spec) if figure_spec else None
-                if fig:
-                    entry["figure_svg"], entry["figure_caption"] = fig
-                result.append(entry)
-                continue
-
-            if qb_tmpl.question_style in ("essay_multi_part", "multi_choice", "experiment"):
-                raise ValueError("指定范围内不重复的结构化题目不足，请增加知识点")
+            if section_name:
+                entry["section"] = section_name
+            if section_note:
+                entry["section_note"] = section_note
+            if idx == 0 and duration_min:
+                entry["duration_min"] = duration_min
+            if idx == 0 and exam_tag:
+                entry["exam_tag"] = exam_tag
+            figure_spec = picked.get("figure_spec")
+            if style not in ("essay_multi_part", "single_choice") and not figure_spec:
+                figure_spec = resolve_figure_spec(node.code, entry["stem"])
+            if figure_spec:
+                entry["figure_spec"] = figure_spec
+            fig = build_question_figure(node.code, entry["stem"], figure_spec=figure_spec) if figure_spec else None
+            if fig:
+                entry["figure_svg"], entry["figure_caption"] = fig
+            result.append(entry)
+            continue
+        elif qb_candidates and qb_candidates[0].question_style in ("essay_multi_part", "multi_choice", "experiment"):
+            raise ValueError("指定范围内不重复的结构化题目不足，请增加知识点")
         # 2) Legacy multi-tier (medium / hard) Zhongkao/Gaokao template fallback
         effective_band = min(band, 52) if is_essay else band
         tier_tmpl = pick_tier_template(node.code, effective_band)
@@ -978,11 +1184,12 @@ def generate(
                 opts = item_data.get("choices") or []
                 if opts and len({choice_identity(v) for v in opts}) != len(opts):
                     continue
-                if item_data["stem"] not in seen:
+                if _stem_key(item_data["stem"]) not in seen:
                     picked = item_data
                     break
             if picked is not None:
-                seen.add(picked["stem"])
+                seen.add(_stem_key(picked["stem"]))
+                raw_seen.add(str(picked["stem"]).strip())
                 ans = picked["answer"]
                 if not equal(str(ans), ans):
                     raise ValueError("数值校验失败")
@@ -1005,8 +1212,9 @@ def generate(
                     code=node.code,
                     name=node.name,
                     module=getattr(node, "module", ""),
-                    book=tier_tmpl.book,
-                    tier=tier_tmpl.tier,
+                    book=book_of(node),
+                    tier=slot_tier,
+                    difficulty_p=slot_diff_p,
                     stem=stem_out,
                     unit=unit,
                     choices=choices,
@@ -1059,11 +1267,12 @@ def generate(
                 sixteen=16 * a,
                 cu=64 * a,
             )
-            if text not in seen:
+            if _stem_key(text) not in seen:
                 break
         else:
             raise ValueError("题目组合不足，请增加知识点")
-        seen.add(text)
+        seen.add(_stem_key(text))
+        raw_seen.add(text.strip())
         answer = solve(a, b)
         if solve(sp.Integer(a), sp.Integer(b)) != answer or not equal(str(answer), answer):
             raise ValueError("数值校验失败")
@@ -1083,7 +1292,8 @@ def generate(
             name=node.name,
             module=getattr(node, "module", ""),
             book=book,
-            tier="medium" if is_essay else "basic",
+            tier=slot_tier,
+            difficulty_p=slot_diff_p,
             stem=stem_final,
             unit=unit,
             choices=choices,
@@ -1119,6 +1329,109 @@ def generate(
     return result
 
 
+def _format_innovation_entry(raw_inn: dict, base: dict, nd, *, seed_idx: int = 0) -> dict:
+    """Convert one innovation_bank item into a paper item while preserving slot points, section, and tier monotonicity."""
+    item_pts = int(base.get("points") or 5)
+    qk = raw_inn.get("question_kind") or ("open_ended" if raw_inn.get("open_constraints") else "blank")
+    subqs = raw_inn.get("sub_questions") or []
+    is_multi_blank = qk in ("multi_blank", "experiment")
+    is_essay = qk == "essay_multi_part"
+    is_open = bool(raw_inn.get("open_constraints"))
+
+    scaled_subs = _scale_sub_questions(subqs, item_pts) if subqs else []
+
+    if is_open:
+        kind_val = "open_constraint"
+        key_val = str(raw_inn.get("answer", ""))
+        choices_val = []
+    elif is_multi_blank:
+        kind_val = "multi_blank"
+        key_val = " || ".join(str(s.get("answer", "")) for s in scaled_subs)
+        choices_val = []
+    elif is_essay:
+        kind_val = "manual"
+        key_val = ""
+        choices_val = []
+    elif base.get("choices") and raw_inn.get("distractors"):
+        ans = raw_inn.get("answer", "")
+        d_pool = _safe_distractors(ans, raw_inn.get("distractors", []))
+        if len(d_pool) >= 3:
+            rng_c = random.Random(42 + seed_idx)
+            choices_val = [str(v) for v in rng_c.sample([ans] + rng_c.sample(d_pool, 3), 4)]
+            kind_val = "choice"
+            qk = "single_choice"
+            key_val = "ABCD"[choices_val.index(str(ans))]
+        else:
+            kind_val = "number"
+            key_val = str(ans)
+            choices_val = []
+    else:
+        kind_val = "number"
+        key_val = str(raw_inn.get("answer", ""))
+        choices_val = []
+
+    base_tier = str(base.get("tier") or "medium")
+    tier_rank = {"basic": 0, "medium": 1, "hard": 2}
+    inn_tier = "hard" if (raw_inn.get("innovation_type") == "new_definition" or is_essay) else "medium"
+    final_tier = base_tier if tier_rank.get(base_tier, 1) >= tier_rank.get(inn_tier, 1) else inn_tier
+
+    code_val = nd.code if nd else raw_inn.get("code", base.get("code", ""))
+    rubric_val = (
+        [
+            {"name": f"{s.get('label', '')} {r['name']}".strip()[:120], "points": int(r["points"])}
+            for s in scaled_subs
+            for r in (s.get("rubric") or [])
+        ]
+        if (is_essay and scaled_subs)
+        else (
+            _scale_rubric(raw_inn.get("rubric", []), item_pts, raw_inn.get("context_carrier", ""), key_val, raw_inn.get("unit", ""))
+            if is_essay
+            else raw_inn.get("rubric", [])
+        )
+    )
+    p_val = int(base.get("p") or 55)
+    entry = dict(
+        node=nd.id if nd else base["node"],
+        code=code_val,
+        name=nd.name if nd else base.get("name", ""),
+        module=getattr(nd, "module", "") if nd else base.get("module", ""),
+        book=int(BANK[code_val][0]) if code_val in BANK else base.get("book", 1),
+        tier=final_tier,
+        difficulty_p=round(min(0.95, max(0.05, p_val / 100.0)), 2),
+        stem=raw_inn["stem"],
+        unit=raw_inn.get("unit", ""),
+        choices=choices_val,
+        key=key_val,
+        solution=raw_inn.get("solution", ""),
+        rubric=rubric_val,
+        p=p_val,
+        kind=kind_val,
+        question_kind=qk,
+        verified=True,
+        points=item_pts,
+        is_innovation=True,
+        innovation_type=raw_inn.get("innovation_type"),
+        innovation_label=raw_inn.get("innovation_label"),
+        context_carrier=raw_inn.get("context_carrier"),
+        scaffolding_hints=raw_inn.get("scaffolding_hints") or [],
+        competency_tags=raw_inn.get("competency_tags") or [],
+    )
+    if scaled_subs:
+        entry["sub_questions"] = scaled_subs
+    if raw_inn.get("open_constraints"):
+        entry["open_constraints"] = raw_inn["open_constraints"]
+    for k in ("section", "section_note", "duration_min", "exam_tag"):
+        if base.get(k) is not None:
+            entry[k] = base[k]
+
+    fspec = raw_inn.get("figure_spec")
+    fig = build_question_figure(entry["code"], entry["stem"], figure_spec=fspec)
+    if fig:
+        entry["figure_spec"] = fspec or resolve_figure_spec(entry["code"], entry["stem"])
+        entry["figure_svg"], entry["figure_caption"] = fig
+    return entry
+
+
 def inject_innovation_items(
     result: list[dict],
     nodes_pool: list,
@@ -1128,144 +1441,87 @@ def inject_innovation_items(
     innovation_ratio: float = 0.0,
     innovation_only: bool = False,
     seed: int | None = None,
+    locked_indices: list[int] | None = None,
 ) -> list[dict]:
     """Blend verified 2024-2026 Zhongkao/Gaokao innovative questions into a generated paper.
 
-    Preserves exact section labels, point totals, node IDs, duration_min, exam_tag, and diagrams.
+    Strictly respects each slot's pre-determined knowledge point (matching exact slot node first)
+    and never downgrades difficulty or scrambles grade/book progression.
     """
     from app.services.question_bank.innovation_bank import pick_innovation_items
 
     if not result:
         return result
-    if not innovation_only and innovation_ratio <= 0:
+    if not innovation_only and innovation_ratio <= 0 and not locked_indices:
         return result
 
     n = len(result)
-    target_cnt = n if innovation_only else max(1, min(n, round(n * min(0.5, innovation_ratio))))
-    node_by_code = {getattr(nd, "code", ""): nd for nd in (nodes_pool or [])}
-    weak_codes = {it.get("code", "") for it in result if it.get("code")}
-    inn_items = pick_innovation_items(
-        stage,
-        subject,
-        target_cnt,
-        seed=seed,
-        preferred_codes=weak_codes,
+    target_cnt = len(locked_indices) if locked_indices is not None else (
+        n if innovation_only else max(1, min(n, round(n * min(0.5, innovation_ratio))))
     )
-    if not inn_items:
-        return result
-
-    # Choose replacement indices: prefer capstone essays/blanks/experiments from the back first!
-    if innovation_only:
-        slot_indices = list(range(min(n, len(inn_items))))
-    else:
-        essay_idxs = [i for i in range(n - 1, -1, -1) if result[i].get("kind") == "manual" or result[i].get("question_kind") in ("essay_multi_part", "experiment", "multi_blank")]
-        other_idxs = [i for i in range(n - 1, -1, -1) if i not in essay_idxs]
-        slot_indices = (essay_idxs + other_idxs)[: len(inn_items)]
-
-    # Sort inn_items so multi-part essays align with essay slots and short/open items align with blank/choice slots
-    essay_inn = [x for x in inn_items if x.get("question_kind") in ("essay_multi_part", "experiment", "multi_blank") or x.get("sub_questions")]
-    short_inn = [x for x in inn_items if x not in essay_inn]
-    ordered_inn = essay_inn + short_inn
-
+    node_by_code = {getattr(nd, "code", ""): nd for nd in (nodes_pool or [])}
     out = [dict(x) for x in result]
-    for slot_idx, raw_inn in zip(slot_indices, ordered_inn):
+    used_stems = {str(it.get("stem", "")).strip() for it in out}
+    rng = random.Random(seed)
+
+    # Choose target slots: explicit locked_indices or back-most capstone slots first
+    if locked_indices is not None:
+        candidate_slots = [i for i in locked_indices if 0 <= i < n]
+    elif innovation_only:
+        candidate_slots = list(range(n))
+    else:
+        essay_idxs = [
+            i for i in range(n - 1, -1, -1)
+            if out[i].get("kind") == "manual" or out[i].get("question_kind") in ("essay_multi_part", "experiment", "multi_blank")
+        ]
+        other_idxs = [i for i in range(n - 1, -1, -1) if i not in essay_idxs]
+        candidate_slots = essay_idxs + other_idxs
+
+    injected = 0
+    for slot_idx in candidate_slots:
+        if injected >= target_cnt:
+            break
         base = out[slot_idx]
-        nd = node_by_code.get(raw_inn.get("code", ""))
-        item_pts = base.get("points", 5)
-        qk = raw_inn.get("question_kind") or ("open_ended" if raw_inn.get("open_constraints") else "blank")
-        subqs = raw_inn.get("sub_questions") or []
-        is_multi_blank = qk in ("multi_blank", "experiment")
-        is_essay = qk == "essay_multi_part"
-        is_open = bool(raw_inn.get("open_constraints"))
-
-        # Scale sub_question points to match slot points cleanly when present
-        scaled_subs = []
-        if subqs:
-            raw_sum = sum(int(s.get("points", 1) or 1) for s in subqs) or 1
-            acc = 0
-            for si, sq_it in enumerate(subqs):
-                sq_copy = dict(sq_it)
-                sq_copy.setdefault("label", f"({si + 1})")
-                if si == len(subqs) - 1:
-                    sq_copy["points"] = max(1, int(item_pts) - acc)
-                else:
-                    p_val = max(1, round(int(item_pts) * int(sq_it.get("points", 1) or 1) / raw_sum))
-                    sq_copy["points"] = p_val
-                    acc += p_val
-                scaled_subs.append(sq_copy)
-
-        if is_open:
-            kind_val = "open_constraint"
-            key_val = str(raw_inn.get("answer", ""))
-            choices_val = []
-        elif is_multi_blank:
-            kind_val = "multi_blank"
-            key_val = " || ".join(str(s.get("answer", "")) for s in scaled_subs)
-            choices_val = []
-        elif is_essay:
-            kind_val = "manual"
-            key_val = ""
-            choices_val = []
-        elif base.get("choices") and raw_inn.get("distractors"):
-            ans = raw_inn.get("answer", "")
-            d_pool = _safe_distractors(ans, raw_inn.get("distractors", []))
-            if len(d_pool) >= 3:
-                rng_c = random.Random(seed or 42 + slot_idx)
-                choices_val = [str(v) for v in rng_c.sample([ans] + rng_c.sample(d_pool, 3), 4)]
-                kind_val = "choice"
-                qk = "single_choice"
-                key_val = "ABCD"[choices_val.index(str(ans))]
-            else:
-                kind_val = "number"
-                key_val = str(ans)
-                choices_val = []
-        else:
-            kind_val = "number"
-            key_val = str(raw_inn.get("answer", ""))
-            choices_val = []
-
-        entry = dict(
-            node=nd.id if nd else base["node"],
-            code=nd.code if nd else raw_inn.get("code", base.get("code", "")),
-            name=nd.name if nd else base.get("name", ""),
-            module=getattr(nd, "module", "") if nd else base.get("module", ""),
-            book=base.get("book", 1),
-            tier="hard" if raw_inn.get("innovation_type") == "new_definition" else "medium",
-            stem=raw_inn["stem"],
-            unit=raw_inn.get("unit", ""),
-            choices=choices_val,
-            key=key_val,
-            solution=raw_inn.get("solution", ""),
-            rubric=_scale_rubric(raw_inn.get("rubric", []), int(item_pts or 10), raw_inn.get("context_carrier", ""), key_val, raw_inn.get("unit", "")) if is_essay else raw_inn.get("rubric", []),
-            p=base.get("p", 55),
-            kind=kind_val,
-            question_kind=qk,
-            verified=True,
-            points=item_pts,
-            is_innovation=True,
-            innovation_type=raw_inn.get("innovation_type"),
-            innovation_label=raw_inn.get("innovation_label"),
-            context_carrier=raw_inn.get("context_carrier"),
-            scaffolding_hints=raw_inn.get("scaffolding_hints") or [],
-            competency_tags=raw_inn.get("competency_tags") or [],
+        slot_code = str(base.get("code") or "")
+        if not slot_code:
+            continue
+        # Strictly look up innovation templates on THIS slot's locked knowledge point first!
+        cands = pick_innovation_items(
+            stage,
+            subject,
+            10,
+            seed=rng.randint(1, 10**6),
+            preferred_codes={slot_code},
+            strict_codes=True,
         )
-        if scaled_subs:
-            entry["sub_questions"] = scaled_subs
-        if raw_inn.get("open_constraints"):
-            entry["open_constraints"] = raw_inn["open_constraints"]
-        if base.get("section"):
-            entry["section"] = base["section"]
-        if base.get("section_note"):
-            entry["section_note"] = base["section_note"]
-        if base.get("duration_min"):
-            entry["duration_min"] = base["duration_min"]
-        if base.get("exam_tag"):
-            entry["exam_tag"] = base["exam_tag"]
-
-        fspec = raw_inn.get("figure_spec")
-        fig = build_question_figure(entry["code"], entry["stem"], figure_spec=fspec)
-        if fig:
-            entry["figure_spec"] = fspec or resolve_figure_spec(entry["code"], entry["stem"])
-            entry["figure_svg"], entry["figure_caption"] = fig
+        # Filter compatible style (don't overwrite multi_choice slots with non-choice essay, etc.)
+        is_choice_slot = bool(base.get("choices"))
+        is_mc_slot = base.get("question_kind") == "multi_choice"
+        if is_mc_slot:
+            continue
+        chosen_raw = None
+        for c in cands:
+            if str(c.get("stem", "")).strip() in used_stems:
+                continue
+            if is_choice_slot and not c.get("distractors") and not innovation_only:
+                continue
+            chosen_raw = c
+            break
+        if chosen_raw is None and innovation_only:
+            # For innovation_only blueprints, allow another node ONLY within the authorized nodes_pool
+            pool_codes = {getattr(nd, "code", "") for nd in (nodes_pool or [])}
+            fallback_cands = pick_innovation_items(
+                stage, subject, 12, seed=rng.randint(1, 10**6), preferred_codes=pool_codes, strict_codes=True
+            )
+            for c in fallback_cands:
+                if str(c.get("stem", "")).strip() not in used_stems:
+                    chosen_raw = c
+                    break
+        if chosen_raw is None:
+            continue
+        nd = node_by_code.get(chosen_raw.get("code", slot_code))
+        entry = _format_innovation_entry(chosen_raw, base, nd, seed_idx=(seed or 42) + slot_idx)
         out[slot_idx] = entry
+        used_stems.add(str(entry["stem"]).strip())
+        injected += 1
     return out

@@ -1,9 +1,18 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { submitEntry } from '../../components/Answers'
 import { action, api, download } from '../../lib/api'
 import { type StageType, type SubmissionDetail } from '../../types'
 
-import type { ExamBlueprint, KP, Paper, PaperFormat, PaperItem, StudioProps } from '../exam-studio/models'
+import {
+  bookTitleOf,
+  type ExamBlueprint,
+  type KP,
+  type Paper,
+  type PaperFormat,
+  type PaperItem,
+  type PaperPlanResponse,
+  type StudioProps,
+} from '../exam-studio/models'
 import { useData } from '../shared/useData'
 function paperPath(p: Paper) {
   return (p.mode === 'draft' ? '/paper-drafts/' : '/papers/') + p.id
@@ -33,8 +42,15 @@ export function useStudio({
     )
   const [count, size] = useState(student ? 3 : 5),
     [target, setTarget] = useState(65),
-    [book, progress] = useState(6)
-  const [node, pick] = useState(focus || 0),
+    [bookFrom, setBookFromRaw] = useState(1),
+    [book, setBookRaw] = useState(6)
+  const [node, pickRaw] = useState(focus || 0),
+    [selectedNodeIds, setSelectedNodeIds] = useState<number[]>(focus ? [focus] : []),
+    [planData, setPlanData] = useState<PaperPlanResponse | null>(null),
+    [planLoading, setPlanLoading] = useState(false),
+    [planError, setPlanError] = useState(''),
+    [planDirty, setPlanDirty] = useState(false),
+    [planSeed, setPlanSeed] = useState(0),
     [paperFormat, setPaperFormat] = useState<PaperFormat>(focus ? 'all_blank' : 'exam_mix'),
     [choiceCount, setChoiceCount] = useState(7),
     [blankCount, setBlankCount] = useState(2),
@@ -70,6 +86,20 @@ export function useStudio({
         }
       >
     >({})
+  const pick = (nid: number) => {
+    pickRaw(nid)
+    setSelectedNodeIds(nid ? [nid] : [])
+  }
+  const setBookFrom = (next: number) => {
+    const clamped = Math.max(1, Math.min(6, next))
+    setBookFromRaw(clamped)
+    if (clamped > book) setBookRaw(clamped)
+  }
+  const progress = (next: number) => {
+    const clamped = Math.max(1, Math.min(6, next))
+    setBookRaw(clamped)
+    if (clamped < bookFrom) setBookFromRaw(clamped)
+  }
   useEffect(() => {
     if (focusStage) {
       const matchStudent = students.find((s) => s.stage === focusStage)
@@ -78,6 +108,8 @@ export function useStudio({
       if (matchClass) setClass(matchClass.id)
     }
     if (focus) {
+      setBookFromRaw(1)
+      setBookRaw(6)
       pick(focus)
       setBlueprint('')
     }
@@ -95,9 +127,61 @@ export function useStudio({
   const [sentCount, setSentCount] = useState(0)
   const [createError, setCreateError] = useState('')
   const [previewSequence, showPreview] = useState(0)
-  const { data: catalog, error } = useData<KP[]>(
-    onlyTasks ? null : '/catalog?stage=' + (stage || 'senior') + '&subject=' + subject + '&book=' + book,
+  const { data: fullCatalog, error } = useData<KP[]>(
+    onlyTasks ? null : '/catalog?stage=' + (stage || 'senior') + '&subject=' + subject + '&book=6',
   )
+  const availableBooks = useMemo(() => {
+    const map = new Map<number, string>()
+    for (const k of fullCatalog || []) {
+      if (!map.has(k.book)) map.set(k.book, k.book_title || bookTitleOf(stage || 'senior', subject, k.book))
+    }
+    return Array.from(map.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([b, title]) => ({ book: b, title }))
+  }, [fullCatalog, stage, subject])
+  const catalog = useMemo(() => {
+    if (!fullCatalog) return undefined
+    return [...fullCatalog]
+      .filter((k) => k.book >= bookFrom && k.book <= book)
+      .sort((a, b) => a.book - b.book || (a.difficulty ?? 3) - (b.difficulty ?? 3) || a.code.localeCompare(b.code))
+  }, [fullCatalog, bookFrom, book])
+  useEffect(() => {
+    if (!catalog) return
+    const valid = new Set(catalog.map((k) => k.id))
+    setSelectedNodeIds((prev) => {
+      const next = prev.filter((nid) => valid.has(nid))
+      return next.length === prev.length ? prev : next
+    })
+  }, [catalog])
+  const addNodeId = (nid: number) => {
+    if (!nid || !catalog) return
+    const byId = new Map(catalog.map((k) => [k.id, k]))
+    setSelectedNodeIds((prev) => {
+      if (prev.includes(nid)) return prev
+      const next = [...prev, nid].sort((a, b) => {
+        const ka = byId.get(a)
+        const kb = byId.get(b)
+        return (
+          (ka?.book ?? 9) - (kb?.book ?? 9) ||
+          (ka?.difficulty ?? 3) - (kb?.difficulty ?? 3) ||
+          (ka?.code || '').localeCompare(kb?.code || '')
+        )
+      })
+      pickRaw(next.length === 1 ? next[0] : 0)
+      return next
+    })
+  }
+  const removeNodeId = (nid: number) => {
+    setSelectedNodeIds((prev) => {
+      const next = prev.filter((x) => x !== nid)
+      pickRaw(next.length === 1 ? next[0] : 0)
+      return next
+    })
+  }
+  const clearNodeIds = () => {
+    setSelectedNodeIds([])
+    pickRaw(0)
+  }
   const { data: blueprints, error: blueprintError } = useData<ExamBlueprint[]>(
     teacher ? '/blueprints?stage=' + (stage || 'senior') + '&subject=' + subject : null,
   )
@@ -118,7 +202,12 @@ export function useStudio({
   }, [teacher, paperFormat, blueprint, focus, blueprints])
   useEffect(() => {
     setBlueprint('')
-    if (!focus || (focusStage && stage !== focusStage)) pick(0)
+    setBookFromRaw(1)
+    setBookRaw(6)
+    setPlanData(null)
+    if (!focus || (focusStage && stage !== focusStage)) {
+      pick(0)
+    }
   }, [stage, subject])
   const showTaskList = !student || onlyTasks
   const taskPath = draft
@@ -174,6 +263,159 @@ export function useStudio({
   const effectiveCount =
     teacher && (paperFormat === 'exam_mix' || paperFormat === 'custom_mix') ? mixTotal : count
 
+  const planTicketRef = useRef(0)
+  const selectedIdsKey = selectedNodeIds.join(',')
+  useEffect(() => {
+    if (!teacher || onlyTasks || !stage || !catalog?.length) {
+      setPlanData(null)
+      setPlanError('')
+      return
+    }
+    if (effectiveCount < 1 || effectiveCount > 30) {
+      setPlanData(null)
+      return
+    }
+    if (paperFormat === 'exam_mix' && !blueprint) {
+      setPlanData(null)
+      return
+    }
+    if (!draft && (single ? !id : !cid)) {
+      setPlanData(null)
+      return
+    }
+    const ticket = ++planTicketRef.current
+    const timer = window.setTimeout(() => {
+      setPlanLoading(true)
+      setPlanError('')
+      const payload: Record<string, unknown> = {
+        stage,
+        ...(draft ? { mode: 'single' } : { student_id: id, classroom_id: cid, mode }),
+        subject,
+        count: effectiveCount,
+        target,
+        book_from: bookFrom,
+        book,
+        node_id: selectedNodeIds.length === 1 ? selectedNodeIds[0] : null,
+        node_ids: selectedNodeIds.length ? selectedNodeIds : null,
+        choice: paperFormat === 'all_choice',
+        total: total || null,
+        blueprint: blueprint || null,
+        paper_format: paperFormat,
+        include_innovation: includeInnovation,
+        innovation_ratio: includeInnovation ? Number((innovationRatio / 100).toFixed(2)) : 0,
+        plan_seed: planSeed,
+      }
+      if (paperFormat === 'exam_mix' || paperFormat === 'custom_mix') {
+        payload.choice_count = choiceCount
+        payload.blank_count = blankCount
+        payload.essay_count = essayCount
+      }
+      action<PaperPlanResponse>('/papers/plan', payload)
+        .then((res) => {
+          if (ticket !== planTicketRef.current) return
+          setPlanData(res)
+          setPlanDirty(false)
+          setPlanError('')
+        })
+        .catch((e) => {
+          if (ticket !== planTicketRef.current) return
+          setPlanData(null)
+          setPlanError((e as Error).message)
+        })
+        .finally(() => {
+          if (ticket === planTicketRef.current) setPlanLoading(false)
+        })
+    }, 180)
+    return () => window.clearTimeout(timer)
+  }, [
+    teacher,
+    onlyTasks,
+    stage,
+    subject,
+    draft,
+    single,
+    mode,
+    id,
+    cid,
+    effectiveCount,
+    target,
+    bookFrom,
+    book,
+    selectedIdsKey,
+    total,
+    blueprint,
+    paperFormat,
+    choiceCount,
+    blankCount,
+    essayCount,
+    includeInnovation,
+    innovationRatio,
+    catalog?.length,
+    planSeed,
+  ])
+
+  const updatePlanSlotNode = (slotIndex: number, newNodeId: number) => {
+    if (!planData || !catalog) return
+    const kp = catalog.find((k) => k.id === newNodeId)
+    if (!kp) return
+    setPlanData((prev) => {
+      if (!prev) return prev
+      const nextSlots = prev.slots.map((sl, i) =>
+        i === slotIndex
+          ? {
+              ...sl,
+              node_id: kp.id,
+              code: kp.code,
+              name: kp.name,
+              module: kp.module || kp.chapter,
+              book: kp.book,
+              book_title: kp.book_title || bookTitleOf(prev.stage, prev.subject, kp.book),
+            }
+          : sl,
+      )
+      return { ...prev, slots: nextSlots }
+    })
+    setPlanDirty(true)
+  }
+
+  const sortPlanSlots = () => {
+    if (!planData || !catalog) return
+    const diffById = new Map(catalog.map((k) => [k.id, k.difficulty ?? 3]))
+    setPlanData((prev) => {
+      if (!prev) return prev
+      const slots = [...prev.slots]
+      let i = 0
+      while (i < slots.length) {
+        const secKey = `${slots[i].section}::${slots[i].slot_kind}`
+        let j = i + 1
+        while (j < slots.length && `${slots[j].section}::${slots[j].slot_kind}` === secKey) j++
+        const slice = slots.slice(i, j)
+        const sortedMeta = [...slice].sort(
+          (a, b) =>
+            a.book - b.book ||
+            (diffById.get(a.node_id) ?? 3) - (diffById.get(b.node_id) ?? 3) ||
+            a.code.localeCompare(b.code),
+        )
+        const sortedBands = [...slice.map((s) => s.band)].sort((a, b) => b - a)
+        for (let k = 0; k < slice.length; k++) {
+          const band = sortedBands[k]
+          slots[i + k] = {
+            ...sortedMeta[k],
+            index: i + k,
+            band,
+            tier: band >= 73 ? 'basic' : band <= 52 ? 'hard' : 'medium',
+            points: slice[k].points,
+          }
+        }
+        i = j
+      }
+      return { ...prev, slots }
+    })
+    setPlanDirty(false)
+  }
+
+  const refreshPlan = () => setPlanSeed((n) => n + 1)
+
   async function create() {
     if (busy) return
     wait(true)
@@ -185,8 +427,10 @@ export function useStudio({
         subject,
         count: effectiveCount,
         target,
+        book_from: bookFrom,
         book,
-        node_id: node || null,
+        node_id: selectedNodeIds.length === 1 ? selectedNodeIds[0] : node || null,
+        node_ids: selectedNodeIds.length ? selectedNodeIds : null,
       }
       if (teacher) {
         payload.choice = paperFormat === 'all_choice'
@@ -200,6 +444,18 @@ export function useStudio({
           payload.choice_count = choiceCount
           payload.blank_count = blankCount
           payload.essay_count = essayCount
+        }
+        if (planData?.slots?.length) {
+          payload.planned_slots = planData.slots.map((sl) => ({
+            node_id: sl.node_id,
+            slot_kind: sl.slot_kind,
+            tier: sl.tier,
+            band: sl.band,
+            points: sl.points,
+            section: sl.section || null,
+            section_note: sl.section_note || null,
+            is_innovation: sl.is_innovation,
+          }))
         }
       }
       const list = draft
@@ -268,7 +524,11 @@ export function useStudio({
       paperPath(opened) + '/items/' + idx + '/replace',
       { mode, ...(tier ? { tier } : {}) },
       'POST',
-      mode === 'ai_variant' ? '已生成 AI 情境变式并验算保存。' : '已替换该题并重新验算。',
+      mode === 'ai_variant'
+        ? '已生成 AI 情境变式并验算保存。'
+        : mode === 'same_node'
+          ? '已替换为同考点不重复新题并重新验算。'
+          : '已替换该题并重新验算。',
     )
   }
   function moveItem(idx: number, delta: -1 | 1) {
@@ -357,10 +617,24 @@ export function useStudio({
     size,
     target,
     setTarget,
+    bookFrom,
+    setBookFrom,
     book,
     progress,
+    availableBooks,
     node,
     pick,
+    selectedNodeIds,
+    addNodeId,
+    removeNodeId,
+    clearNodeIds,
+    planData,
+    planLoading,
+    planError,
+    planDirty,
+    updatePlanSlotNode,
+    sortPlanSlots,
+    refreshPlan,
     paperFormat,
     setPaperFormat,
     choiceCount,
