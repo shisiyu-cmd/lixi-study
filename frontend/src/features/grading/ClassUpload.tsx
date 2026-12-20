@@ -1,4 +1,5 @@
-import { Loader2, Zap } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Loader2, Zap } from 'lucide-react'
+import { useMemo } from 'react'
 import { Button, FileDrop, Input, Pressable, Select } from '../../components/ui'
 import { SUBJECT_META, type SubjectType } from '../../types'
 
@@ -27,6 +28,34 @@ export function ClassUpload(model: ReturnType<typeof useGrading>) {
     toggleBatchStudent,
     handleBatchUpload,
   } = model
+
+  const precheck = useMemo(() => {
+    const names = new Map<string, number>()
+    for (const f of batchFiles) {
+      names.set(f.name, (names.get(f.name) || 0) + 1)
+    }
+    const studentById = new Map(batchEligible.map((s) => [s.id, s]))
+    const rows = batchSelectedIds.map((sid, idx) => {
+      const f = batchFiles[idx]
+      const st = studentById.get(sid)
+      const issues: string[] = []
+      if (!batchDemo) {
+        if (!f) issues.push('待分配文件')
+        else {
+          if (f.size > 25 * 1024 * 1024) issues.push('超过 25 MB 限制')
+          if ((names.get(f.name) || 0) > 1) issues.push('文件名重复')
+        }
+      }
+      return {
+        idx,
+        studentName: st ? `${st.name} · ${st.grade_label}` : `学生 #${sid}`,
+        fileName: f ? `${f.name} (${(f.size / 1024 / 1024).toFixed(2)} MB)` : batchDemo ? '无图演示样本' : '未匹配文件',
+        issues,
+      }
+    })
+    const extraFiles = !batchDemo && batchFiles.length > batchSelectedIds.length ? batchFiles.length - batchSelectedIds.length : 0
+    return { rows, extraFiles }
+  }, [batchSelectedIds, batchFiles, batchEligible, batchDemo])
 
   return (
     <>
@@ -170,6 +199,44 @@ export function ClassUpload(model: ReturnType<typeof useGrading>) {
             )}
           </Button>
         </div>
+
+        {batchSelectedIds.length > 0 && (batchFiles.length > 0 || batchDemo) && (
+          <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3 space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="font-semibold text-slate-800">
+                导入预检 · 文件 → 学生对应表（共 {batchSelectedIds.length} 人 / {batchDemo ? '演示模式' : `${batchFiles.length} 个文件`}）
+              </span>
+              {precheck.extraFiles > 0 && (
+                <span className="text-rose-700 font-medium inline-flex items-center gap-1">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  多出 {precheck.extraFiles} 个未分配文件，请核对后再提交
+                </span>
+              )}
+            </div>
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-40 overflow-y-auto">
+              {precheck.rows.map((r) => (
+                <div
+                  key={r.idx}
+                  className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 border ${
+                    r.issues.length > 0 ? 'border-rose-200 bg-rose-50/70 text-rose-800' : 'border-slate-200/80 bg-white text-slate-700'
+                  }`}
+                >
+                  <span className="truncate font-medium">
+                    #{r.idx + 1} {r.studentName}
+                  </span>
+                  <span className="truncate max-w-[140px] text-[11px] inline-flex items-center gap-1 shrink-0" title={r.fileName}>
+                    {r.issues.length > 0 ? (
+                      <AlertTriangle className="w-3 h-3 text-rose-600 shrink-0" />
+                    ) : (
+                      <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
+                    )}
+                    {r.issues[0] || r.fileName}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {batchEvents.length > 0 && (
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-2">

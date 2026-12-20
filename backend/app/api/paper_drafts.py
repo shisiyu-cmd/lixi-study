@@ -13,9 +13,11 @@ from app.api.papers import (
     PaperItemsUpdate,
     ReplaceItemBody,
     build_items,
+    clone_as_private_draft,
     filter_pool,
     paper_details,
     prepare_structure,
+    presentation_payload,
     replace_question,
     revise_questions,
     specification,
@@ -72,6 +74,29 @@ def recent_drafts(
     check_subject(db, ctx[1], subject)
     rows = owned(db, ctx).filter(Exam.subject == subject, Exam.stage == stage)
     return [summary(row, "teacher") for row in rows.order_by(Exam.id.desc()).limit(20)]
+
+
+@router.get("/{pid}")
+def get_draft(draft=Depends(draft_by_id)):
+    """Recover any owned draft by ID (even older than the 20 most recent drafts), enforcing tenant & subject."""
+    return summary(draft, "teacher")
+
+
+@router.get("/{pid}/presentation")
+def draft_presentation(draft=Depends(draft_by_id)):
+    """Scrubbed student-only lecture payload for a private draft."""
+    return presentation_payload(draft)
+
+
+@router.post("/{pid}/clone-draft")
+def clone_draft(
+    draft=Depends(draft_by_id),
+    ctx=Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    tenant, member = ctx
+    cloned = clone_as_private_draft(db, draft, tenant.id, member.user_id)
+    return summary(cloned, "teacher")
 
 
 @router.post("")
@@ -169,12 +194,15 @@ def preview_page(
 def export(
     kind: Literal["student", "key", "sheet", "zip", "word", "answers"],
     layout: Layout | None = None,
+    expected_revision: str | None = None,
     draft=Depends(draft_by_id),
 ):
     sid = "________"
     if kind in ("student", "key", "sheet"):
-        _, data = preview_render.document(draft, sid, kind, layout or "a4_single")
-        return Response(data, media_type="application/pdf")
+        rev, data = preview_render.document(draft, sid, kind, layout or "a4_single")
+        if expected_revision and expected_revision != rev:
+            raise HTTPException(409, "试卷内容已变动，请刷新印前真页核对后再导出")
+        return Response(data, media_type="application/pdf", headers={"X-Document-Revision": rev})
     if kind in ("word", "answers"):
         return Response(
             omr.word(draft, sid, kind == "answers", layout=layout or "a4_double"),

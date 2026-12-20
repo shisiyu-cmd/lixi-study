@@ -1,49 +1,80 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
 internal sealed class StudyWindow : Form
 {
+    private const string Protocol = "lixi-desktop-v1";
+    private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
+
     private readonly LocalService service;
+    private readonly WindowSettings settings;
+    private readonly bool previousUncleanShutdown;
+    private readonly DesktopCommands commands;
+    private readonly CloseCoordinator closeCoordinator;
     private readonly WebView2 view = new WebView2 { Dock = DockStyle.Fill };
     private readonly Panel splash = new Panel { Dock = DockStyle.Fill };
     private readonly Label status = new Label();
     private readonly Button retry = new Button();
     private readonly Timer monitor = new Timer { Interval = 1500 };
+    private readonly Dictionary<string, string> registeredFiles = new Dictionary<string, string>();
+
+    private PresentationWindow presentationWindow;
+    private string activeOrigin;
+    private bool webReady;
     private bool closing;
     private bool failed;
+    private bool restartRequested;
 
     public StudyWindow(LocalService service)
     {
         this.service = service;
+        settings = WindowSettings.Load(service.Home);
+        previousUncleanShutdown = settings.UncleanShutdown;
+        settings.UncleanShutdown = true;
+        settings.Save(service.Home);
+
         Text = "理析学情";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96, 96);
         MinimumSize = new Size(720, 540);
-        var area = Screen.PrimaryScreen.WorkingArea;
-        Size = new Size(Math.Min(1480, area.Width - 60), Math.Min(970, area.Height - 60));
-        if (area.Height < 940 || area.Width < 1400) WindowState = FormWindowState.Maximized;
+        settings.ApplyTo(this);
+
+        commands = new DesktopCommands(
+            DispatchCommandToWeb,
+            delegate { Close(); },
+            delegate
+            {
+                restartRequested = true;
+                Close();
+            }
+        );
+        closeCoordinator = new CloseCoordinator(this, SendCloseRequest, FinalizeCleanClose);
 
         BackColor = Color.FromArgb(13, 59, 62);
-        var content = new TableLayoutPanel {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, ForeColor = Color.White,
+        var content = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, ForeColor = Color.White
         };
         content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         content.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
         foreach (int h in new[] { 82, 55, 66, 58 }) content.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
         content.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-        content.Controls.Add(new PictureBox {
+        content.Controls.Add(new PictureBox
+        {
             Anchor = AnchorStyles.None, Size = new Size(72, 72), SizeMode = PictureBoxSizeMode.Zoom,
             Image = new Icon(Icon, 64, 64).ToBitmap()
         }, 0, 1);
-        content.Controls.Add(new Label {
+        content.Controls.Add(new Label
+        {
             Text = Text, Font = new Font("Microsoft YaHei UI", 21, FontStyle.Bold),
             TextAlign = ContentAlignment.MiddleCenter, Dock = DockStyle.Fill
         }, 0, 2);
@@ -59,34 +90,71 @@ internal sealed class StudyWindow : Form
         retry.FlatStyle = FlatStyle.Flat;
         retry.Anchor = AnchorStyles.None;
         retry.Visible = false;
-        retry.Click += delegate { restartRequested = true; Close(); };
+        retry.Click += delegate
+        {
+            restartRequested = true;
+            closeCoordinator.ForceAllowAndClose();
+        };
         content.Controls.Add(retry, 0, 4);
         splash.Controls.Add(content);
-        Controls.Add(splash);
+
+        MainMenuStrip = commands.Strip;
         Controls.Add(view);
+        Controls.Add(splash);
+        Controls.Add(commands.Strip);
         splash.BringToFront();
+
+        service.StageChanged += delegate(string stageText)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            try
+            {
+                BeginInvoke((Action)delegate
+                {
+                    if (!closing && !failed && splash.Visible) status.Text = stageText;
+                });
+            }
+            catch { }
+        };
+
         monitor.Tick += delegate
         {
             if (service.Stopped) Fail("本机服务已停止。请重新启动。");
         };
+        ResizeEnd += delegate { if (!closing) settings.CaptureFrom(this); };
         Shown += Start;
     }
 
-    private bool restartRequested;
     public bool RestartRequested { get { return restartRequested; } }
 
     protected override void OnFormClosing(FormClosingEventArgs args)
     {
+        if (closeCoordinator.InterceptClose(args, webReady, failed))
+        {
+            base.OnFormClosing(args);
+            return;
+        }
         closing = true;
+        ClosePresentationWindow();
         monitor.Dispose();
+        closeCoordinator.Dispose();
         base.OnFormClosing(args);
+    }
+
+    private void FinalizeCleanClose()
+    {
+        settings.CaptureFrom(this);
+        settings.UncleanShutdown = false;
+        settings.Save(service.Home);
     }
 
     private void Fail(string message)
     {
         if (closing || failed) return;
         failed = true;
+        webReady = false;
         monitor.Stop();
+        ClosePresentationWindow();
         status.Text = message;
         splash.Visible = true;
         splash.BringToFront();
@@ -111,13 +179,16 @@ internal sealed class StudyWindow : Form
             await startup;
             if (closing) return;
             string origin = await ready;
+            activeOrigin = origin;
             var core = view.CoreWebView2;
             core.Settings.AreDevToolsEnabled = false;
             core.Settings.AreHostObjectsAllowed = false;
-            core.Settings.IsWebMessageEnabled = false;
+            core.Settings.IsWebMessageEnabled = true;
+            core.Settings.AreBrowserAcceleratorKeysEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.IsPasswordAutosaveEnabled = false;
             core.Settings.IsGeneralAutofillEnabled = false;
+
             core.AddWebResourceRequestedFilter(origin + "/*", CoreWebView2WebResourceContext.All);
             core.WebResourceRequested += delegate(object s, CoreWebView2WebResourceRequestedEventArgs e)
             {
@@ -130,7 +201,6 @@ internal sealed class StudyWindow : Form
             };
             core.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs e)
             {
-                // Allow full-size local exam images in WebView2's own popup.
                 if (e.IsUserInitiated && e.Uri.StartsWith("blob:" + origin + "/", StringComparison.Ordinal)) return;
                 e.Handled = true;
                 Uri link;
@@ -141,6 +211,7 @@ internal sealed class StudyWindow : Form
                     catch (System.ComponentModel.Win32Exception) { status.Text = "请先设置默认浏览器。"; }
                 }
             };
+            core.WebMessageReceived += OnWebMessageReceived;
             core.DownloadStarting += SaveDownload;
             core.NavigationCompleted += delegate(object s, CoreWebView2NavigationCompletedEventArgs e)
             {
@@ -150,6 +221,7 @@ internal sealed class StudyWindow : Form
                     Fail("页面加载失败，请重新启动。\n" + e.WebErrorStatus + " / " + e.HttpStatusCode);
                     return;
                 }
+                webReady = true;
                 splash.Visible = false;
                 view.Focus();
             };
@@ -172,25 +244,301 @@ internal sealed class StudyWindow : Form
         }
     }
 
+    private void PostMessage(Dictionary<string, object> payload)
+    {
+        if (closing || failed || view.CoreWebView2 == null) return;
+        payload["protocol"] = Protocol;
+        try
+        {
+            view.CoreWebView2.PostWebMessageAsJson(Json.Serialize(payload));
+        }
+        catch { }
+    }
+
+    private void DispatchCommandToWeb(string commandId)
+    {
+        if (!webReady || closing || failed) return;
+        PostMessage(new Dictionary<string, object>
+        {
+            { "type", "command.invoke" },
+            { "command", commandId }
+        });
+    }
+
+    private void SendCloseRequest(string requestId)
+    {
+        PostMessage(new Dictionary<string, object>
+        {
+            { "type", "close.request" },
+            { "requestId", requestId }
+        });
+    }
+
+    private void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        if (closing || String.IsNullOrEmpty(activeOrigin)) return;
+        if (e.Source == null || !e.Source.StartsWith(activeOrigin + "/", StringComparison.Ordinal)) return;
+
+        Dictionary<string, object> msg;
+        try { msg = Json.DeserializeObject(e.WebMessageAsJson) as Dictionary<string, object>; }
+        catch { return; }
+        if (msg == null) return;
+        if (!String.Equals(ReadStr(msg, "protocol"), Protocol, StringComparison.Ordinal)) return;
+
+        string type = ReadStr(msg, "type");
+        switch (type)
+        {
+            case "shell.ready":
+                webReady = true;
+                PostMessage(new Dictionary<string, object>
+                {
+                    { "type", "shell.ready" },
+                    { "version", 1 },
+                    { "uncleanShutdown", previousUncleanShutdown },
+                    { "screenCount", Screen.AllScreens.Length },
+                    {
+                        "capabilities", new Dictionary<string, object>
+                        {
+                            { "nativeMenu", true },
+                            { "closeNegotiation", true },
+                            { "downloadEvents", true },
+                            { "registeredFileOpen", true },
+                            { "presentationWindow", true },
+                            { "windowMemory", true }
+                        }
+                    }
+                });
+                break;
+
+            case "editor.state":
+                {
+                    bool auth = ReadBool(msg, "authenticated", false);
+                    bool isTeacher = ReadBool(msg, "isTeacher", false);
+                    bool canSave = ReadBool(msg, "canSave", false);
+                    bool canPrint = ReadBool(msg, "canPrint", false);
+                    bool canUndo = ReadBool(msg, "canUndo", false);
+                    bool canRedo = ReadBool(msg, "canRedo", false);
+                    bool canPresent = ReadBool(msg, "canPresent", false);
+                    commands.UpdateCapabilities(
+                        auth, isTeacher, canSave, canPrint, canUndo, canRedo, canPresent,
+                        presentationWindow != null && !presentationWindow.IsDisposed
+                    );
+                    if (!auth)
+                    {
+                        registeredFiles.Clear();
+                        ClosePresentationWindow();
+                    }
+                    string titleSuffix = ReadStr(msg, "title");
+                    if (!String.IsNullOrWhiteSpace(titleSuffix))
+                    {
+                        if (titleSuffix.Length > 72) titleSuffix = titleSuffix.Substring(0, 72);
+                        Text = "理析学情 · " + titleSuffix;
+                    }
+                    else
+                    {
+                        Text = "理析学情";
+                    }
+                }
+                break;
+
+            case "close.result":
+                closeCoordinator.HandleCloseResult(ReadStr(msg, "requestId"), ReadStr(msg, "action"));
+                break;
+
+            case "file.open":
+                HandleRegisteredFileAction(ReadStr(msg, "downloadId"), false);
+                break;
+
+            case "file.reveal":
+                HandleRegisteredFileAction(ReadStr(msg, "downloadId"), true);
+                break;
+
+            case "presentation.sync":
+                {
+                    var slide = msg.ContainsKey("slide") ? msg["slide"] as Dictionary<string, object> : null;
+                    if (slide != null) ShowOrUpdatePresentation(slide);
+                }
+                break;
+
+            case "presentation.close":
+                ClosePresentationWindow();
+                break;
+
+            case "service.restart":
+                restartRequested = true;
+                Close();
+                break;
+        }
+    }
+
+    private void ShowOrUpdatePresentation(Dictionary<string, object> slide)
+    {
+        if (presentationWindow == null || presentationWindow.IsDisposed)
+        {
+            presentationWindow = new PresentationWindow(service.Home, Icon, delegate
+            {
+                if (!closing && !IsDisposed)
+                {
+                    PostMessage(new Dictionary<string, object>
+                    {
+                        { "type", "presentation.state" },
+                        { "open", false }
+                    });
+                }
+            });
+            presentationWindow.Show();
+            PostMessage(new Dictionary<string, object>
+            {
+                { "type", "presentation.state" },
+                { "open", true },
+                { "screenCount", Screen.AllScreens.Length }
+            });
+        }
+        presentationWindow.RenderSlide(slide);
+    }
+
+    private void ClosePresentationWindow()
+    {
+        var win = presentationWindow;
+        presentationWindow = null;
+        if (win != null && !win.IsDisposed)
+        {
+            try
+            {
+                win.ClearContent("讲解已结束");
+                win.Close();
+            }
+            catch { }
+        }
+    }
+
+    private void HandleRegisteredFileAction(string downloadId, bool reveal)
+    {
+        string path;
+        if (String.IsNullOrEmpty(downloadId) || !registeredFiles.TryGetValue(downloadId, out path)) return;
+        if (!File.Exists(path))
+        {
+            PostMessage(new Dictionary<string, object>
+            {
+                { "type", "download.state" },
+                { "downloadId", downloadId },
+                { "state", "missing" },
+                { "fileName", Path.GetFileName(path) }
+            });
+            return;
+        }
+        try
+        {
+            if (reveal)
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + path + "\"") { UseShellExecute = true });
+            }
+            else
+            {
+                Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            }
+        }
+        catch { }
+    }
+
     private void SaveDownload(object sender, CoreWebView2DownloadStartingEventArgs e)
     {
         var deferral = e.GetDeferral();
-        // WebView2 callbacks cannot show modal UI synchronously.
+        string downloadId = Guid.NewGuid().ToString("N");
+        string suggestedName = Path.GetFileName(e.ResultFilePath);
+        if (String.IsNullOrWhiteSpace(suggestedName)) suggestedName = "理析学情导出文件";
+
         BeginInvoke((Action)delegate
         {
             try
             {
-                using (var dialog = new SaveFileDialog {
-                    FileName = Path.GetFileName(e.ResultFilePath), Title = "保存导出文件",
-                    RestoreDirectory = true, OverwritePrompt = true
+                string ext = Path.GetExtension(suggestedName);
+                string filter = "所有文件 (*.*)|*.*";
+                if (String.Equals(ext, ".pdf", StringComparison.OrdinalIgnoreCase)) filter = "PDF 文档 (*.pdf)|*.pdf|所有文件 (*.*)|*.*";
+                else if (String.Equals(ext, ".docx", StringComparison.OrdinalIgnoreCase)) filter = "Word 文档 (*.docx)|*.docx|所有文件 (*.*)|*.*";
+                else if (String.Equals(ext, ".xlsx", StringComparison.OrdinalIgnoreCase)) filter = "Excel 表格 (*.xlsx)|*.xlsx|所有文件 (*.*)|*.*";
+                else if (String.Equals(ext, ".zip", StringComparison.OrdinalIgnoreCase)) filter = "ZIP 压缩包 (*.zip)|*.zip|所有文件 (*.*)|*.*";
+
+                using (var dialog = new SaveFileDialog
+                {
+                    FileName = suggestedName,
+                    Filter = filter,
+                    Title = "保存导出文件",
+                    RestoreDirectory = true,
+                    OverwritePrompt = true
                 })
                 {
                     if (!closing && dialog.ShowDialog(this) == DialogResult.OK)
-                        e.ResultFilePath = dialog.FileName;
-                    else e.Cancel = true;
+                    {
+                        string targetPath = dialog.FileName;
+                        string savedName = Path.GetFileName(targetPath);
+                        e.ResultFilePath = targetPath;
+                        e.Handled = true;
+
+                        var op = e.DownloadOperation;
+                        PostMessage(new Dictionary<string, object>
+                        {
+                            { "type", "download.state" },
+                            { "downloadId", downloadId },
+                            { "state", "started" },
+                            { "fileName", savedName }
+                        });
+
+                        op.StateChanged += delegate
+                        {
+                            if (op.State == CoreWebView2DownloadState.Completed)
+                            {
+                                registeredFiles[downloadId] = targetPath;
+                                PostMessage(new Dictionary<string, object>
+                                {
+                                    { "type", "download.state" },
+                                    { "downloadId", downloadId },
+                                    { "state", "completed" },
+                                    { "fileName", savedName }
+                                });
+                            }
+                            else if (op.State == CoreWebView2DownloadState.Interrupted)
+                            {
+                                PostMessage(new Dictionary<string, object>
+                                {
+                                    { "type", "download.state" },
+                                    { "downloadId", downloadId },
+                                    { "state", "interrupted" },
+                                    { "fileName", savedName },
+                                    { "reason", op.InterruptReason.ToString() }
+                                });
+                            }
+                        };
+                    }
+                    else
+                    {
+                        e.Cancel = true;
+                        PostMessage(new Dictionary<string, object>
+                        {
+                            { "type", "download.state" },
+                            { "downloadId", downloadId },
+                            { "state", "cancelled" },
+                            { "fileName", suggestedName }
+                        });
+                    }
                 }
             }
             finally { deferral.Complete(); }
         });
+    }
+
+    private static string ReadStr(Dictionary<string, object> map, string key)
+    {
+        object val;
+        if (map == null || !map.TryGetValue(key, out val) || val == null) return String.Empty;
+        return Convert.ToString(val) ?? String.Empty;
+    }
+
+    private static bool ReadBool(Dictionary<string, object> map, string key, bool fallback)
+    {
+        object val;
+        if (map == null || !map.TryGetValue(key, out val) || val == null) return fallback;
+        try { return Convert.ToBoolean(val); }
+        catch { return fallback; }
     }
 }

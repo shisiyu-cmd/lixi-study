@@ -12,6 +12,7 @@ import {
   type SubjectType,
 } from '../../types'
 import { api } from '../../lib/api'
+import { notifyDirtyChange, registerDirtySource } from '../../desktop/leaveGuard'
 import { isHardAnomaly, needsAttention } from './reviewFlags'
 import { StudentQuestionCard } from './StudentQuestionCard'
 
@@ -84,7 +85,45 @@ export function CrossStudentQuestionReview({
   }, [details])
   useEffect(() => {
     dirtyRef.current = dirty
+    notifyDirtyChange()
   }, [dirty])
+  useEffect(() => {
+    if (!open) return
+    return registerDirtySource({
+      id: 'cross-review-' + examId,
+      label: `同题复核《${examTitle}》`,
+      isDirty: () => dirtyRef.current.size > 0,
+      isBusy: () => Boolean(savingKey),
+      discard: () => {
+        dirtyRef.current = new Set()
+        setDirty(new Set())
+        void api.deleteCheckpoint('review_draft', 'exam-' + examId).catch(() => {})
+      },
+    })
+  }, [open, examId, examTitle, savingKey])
+  // Auto-stage unsaved score drafts into controlled local checkpoint (NEVER touches formal grades/analytics).
+  useEffect(() => {
+    if (!open || dirty.size === 0) return
+    const timer = window.setTimeout(() => {
+      const staged: Record<string, { score: number; question_no: string }> = {}
+      dirtyRef.current.forEach((key) => {
+        const [sidStr, qidStr] = key.split(':')
+        const det = detailsRef.current[Number(sidStr)]
+        const q = det?.questions.find((x) => x.id === Number(qidStr))
+        if (q) staged[key] = { score: q.obtained_score, question_no: q.question_no }
+      })
+      if (Object.keys(staged).length === 0) return
+      void api
+        .saveCheckpoint('review_draft', 'exam-' + examId, {
+          subject,
+          stage,
+          title: `同题复核 · ${examTitle}`,
+          payload: { exam_id: examId, activeQNo, activeStudentId, staged },
+        })
+        .catch(() => {})
+    }, 2000)
+    return () => window.clearTimeout(timer)
+  }, [open, dirty, examId, examTitle, subject, stage, activeQNo, activeStudentId])
   useEffect(() => {
     failedCountRef.current = failedStudents.length
   }, [failedStudents.length])

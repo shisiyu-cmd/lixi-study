@@ -21,7 +21,17 @@ import { ExamStats } from '../exam-studio/ExamStats'
 import { figureWidthPx } from '../exam-studio/paperSpecs'
 import { Evidence } from '../grading/Evidence'
 import type { useStudio } from './useStudio'
-export function StudentTaskCenter(model: ReturnType<typeof useStudio> & { folded: boolean; onToggleWidth: () => void }) {
+export function StudentTaskCenter(
+  model: ReturnType<typeof useStudio> & {
+    folded: boolean
+    onToggleWidth: () => void
+    initialViewport?: import('./models').PaperViewportState
+    onViewportChange?: (vp: import('./models').PaperViewportState) => void
+    preflightOpen?: boolean
+    onPreflightOpenChange?: (open: boolean) => void
+    onStartPresentation?: (paper: import('./models').Paper, startIndex?: number) => void
+  },
+) {
   const {
     teacher,
     student,
@@ -65,7 +75,7 @@ export function StudentTaskCenter(model: ReturnType<typeof useStudio> & { folded
           folded={model.folded}
           onToggleWidth={model.onToggleWidth}
           paper={opened}
-          onDownload={(kind, layout) => files(opened, kind, layout)}
+          onDownload={(kind, layout, expectedRevision) => files(opened, kind, layout, expectedRevision)}
           onClose={() => {
             current.current++
             open(undefined)
@@ -78,6 +88,15 @@ export function StudentTaskCenter(model: ReturnType<typeof useStudio> & { folded
           onPoints={changePoints}
           onDelete={deleteItem}
           onAdd={addItem}
+          initialViewport={model.initialViewport}
+          onViewportChange={model.onViewportChange}
+          canUndo={model.canUndo}
+          canRedo={model.canRedo}
+          onUndo={() => void model.undo()}
+          onRedo={() => void model.redo()}
+          preflightOpen={model.preflightOpen}
+          onPreflightOpenChange={model.onPreflightOpenChange}
+          onStartPresentation={model.onStartPresentation}
         />
       )}
       {opened && (!teacher || result) && (

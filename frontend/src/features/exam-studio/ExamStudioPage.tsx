@@ -13,8 +13,32 @@ export function ExamStudioPage(props: StudioProps) {
   const model = useStudio(props)
   const [folded, fold] = useState(false)
   const [innModalOpen, setInnModalOpen] = useState(false)
+  const [preflightOpen, setPreflightOpen] = useState(false)
   const settingsRef = useRef<HTMLDivElement>(null)
   const previewRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    props.onStudioActionRegister?.({
+      openPreflight: () => {
+        if (model.opened) setPreflightOpen(true)
+      },
+      undo: model.undo,
+      redo: model.redo,
+      canUndo: model.canUndo,
+      canRedo: model.canRedo,
+      hasPaper: Boolean(model.opened),
+      saveStatus: model.saveStatus,
+      retrySave: model.retryLastEdit,
+    })
+  }, [
+    props.onStudioActionRegister,
+    model.opened,
+    model.undo,
+    model.redo,
+    model.canUndo,
+    model.canRedo,
+    model.saveStatus,
+    model.retryLastEdit,
+  ])
   useEffect(() => {
     if (!props.entry) return
     fold(false)
@@ -65,6 +89,22 @@ export function ExamStudioPage(props: StudioProps) {
   return (
     <div className="space-y-4 outline-none" ref={settingsRef} tabIndex={-1} role="region" aria-label={teacher ? '智能出卷工作台' : '学习任务'}>
       <Notice message={msg} />
+      {model.conflictMsg && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-rose-200 bg-rose-50/90 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm text-rose-900"
+        >
+          <span>{model.conflictMsg}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button variant="glass" size="sm" onClick={() => void model.reloadLatest()}>
+              重新加载最新版
+            </Button>
+            <Button variant="primary" size="sm" onClick={() => void model.cloneCurrentToDraft()}>
+              另存为私有草稿
+            </Button>
+          </div>
+        </div>
+      )}
       {(error || tasks?.error) && <p role="alert">{error || tasks?.error}</p>}
       {teacher && (
         <SectionHeader
@@ -235,7 +275,16 @@ export function ExamStudioPage(props: StudioProps) {
               {opened.items.filter((q) => q.figure_svg).length} 题
             </p>
           )}
-          <StudentTaskCenter {...model} folded={folded} onToggleWidth={() => fold(!folded)} />
+          <StudentTaskCenter
+            {...model}
+            folded={folded}
+            onToggleWidth={() => fold(!folded)}
+            initialViewport={props.initialViewport}
+            onViewportChange={props.onViewportChange}
+            preflightOpen={preflightOpen}
+            onPreflightOpenChange={setPreflightOpen}
+            onStartPresentation={props.onStartPresentation}
+          />
         </div>
       </div>
       {teacher && (

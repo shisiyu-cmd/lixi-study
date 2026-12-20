@@ -8,6 +8,7 @@ internal sealed class LocalService : IDisposable
 {
     public readonly string Home;
     public readonly string Session = Convert.ToBase64String(RandomBytes());
+    public event Action<string> StageChanged;
     private Process process;
     private string failure;
 
@@ -56,12 +57,14 @@ internal sealed class LocalService : IDisposable
             var match = System.Text.RegularExpressions.Regex.Match(e.Data, @"^([A-Za-z.]+(?:Error|Exception)):");
             if (match.Success) failure = match.Groups[1].Value;
         };
+        if (StageChanged != null) StageChanged("正在启动本机服务进程…");
         worker.Start();
         process = worker;
         worker.BeginErrorReadLine();
         worker.StandardInput.WriteLine(key);
         worker.StandardInput.WriteLine(Session);
         worker.StandardInput.Flush();
+        if (StageChanged != null) StageChanged("正在初始化数据与离线题包…");
         var limit = Task.Delay(TimeSpan.FromSeconds(180));
         while (true)
         {
@@ -69,6 +72,11 @@ internal sealed class LocalService : IDisposable
             if (await Task.WhenAny(line, limit) != line) throw new TimeoutException();
             string result = await line;
             if (result == null) throw new InvalidOperationException(failure ?? "ServiceStart");
+            if (result.StartsWith("STAGE "))
+            {
+                if (StageChanged != null) StageChanged(result.Substring(6).Trim());
+                continue;
+            }
             int port;
             if (result.StartsWith("READY ") && int.TryParse(result.Substring(6), out port) && port > 0 && port < 65536)
             {

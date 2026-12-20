@@ -1,0 +1,509 @@
+"""Desktop workspace session state, controlled recovery checkpoints, and persisted background tasks."""
+
+from __future__ import annotations
+
+import json
+import secrets
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.api.deps import check_subject, get_active_teacher_tenant
+from app.core.database import get_db
+from app.models.entities import Tenant, TenantMembership, utcnow
+from app.models.learning import DesktopTask, WorkspaceCheckpoint, WorkspaceState
+
+SUBJECTS = ("math", "physics", "chemistry", "biology")
+
+router = APIRouter(prefix="/api/v1")
+
+ALLOWED_DOC_TYPES = {"template_draft", "review_draft", "paper_edit"}
+ALLOWED_TASK_TYPES = {"batch_grading", "class_export", "backup"}
+ALLOWED_TASK_STATUSES = {
+    "queued",
+    "running",
+    "partial",
+    "succeeded",
+    "failed",
+    "cancelled",
+    "needs_check",
+}
+_MAX_CHECKPOINT_BYTES = 256 * 1024
+
+
+def _allowed_subjects(db: Session, member: TenantMembership) -> set[str]:
+    if member.role == "owner":
+        return set(SUBJECTS)
+    from app.models.learning import Assignment
+
+    assigned = {
+        s
+        for (s,) in db.query(Assignment.subject)
+        .filter(Assignment.tenant_id == member.tenant_id, Assignment.teacher_id == member.user_id)
+        .all()
+    }
+    if assigned:
+        return assigned
+    return set(SUBJECTS)
+
+
+def _sanitize_tab_entry(raw: dict[str, Any]) -> dict[str, Any] | None:
+    key = str(raw.get("key") or "").strip()[:120]
+    kind = str(raw.get("kind") or "").strip()[:32]
+    if not key or not kind:
+        return None
+    return {
+        "key": key,
+        "kind": kind,  # paper_draft | paper | template | review | module
+        "resourceId": raw.get("resourceId"),
+        "subject": str(raw.get("subject") or "")[:24],
+        "stage": str(raw.get("stage") or "")[:24],
+        "title": str(raw.get("title") or "")[:80],
+        "layout": str(raw.get("layout") or "")[:24],
+        "viewMode": str(raw.get("viewMode") or "")[:24],
+        "selectedIndex": int(raw.get("selectedIndex") or 0),
+        "pageIndex": int(raw.get("pageIndex") or 0),
+        "zoom": raw.get("zoom") if isinstance(raw.get("zoom"), (str, int, float)) else "page",
+        "scrollY": int(raw.get("scrollY") or 0),
+        "revision": int(raw.get("revision") or 0),
+        "updatedAt": str(raw.get("updatedAt") or "")[:40],
+    }
+
+
+class WorkspaceStateUpdate(BaseModel):
+    open_tabs: list[dict[str, Any]] = Field(default_factory=list, max_length=6)
+    active_tab_key: str = Field(default="", max_length=120)
+    recent_docs: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
+
+
+@router.get("/workspace/state")
+def get_workspace_state(
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    tenant, member = ctx
+    allowed = _allowed_subjects(db, member)
+    row = db.get(WorkspaceState, (member.user_id, tenant.id))
+    if not row:
+        return {"open_tabs": [], "active_tab_key": "", "recent_docs": [], "updated_at": None}
+
+    def _keep(item: dict[str, Any]) -> bool:
+        subj = str(item.get("subject") or "")
+        return not subj or subj in allowed
+
+    tabs = [t for t in (row.open_tabs or []) if isinstance(t, dict) and _keep(t)][:6]
+    recents = [r for r in (row.recent_docs or []) if isinstance(r, dict) and _keep(r)][:20]
+    active_key = row.active_tab_key if any(t.get("key") == row.active_tab_key for t in tabs) else (tabs[0]["key"] if tabs else "")
+    return {
+        "open_tabs": tabs,
+        "active_tab_key": active_key,
+        "recent_docs": recents,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+@router.put("/workspace/state")
+def save_workspace_state(
+    body: WorkspaceStateUpdate,
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    tenant, member = ctx
+    allowed = _allowed_subjects(db, member)
+    seen_tabs: set[str] = set()
+    clean_tabs: list[dict[str, Any]] = []
+    for raw in body.open_tabs[:6]:
+        if not isinstance(raw, dict):
+            continue
+        t = _sanitize_tab_entry(raw)
+        if not t or t["key"] in seen_tabs:
+            continue
+        if t["subject"] and t["subject"] not in allowed:
+            continue
+        seen_tabs.add(t["key"])
+        clean_tabs.append(t)
+
+    seen_rec: set[str] = set()
+    clean_rec: list[dict[str, Any]] = []
+    for raw in body.recent_docs[:20]:
+        if not isinstance(raw, dict):
+            continue
+        r = _sanitize_tab_entry(raw)
+        if not r or r["key"] in seen_rec:
+            continue
+        if r["subject"] and r["subject"] not in allowed:
+            continue
+        seen_rec.add(r["key"])
+        clean_rec.append(r)
+
+    row = db.get(WorkspaceState, (member.user_id, tenant.id))
+    if not row:
+        row = WorkspaceState(user_id=member.user_id, tenant_id=tenant.id)
+        db.add(row)
+    row.open_tabs = clean_tabs
+    row.active_tab_key = body.active_tab_key if body.active_tab_key in seen_tabs else (clean_tabs[0]["key"] if clean_tabs else "")
+    row.recent_docs = clean_rec
+    row.updated_at = utcnow()
+    db.commit()
+    return {
+        "ok": True,
+        "open_tabs": row.open_tabs,
+        "active_tab_key": row.active_tab_key,
+        "recent_docs": row.recent_docs,
+        "updated_at": row.updated_at.isoformat(),
+    }
+
+
+class CheckpointPayload(BaseModel):
+    subject: str = Field(default="", max_length=24)
+    stage: str = Field(default="", max_length=24)
+    title: str = Field(default="", max_length=120)
+    base_revision: int = Field(default=0, ge=0)
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.get("/workspace/checkpoints")
+def list_checkpoints(
+    doc_type: str | None = None,
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    tenant, member = ctx
+    allowed = _allowed_subjects(db, member)
+    q = db.query(WorkspaceCheckpoint).filter(
+        WorkspaceCheckpoint.user_id == member.user_id,
+        WorkspaceCheckpoint.tenant_id == tenant.id,
+    )
+    if doc_type:
+        if doc_type not in ALLOWED_DOC_TYPES:
+            raise HTTPException(422, "不支持的恢复点类型")
+        q = q.filter(WorkspaceCheckpoint.doc_type == doc_type)
+    rows = q.order_by(WorkspaceCheckpoint.updated_at.desc()).limit(30).all()
+    out = []
+    for r in rows:
+        if r.subject and r.subject not in allowed:
+            continue
+        out.append(
+            {
+                "id": r.id,
+                "doc_type": r.doc_type,
+                "resource_key": r.resource_key,
+                "subject": r.subject,
+                "stage": r.stage,
+                "title": r.title,
+                "base_revision": r.base_revision,
+                "payload": r.payload,
+                "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+            }
+        )
+    return out
+
+
+@router.put("/workspace/checkpoints/{doc_type}/{resource_key}")
+def upsert_checkpoint(
+    doc_type: str,
+    resource_key: str,
+    body: CheckpointPayload,
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    if doc_type not in ALLOWED_DOC_TYPES:
+        raise HTTPException(422, "不支持的恢复点类型")
+    clean_key = resource_key.strip()[:80]
+    if not clean_key:
+        raise HTTPException(422, "恢复点标识不能为空")
+    tenant, member = ctx
+    if body.subject:
+        if body.subject not in SUBJECTS:
+            raise HTTPException(422, "学科无效")
+        check_subject(db, member, body.subject)
+    encoded = json.dumps(body.payload, ensure_ascii=False).encode("utf-8")
+    if len(encoded) > _MAX_CHECKPOINT_BYTES:
+        raise HTTPException(413, "暂存数据超出限制（256 KB）")
+
+    row = (
+        db.query(WorkspaceCheckpoint)
+        .filter_by(
+            user_id=member.user_id,
+            tenant_id=tenant.id,
+            doc_type=doc_type,
+            resource_key=clean_key,
+        )
+        .first()
+    )
+    if not row:
+        row = WorkspaceCheckpoint(
+            user_id=member.user_id,
+            tenant_id=tenant.id,
+            doc_type=doc_type,
+            resource_key=clean_key,
+        )
+        db.add(row)
+    row.subject = body.subject
+    row.stage = body.stage
+    row.title = body.title.strip()[:120]
+    row.base_revision = body.base_revision
+    row.payload = body.payload
+    row.updated_at = utcnow()
+    db.commit()
+    return {
+        "ok": True,
+        "id": row.id,
+        "doc_type": row.doc_type,
+        "resource_key": row.resource_key,
+        "updated_at": row.updated_at.isoformat(),
+    }
+
+
+@router.delete("/workspace/checkpoints/{doc_type}/{resource_key}")
+def delete_checkpoint(
+    doc_type: str,
+    resource_key: str,
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    tenant, member = ctx
+    row = (
+        db.query(WorkspaceCheckpoint)
+        .filter_by(
+            user_id=member.user_id,
+            tenant_id=tenant.id,
+            doc_type=doc_type,
+            resource_key=resource_key.strip()[:80],
+        )
+        .first()
+    )
+    if row:
+        db.delete(row)
+        db.commit()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: Persisted Background Task Queue (Idempotent, Resumable, Failed-Only Retry)
+# ---------------------------------------------------------------------------
+
+
+class TaskItemPayload(BaseModel):
+    key: str = Field(..., min_length=1, max_length=80)
+    label: str = Field(default="", max_length=120)
+    student_id: int | None = None
+    submission_id: int | None = None
+    status: Literal["queued", "running", "succeeded", "failed", "cancelled", "needs_check"] = "queued"
+    error: str = Field(default="", max_length=240)
+    attempts: int = Field(default=0, ge=0)
+
+
+class TaskCreateBody(BaseModel):
+    task_type: Literal["batch_grading", "class_export", "backup"]
+    subject: str = Field(default="", max_length=24)
+    title: str = Field(..., min_length=1, max_length=140)
+    operation_id: str | None = Field(default=None, max_length=80)
+    provider_id: str = Field(default="", max_length=40)
+    model_name: str = Field(default="", max_length=80)
+    items: list[TaskItemPayload] = Field(default_factory=list, max_length=200)
+
+
+class TaskUpdateBody(BaseModel):
+    status: Literal["queued", "running", "partial", "succeeded", "failed", "cancelled", "needs_check"] | None = None
+    items: list[TaskItemPayload] | None = Field(default=None, max_length=200)
+    error_summary: str | None = Field(default=None, max_length=240)
+
+
+def _serialize_task(t: DesktopTask) -> dict[str, Any]:
+    return {
+        "id": t.id,
+        "task_type": t.task_type,
+        "subject": t.subject,
+        "title": t.title,
+        "operation_id": t.operation_id,
+        "provider_id": t.provider_id,
+        "model_name": t.model_name,
+        "status": t.status,
+        "total_count": t.total_count,
+        "done_count": t.done_count,
+        "failed_count": t.failed_count,
+        "items": t.items or [],
+        "error_summary": t.error_summary or "",
+        "created_at": t.created_at.isoformat() if t.created_at else None,
+        "updated_at": t.updated_at.isoformat() if t.updated_at else None,
+    }
+
+
+def _recompute_task_counts(t: DesktopTask, explicit_status: str | None = None) -> None:
+    items = t.items or []
+    t.total_count = len(items)
+    t.done_count = sum(1 for it in items if it.get("status") == "succeeded")
+    t.failed_count = sum(1 for it in items if it.get("status") == "failed")
+    needs_check = sum(1 for it in items if it.get("status") == "needs_check")
+    if explicit_status and explicit_status in ALLOWED_TASK_STATUSES:
+        t.status = explicit_status
+        return
+    if not items:
+        return
+    if needs_check > 0:
+        t.status = "needs_check"
+    elif any(it.get("status") == "running" for it in items):
+        t.status = "running"
+    elif t.done_count == t.total_count:
+        t.status = "succeeded"
+    elif t.failed_count == t.total_count:
+        t.status = "failed"
+    elif t.done_count > 0 and t.failed_count > 0:
+        t.status = "partial"
+    elif any(it.get("status") == "queued" for it in items):
+        t.status = "queued"
+
+
+def _owned_task(db: Session, task_id: int, ctx: tuple[Tenant, TenantMembership]) -> DesktopTask:
+    tenant, member = ctx
+    task = (
+        db.query(DesktopTask)
+        .filter(
+            DesktopTask.id == task_id,
+            DesktopTask.tenant_id == tenant.id,
+            DesktopTask.user_id == member.user_id,
+        )
+        .first()
+    )
+    if not task:
+        raise HTTPException(404, "任务不存在或无权访问")
+    if task.subject:
+        check_subject(db, member, task.subject)
+    return task
+
+
+@router.get("/tasks")
+def list_tasks(
+    subject: str | None = None,
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    tenant, member = ctx
+    allowed = _allowed_subjects(db, member)
+    q = db.query(DesktopTask).filter(
+        DesktopTask.tenant_id == tenant.id,
+        DesktopTask.user_id == member.user_id,
+    )
+    if subject:
+        if subject not in allowed:
+            raise HTTPException(403, "未获得该学科权限")
+        q = q.filter(DesktopTask.subject == subject)
+    rows = q.order_by(DesktopTask.updated_at.desc()).limit(40).all()
+    return [_serialize_task(t) for t in rows if not t.subject or t.subject in allowed]
+
+
+@router.post("/tasks")
+def create_task(
+    body: TaskCreateBody,
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    tenant, member = ctx
+    if body.subject:
+        if body.subject not in SUBJECTS:
+            raise HTTPException(422, "学科无效")
+        check_subject(db, member, body.subject)
+    op_id = (body.operation_id or "").strip() or f"op-{secrets.token_hex(8)}"
+    # Idempotency: identical (tenant_id, operation_id) returns the existing task instead of duplicating.
+    existing = (
+        db.query(DesktopTask)
+        .filter(DesktopTask.tenant_id == tenant.id, DesktopTask.operation_id == op_id)
+        .first()
+    )
+    if existing:
+        if existing.user_id != member.user_id:
+            raise HTTPException(409, "操作标识已被其他任务占用")
+        return _serialize_task(existing)
+
+    items = [it.model_dump() for it in body.items]
+    task = DesktopTask(
+        tenant_id=tenant.id,
+        user_id=member.user_id,
+        role=member.role,
+        subject=body.subject,
+        task_type=body.task_type,
+        title=body.title.strip()[:140],
+        operation_id=op_id,
+        provider_id=body.provider_id.strip()[:40],
+        model_name=body.model_name.strip()[:80],
+        status="queued",
+        items=items,
+    )
+    _recompute_task_counts(task)
+    db.add(task)
+    db.commit()
+    db.refresh(task)
+    return _serialize_task(task)
+
+
+@router.put("/tasks/{task_id}")
+def update_task(
+    task_id: int,
+    body: TaskUpdateBody,
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    task = _owned_task(db, task_id, ctx)
+    if body.items is not None:
+        task.items = [it.model_dump() for it in body.items]
+    if body.error_summary is not None:
+        task.error_summary = body.error_summary[:240]
+    _recompute_task_counts(task, body.status)
+    task.updated_at = utcnow()
+    db.commit()
+    db.refresh(task)
+    return _serialize_task(task)
+
+
+@router.post("/tasks/{task_id}/retry-failed")
+def retry_failed_items(
+    task_id: int,
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    """Reset ONLY failed items back to queued; succeeded and needs_check items are NEVER re-dispatched."""
+    task = _owned_task(db, task_id, ctx)
+    updated: list[dict[str, Any]] = []
+    retried_keys: list[str] = []
+    for raw in task.items or []:
+        item = dict(raw)
+        if item.get("status") == "failed":
+            item["status"] = "queued"
+            item["error"] = ""
+            item["attempts"] = int(item.get("attempts") or 0) + 1
+            retried_keys.append(str(item.get("key") or ""))
+        updated.append(item)
+    if not retried_keys:
+        raise HTTPException(409, "当前没有可重试的失败项（已成功或待核对项不会自动重发）")
+    task.items = updated
+    task.error_summary = ""
+    _recompute_task_counts(task, "queued")
+    task.updated_at = utcnow()
+    db.commit()
+    db.refresh(task)
+    return {"ok": True, "retried_keys": retried_keys, "task": _serialize_task(task)}
+
+
+@router.post("/tasks/{task_id}/cancel")
+def cancel_task(
+    task_id: int,
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    """Cancel only remaining queued items; already-succeeded items remain untouched."""
+    task = _owned_task(db, task_id, ctx)
+    updated = []
+    for raw in task.items or []:
+        item = dict(raw)
+        if item.get("status") == "queued":
+            item["status"] = "cancelled"
+        updated.append(item)
+    task.items = updated
+    _recompute_task_counts(task, "cancelled")
+    task.updated_at = utcnow()
+    db.commit()
+    db.refresh(task)
+    return {"ok": True, "task": _serialize_task(task)}

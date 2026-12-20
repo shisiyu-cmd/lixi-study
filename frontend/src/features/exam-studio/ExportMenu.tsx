@@ -1,23 +1,94 @@
-import { Download, FileSpreadsheet, FileText, Archive, Printer } from 'lucide-react'
-import { useState } from 'react'
+import { Archive, CheckCircle2, Download, FileSpreadsheet, FileText, Loader2, Printer, ShieldCheck } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { Button, Modal, Select } from '../../components/ui'
-import { layouts, paperSpec, type Layout } from './paperSpecs'
+import { request } from '../../lib/api'
+import type { Paper } from './models'
+import { layouts, paperPath, paperSpec, type Layout } from './paperSpecs'
+
+interface PreflightMeta {
+  revision: string
+  page_count: number
+  sheet_count: number
+}
 
 interface Props {
+  paper?: Paper
   omr: boolean
   activeLayout: Layout
   download: string
-  onDownload: (kind: string, layout?: Layout) => Promise<void>
+  externalOpen?: boolean
+  onExternalOpenChange?: (open: boolean) => void
+  onDownload: (kind: string, layout?: Layout, expectedRevision?: string) => Promise<void>
 }
 
-export function ExportMenu({ activeLayout, download, onDownload, omr }: Props) {
-  const [open, setOpen] = useState(false)
-  const [wordLayout, choose] = useState<Layout>(activeLayout)
-  const name = layouts.find((l) => l.value === activeLayout)?.label
-  function save(kind: string, layout?: Layout) {
-    setOpen(false)
-    void onDownload(kind, layout)
+export function ExportMenu({
+  paper,
+  activeLayout,
+  download,
+  externalOpen,
+  onExternalOpenChange,
+  onDownload,
+  omr,
+}: Props) {
+  const [localOpen, setLocalOpen] = useState(false)
+  const open = externalOpen !== undefined ? externalOpen : localOpen
+  const setOpen = (next: boolean) => {
+    setLocalOpen(next)
+    onExternalOpenChange?.(next)
   }
+  const [wordLayout, choose] = useState<Layout>(activeLayout)
+  const [preflightLoading, setPreflightLoading] = useState(false)
+  const [preflight, setPreflight] = useState<{
+    student?: PreflightMeta
+    sheet?: PreflightMeta
+    key?: PreflightMeta
+  }>({})
+
+  const name = layouts.find((l) => l.value === activeLayout)?.label
+  const spec = paperSpec(activeLayout)
+
+  useEffect(() => {
+    if (!open || !paper) return
+    let alive = true
+    choose(activeLayout)
+    setPreflightLoading(true)
+    const root = '/api/v1' + paperPath(paper)
+    Promise.allSettled([
+      request<PreflightMeta>(`${root}/preview-meta?kind=student&layout=${activeLayout}`),
+      request<PreflightMeta>(`${root}/preview-meta?kind=sheet&layout=${activeLayout}`),
+      request<PreflightMeta>(`${root}/preview-meta?kind=key&layout=${activeLayout}`),
+    ])
+      .then(([s, sh, k]) => {
+        if (!alive) return
+        setPreflight({
+          student: s.status === 'fulfilled' ? s.value : undefined,
+          sheet: sh.status === 'fulfilled' ? sh.value : undefined,
+          key: k.status === 'fulfilled' ? k.value : undefined,
+        })
+      })
+      .finally(() => {
+        if (alive) setPreflightLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [open, paper?.id, paper?.revision, activeLayout])
+
+  function save(kind: string, layout?: Layout) {
+    const rev =
+      layout === activeLayout
+        ? kind === 'student'
+          ? preflight.student?.revision
+          : kind === 'sheet'
+            ? preflight.sheet?.revision
+            : kind === 'key'
+              ? preflight.key?.revision
+              : undefined
+        : undefined
+    setOpen(false)
+    void onDownload(kind, layout, rev)
+  }
+
   return (
     <>
       <Button
@@ -31,33 +102,89 @@ export function ExportMenu({ activeLayout, download, onDownload, omr }: Props) {
         }}
       >
         <Download size={15} />
-        {download ? '正在导出…' : '下载 / 导出'}
+        {download ? '正在导出…' : '印前检查 / 导出'}
       </Button>
-      <Modal open={open} title={'按当前预览规格导出（' + name + '）'} onClose={() => setOpen(false)}>
+      <Modal open={open} title={'印前检查与规范导出（' + name + '）'} onClose={() => setOpen(false)} width="max-w-xl">
+        {paper && (
+          <div className="mb-4 rounded-2xl border border-teal-200/80 bg-teal-50/50 p-3.5 space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2 font-semibold text-teal-950">
+              <span className="inline-flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-teal-700" />
+                印前核对清单 · {paper.title}（{paper.items.length} 题 · 总分 {paper.total} 分）
+              </span>
+              {paper.revision ? (
+                <span className="font-mono text-[11px] px-2 py-0.5 rounded-full bg-white border border-teal-200 text-teal-800">
+                  v{paper.revision}
+                </span>
+              ) : null}
+            </div>
+            {preflightLoading ? (
+              <div className="flex items-center gap-1.5 text-slate-600">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-teal-700" />
+                正在核对当前纸张规格的真实 PDF 页数与内容指纹…
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="rounded-xl bg-white border border-slate-200/80 p-2.5">
+                  <div className="text-slate-500">学生试卷（不含答案）</div>
+                  <div className="font-semibold text-slate-900 mt-0.5 tabular-nums">
+                    {preflight.student
+                      ? `${preflight.student.page_count} 面 · 双面 ${preflight.student.sheet_count} 张 ${spec.name}`
+                      : '—'}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-white border border-slate-200/80 p-2.5">
+                  <div className="text-slate-500">配套答题卡（独立计纸）</div>
+                  <div className="font-semibold text-slate-900 mt-0.5 tabular-nums">
+                    {preflight.sheet
+                      ? `${preflight.sheet.page_count} 面 · 双面 ${preflight.sheet.sheet_count} 张 ${spec.name}`
+                      : '—'}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-white border border-slate-200/80 p-2.5">
+                  <div className="text-slate-500">教师解析（含答案）</div>
+                  <div className="font-semibold text-slate-900 mt-0.5 tabular-nums">
+                    {preflight.key
+                      ? `${preflight.key.page_count} 面 · 双面 ${preflight.key.sheet_count} 张 ${spec.name}`
+                      : '—'}
+                  </div>
+                </div>
+              </div>
+            )}
+            <div className="flex items-center gap-1.5 text-[11px] text-teal-800">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                导出时将自动校验内容指纹，保证落盘 PDF 与真页预览版本一致。
+                {spec.wide ? 'A3 横向双栏按正面 1–2 版、背面 3–4 版顺序排布。' : 'A4 竖版按顺序单/双面打印。'}
+              </span>
+            </div>
+          </div>
+        )}
+
         <div className="grid gap-2 sm:grid-cols-2">
-          <Button onClick={() => save('student', activeLayout)}>
+          <Button variant="primary" onClick={() => save('student', activeLayout)}>
             <Printer size={15} />
-            学生试卷 PDF（{name}）
+            学生试卷 PDF（无答案）
           </Button>
           <Button onClick={() => save('sheet', activeLayout)}>
             <FileText size={15} />
-            配套答题卡 PDF（{paperSpec(activeLayout).name}）
+            配套答题卡 PDF（{spec.name}）
           </Button>
-          <Button onClick={() => save('key', activeLayout)}>教师解析 PDF（{name}）</Button>
-          <Button variant="primary" onClick={() => save('zip', activeLayout)}>
+          <Button onClick={() => save('key', activeLayout)}>教师解析 PDF（含答案）</Button>
+          <Button onClick={() => save('zip', activeLayout)}>
             <Archive size={15} />
-            打包整套 ZIP
+            打包整套 ZIP（含解析）
           </Button>
         </div>
         <p className="mt-2 text-xs text-slate-500">
-          整套包含试卷、解析及配套答题卡。已派发的试卷按整场考试打包。
+          整套 ZIP 包含学生卷、教师解析及配套答题卡，请勿直接发送给学生。已派发的试卷按整场考试打包。
         </p>
         {omr && (
           <Button className="mt-3" size="sm" onClick={() => save('card')}>
-            下载固定版式 OMR 扫描卡
+            下载固定版式 OMR 扫描卡（原坐标）
           </Button>
         )}
-        <h4 className="mt-5 mb-2 text-sm font-bold">其他规格与可编辑文档</h4>
+        <h4 className="mt-5 mb-2 text-sm font-bold">其他纸张规格与可编辑文档</h4>
         <Select
           value={wordLayout}
           aria-label="其他导出规格"

@@ -9,12 +9,14 @@ from app.api.blueprints import router as blueprints_router
 from app.api.classroom_join import router as classroom_join_router
 from app.api.grading_stream import router as grading_stream_router
 from app.api.knowledge import router as knowledge_router
+from app.api.maintenance import router as maintenance_router
 from app.api.panorama import router as panorama_router
 from app.api.papers import router as papers_router
 from app.api.paper_drafts import router as drafts_router
 from app.api.question_bank_private import router as private_bank_router
 from app.api.routes import router as api_router
 from app.api.workbench import router as workbench_router
+from app.api.workspace import router as workspace_router
 from app.core.config import get_settings
 from app.core.database import Base, SessionLocal, engine, ensure_schema_migrations
 from app.seeds.demo_data import seed_demo_workspace
@@ -89,6 +91,8 @@ app.include_router(grading_stream_router)
 app.include_router(panorama_router)
 app.include_router(classroom_join_router)
 app.include_router(workbench_router)
+app.include_router(workspace_router)
+app.include_router(maintenance_router)
 
 
 @app.get("/health")

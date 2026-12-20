@@ -182,6 +182,7 @@ export type Paper = {
   status: string
   due: string | null
   total: number
+  revision?: number
   id: number
   mode: string
   exam: number
@@ -193,6 +194,14 @@ export type Paper = {
   items: PaperItem[]
 }
 export type Role = 'teacher' | 'parent' | 'student'
+export type PaperViewportState = {
+  layout?: 'a4_single' | 'a4_double' | 'a3_double'
+  viewMode?: 'student' | 'key' | 'sheet' | 'spec'
+  previewMode?: 'edit' | 'proof'
+  selectedIndex?: number
+  pageIndex?: number
+  zoom?: 'page' | 'width' | number
+}
 export type StudioProps = {
   role: Role
   subject: SubjectType
@@ -204,4 +213,19 @@ export type StudioProps = {
   onlyTasks?: boolean
   onAddStudent?: () => void
   entry?: number
+  activeTabKey?: string
+  initialViewport?: PaperViewportState
+  onViewportChange?: (vp: PaperViewportState) => void
+  onPaperOpened?: (paper: Paper) => void
+  onStartPresentation?: (paper: Paper, startIndex?: number, externalWindow?: boolean) => void
+  onStudioActionRegister?: (actions: {
+    openPreflight?: () => void
+    undo?: () => Promise<void>
+    redo?: () => Promise<void>
+    canUndo?: boolean
+    canRedo?: boolean
+    hasPaper?: boolean
+    saveStatus?: { state: 'saved' | 'dirty' | 'saving' | 'error'; detail: string }
+    retrySave?: () => void
+  }) => void
 }

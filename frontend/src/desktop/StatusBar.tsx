@@ -1,0 +1,115 @@
+import { Activity, Download, Info, Layers, Search } from 'lucide-react'
+
+export type SaveIndicatorState = 'saved' | 'dirty' | 'saving' | 'error'
+
+interface Props {
+  runtimeMode: 'desktop' | 'web'
+  buildVersion: string
+  saveState: SaveIndicatorState
+  saveDetail: string
+  activeTasksCount: number
+  exportCount: number
+  presentationOpen: boolean
+  onOpenCommandPalette: () => void
+  onOpenTasks: () => void
+  onOpenExports: () => void
+  onOpenAbout: () => void
+  onRetrySave?: () => void
+}
+
+export function StatusBar({
+  runtimeMode,
+  buildVersion,
+  saveState,
+  saveDetail,
+  activeTasksCount,
+  exportCount,
+  presentationOpen,
+  onOpenCommandPalette,
+  onOpenTasks,
+  onOpenExports,
+  onOpenAbout,
+  onRetrySave,
+}: Props) {
+  const dotColor =
+    saveState === 'error'
+      ? 'bg-rose-500'
+      : saveState === 'saving'
+        ? 'bg-sky-500 animate-pulse'
+        : saveState === 'dirty'
+          ? 'bg-indigo-500'
+          : 'bg-emerald-500'
+
+  return (
+    <footer
+      aria-label="工作台状态栏"
+      className="no-print hidden md:flex items-center justify-between gap-3 sticky bottom-0 z-20 h-8 px-4 border-t border-slate-200/90 bg-slate-900 text-slate-200 text-xs select-none"
+    >
+      <div className="flex items-center gap-3 min-w-0">
+        <span className="inline-flex items-center gap-1.5 font-medium text-teal-200 shrink-0">
+          <span className={`w-2 h-2 rounded-full ${dotColor}`} />
+          {runtimeMode === 'desktop' ? '本机服务就绪' : '浏览器模式'}
+        </span>
+        <span className="text-slate-600">·</span>
+        <span className="truncate text-slate-300" role="status" aria-live="polite">
+          {saveDetail}
+        </span>
+        {saveState === 'error' && onRetrySave && (
+          <button
+            type="button"
+            onClick={onRetrySave}
+            className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-200 hover:bg-rose-500/35 font-medium transition-colors"
+          >
+            重试保存
+          </button>
+        )}
+        {presentationOpen && (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-500/20 text-teal-200 font-medium">
+            <Layers className="w-3 h-3" />
+            副屏讲解中
+          </span>
+        )}
+      </div>
+
+      <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenTasks}
+          className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full hover:bg-white/10 text-slate-200 transition-colors"
+        >
+          <Activity className={`w-3 h-3 ${activeTasksCount > 0 ? 'text-sky-300 animate-pulse' : 'text-slate-400'}`} />
+          <span>任务{activeTasksCount > 0 ? ` ${activeTasksCount}` : ''}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenExports}
+          className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full hover:bg-white/10 text-slate-200 transition-colors"
+        >
+          <Download className="w-3 h-3 text-slate-400" />
+          <span>导出{exportCount > 0 ? ` ${exportCount}` : ''}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenCommandPalette}
+          className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-slate-100 transition-colors"
+        >
+          <Search className="w-3 h-3 text-teal-300" />
+          <span>命令</span>
+          <kbd className="font-mono text-[10px] text-slate-300">Ctrl+K</kbd>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenAbout}
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full hover:bg-white/10 text-slate-400 hover:text-slate-100 transition-colors font-mono text-[11px]"
+          title="查看版本与构建信息"
+        >
+          <Info className="w-3 h-3" />
+          v{buildVersion}
+        </button>
+      </div>
+    </footer>
+  )
+}

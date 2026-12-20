@@ -13,10 +13,28 @@ type PageProps = Props & {
   layout: Layout
   viewMode: 'student' | 'key'
   bookLabelOf: (item: PaperItem) => string
+  selectedIndex?: number
+  onSelectQuestion?: (idx: number) => void
+  initialPage?: number
+  onPageChange?: (page: number) => void
+  initialZoom?: 'page' | 'width' | number
+  onZoomChange?: (zoom: 'page' | 'width' | number) => void
 }
 
 export function PaperPageView(props: PageProps) {
-  const { paper, layout, sectionSummary, viewMode, editable } = props
+  const {
+    paper,
+    layout,
+    sectionSummary,
+    viewMode,
+    editable,
+    selectedIndex,
+    onSelectQuestion,
+    initialPage,
+    onPageChange,
+    initialZoom,
+    onZoomChange,
+  } = props
   const { width, height, columnWidth, bodyWidth, columnHeight, top, left, gap, wide, name } =
     paperSpec(layout)
   const student = viewMode === 'student'
@@ -74,6 +92,10 @@ export function PaperPageView(props: PageProps) {
       <SlideStage
         layout={layout}
         count={pages.length}
+        initialPage={initialPage}
+        onPageChange={onPageChange}
+        initialZoom={initialZoom}
+        onZoomChange={onZoomChange}
         renderPage={(n, mini) => {
           const label = face(n, wide)
           return (
@@ -92,7 +114,7 @@ export function PaperPageView(props: PageProps) {
                     <div key={c} style={{ width: columnWidth, flexShrink: 0 }}>
                       {wide && !n && !c && cover}
                       {column.map(({ index, scale }) => {
-                        const active = !mini && target?.idx === index
+                        const active = !mini && (target?.idx === index || selectedIndex === index)
                         const canEdit = editable && !mini
                         return (
                           <div
@@ -113,11 +135,14 @@ export function PaperPageView(props: PageProps) {
                                 pick({ idx: index, el: e.currentTarget, pinned: false })
                             }}
                             onClick={(e) => {
+                              onSelectQuestion?.(index)
                               if (canEdit) pick({ idx: index, el: e.currentTarget, pinned: true })
                             }}
                             onKeyDown={(e) => {
-                              if (canEdit && e.key === 'Enter')
+                              if (canEdit && e.key === 'Enter') {
+                                onSelectQuestion?.(index)
                                 pick({ idx: index, el: e.currentTarget, pinned: true })
+                              }
                             }}
                             style={scale < 1 ? { height: columnHeight } : undefined}
                           >

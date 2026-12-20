@@ -15,7 +15,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, joinedload, object_session
 
 from app.api.deps import allowed, assert_student_access, check_subject, get_active_teacher_tenant, get_current_user
@@ -131,8 +131,102 @@ def summary(p, role):
         due=meta.due if meta else None,
         status="draft" if draft else (db.get(ExamSubmission, p.submission_id).status if p.submission_id else "open"),
         total=p.total_score,
+        revision=int(getattr(p, "revision", 1) or 1),
         items=[_public_item(omr.printable_item(item), show) for item in p.items],
     )
+
+
+def presentation_payload(p) -> dict:
+    """Strictly scrubbed student-facing lecture payload. NEVER leaks keys, solutions, rubrics, names, or SIDs."""
+    items_out = []
+    for idx, raw in enumerate(p.items or []):
+        item = omr.printable_item(raw)
+        subs = []
+        for s in item.get("sub_questions") or []:
+            if isinstance(s, dict):
+                subs.append({"label": str(s.get("label") or ""), "prompt": str(s.get("prompt") or "")})
+        hints = [str(h) for h in (item.get("scaffolding_hints") or []) if h]
+        items_out.append(
+            {
+                "index": idx,
+                "section": str(item.get("section") or ""),
+                "stem": str(item.get("stem") or ""),
+                "choices": list(item.get("choices") or []),
+                "figure_svg": item.get("figure_svg") or None,
+                "figure_caption": str(item.get("figure_caption") or ""),
+                "sub_questions": subs,
+                "scaffolding_hints": hints,
+                "points": int(item.get("points") or 5),
+                "module": str(item.get("module") or ""),
+                "name": str(item.get("name") or ""),
+            }
+        )
+    return {
+        "id": p.id,
+        "mode": p.exam.source_mode,
+        "title": p.exam.title,
+        "subject": p.exam.subject,
+        "stage": p.exam.stage,
+        "revision": int(getattr(p, "revision", 1) or 1),
+        "items": items_out,
+    }
+
+
+def clone_as_private_draft(db: Session, p, tenant_id: int, user_id: int, suffix: str = "（副本）") -> PaperDraft:
+    """Clone any accessible paper/draft into a fresh private draft owned by user_id."""
+    cloned_items = [dict(it) for it in (p.items or [])]
+    total = sum(int(it.get("points", 5)) for it in cloned_items)
+    base_title = p.exam.title or "专项练习"
+    title = base_title if base_title.endswith(suffix) else f"{base_title}{suffix}"
+    exam = Exam(
+        tenant_id=tenant_id,
+        created_by=user_id,
+        subject=p.exam.subject,
+        stage=p.exam.stage,
+        source_mode="draft",
+        title=title[:120],
+        total_score=total,
+    )
+    draft = PaperDraft(exam=exam, items=cloned_items, revision=1)
+    db.add(draft)
+    db.commit()
+    db.refresh(draft)
+    return draft
+
+
+def _commit_with_revision(db: Session, p, new_items: list[dict], expected_revision: int | None):
+    """Atomically verify expected_revision (when provided), update items, and bump revision in one transaction."""
+    model_cls = PaperDraft if isinstance(p, PaperDraft) else Paper
+    pk_col = PaperDraft.exam_id if isinstance(p, PaperDraft) else Paper.id
+    pk_val = p.exam_id if isinstance(p, PaperDraft) else p.id
+    cur_rev = int(getattr(p, "revision", 1) or 1)
+    if expected_revision is not None:
+        stmt = (
+            update(model_cls)
+            .where(pk_col == pk_val, model_cls.revision == expected_revision)
+            .values(items=new_items, revision=expected_revision + 1)
+        )
+        res = db.execute(stmt)
+        if res.rowcount == 0:
+            db.rollback()
+            fresh = db.get(model_cls, pk_val)
+            actual = int(getattr(fresh, "revision", cur_rev) or 1) if fresh else cur_rev
+            raise HTTPException(
+                409,
+                f"试卷版本已更新（当前第 {actual} 版，本次提交基于第 {expected_revision} 版），请重新加载或另存为私有草稿",
+            )
+    else:
+        stmt = (
+            update(model_cls)
+            .where(pk_col == pk_val)
+            .values(items=new_items, revision=cur_rev + 1)
+        )
+        db.execute(stmt)
+    if isinstance(p, PaperDraft) or not db.query(Paper.id).filter(Paper.exam_id == p.exam_id, Paper.id != p.id).first():
+        p.exam.total_score = sum(int(it.get("points", 5)) for it in new_items)
+    db.commit()
+    db.expire(p)
+    db.refresh(p)
 
 
 def access(db, user, tid, pid, write=False):
@@ -763,11 +857,52 @@ def preview_page(
     return preview_render.png(p, sid, kind, layout, page_no, scale, revision)
 
 
+@router.get("/papers/{pid}")
+def get_paper_detail(
+    pid: int,
+    user=Depends(get_current_user),
+    tid: int | None = tenant_header,
+    db: Session = Depends(get_db),
+):
+    p, role = access(db, user, tid, pid)
+    return summary(p, role)
+
+
+@router.get("/papers/{pid}/presentation")
+def get_paper_presentation(
+    pid: int,
+    user=Depends(get_current_user),
+    tid: int | None = tenant_header,
+    db: Session = Depends(get_db),
+):
+    p, role = access(db, user, tid, pid)
+    if role != "teacher":
+        raise HTTPException(403, "仅老师可开启课堂讲解模式")
+    return presentation_payload(p)
+
+
+@router.post("/papers/{pid}/clone-draft")
+def clone_paper_to_draft(
+    pid: int,
+    user=Depends(get_current_user),
+    tid: int | None = tenant_header,
+    db: Session = Depends(get_db),
+):
+    p, role = access(db, user, tid, pid)
+    if role != "teacher":
+        raise HTTPException(403, "仅老师可复制为私有草稿")
+    tenant, member = get_active_teacher_tenant(user, tid, db)
+    check_subject(db, member, p.exam.subject)
+    draft = clone_as_private_draft(db, p, tenant.id, member.user_id)
+    return summary(draft, "teacher")
+
+
 @router.get("/papers/{pid}/pdf/{kind}")
 def download(
     pid: int,
     kind: Literal["student", "key", "card", "sheet", "zip", "word", "answers"],
     layout: Layout | None = None,
+    expected_revision: str | None = None,
     user=Depends(get_current_user),
     tid: int | None = tenant_header,
     db: Session = Depends(get_db),
@@ -777,8 +912,10 @@ def download(
         raise HTTPException(403, "仅老师可下载解析和答题卡")
     sid = db.get(Enrollment, p.student_id).sid
     if kind in ("student", "key", "sheet"):
-        _, data = preview_render.document(p, sid, kind, layout or "a4_single")
-        return Response(data, media_type="application/pdf")
+        rev, data = preview_render.document(p, sid, kind, layout or "a4_single")
+        if expected_revision and expected_revision != rev:
+            raise HTTPException(409, "试卷内容已变动，请刷新印前真页核对后再导出")
+        return Response(data, media_type="application/pdf", headers={"X-Document-Revision": rev})
     if kind in ("word", "answers"):
         return Response(
             omr.word(p, sid, kind == "answers", layout=layout or "a4_double"),
@@ -1152,6 +1289,7 @@ def _pick_same_node_replacement(
 class ReplaceItemBody(BaseModel):
     mode: Literal["same_node", "same_module", "ai_variant"] = "same_node"
     tier: Literal["basic", "medium", "hard"] | None = None
+    expected_revision: int | None = None
 
 
 @router.post("/papers/{pid}/items/{index}/replace")
@@ -1292,9 +1430,7 @@ def replace_question(db, p, index, body):
         if new_item.get("figure_svg") == old.get("figure_svg"):
             new_item.pop("figure_svg", None)
     items[index] = new_item
-    p.items = items
-    db.commit()
-    db.refresh(p)
+    _commit_with_revision(db, p, items, getattr(body, "expected_revision", None))
     return summary(p, "teacher")
 
 
@@ -1304,6 +1440,7 @@ class PaperItemsUpdate(BaseModel):
     points: dict[str, int] | None = None
     remove: list[int] | None = None
     add: list[dict] | None = None
+    expected_revision: int | None = None
 
 
 @router.put("/papers/{pid}/items")
@@ -1456,12 +1593,7 @@ def revise_questions(db, p, body):
 
     for i, note in section_notes(new_items).items():
         new_items[i]["section_note"] = note
-    total = sum(int(it.get("points", 5)) for it in new_items)
-    p.items = new_items
-    if isinstance(p, PaperDraft) or not db.query(Paper.id).filter(Paper.exam_id == p.exam_id, Paper.id != p.id).first():
-        p.exam.total_score = total
-    db.commit()
-    db.refresh(p)
+    _commit_with_revision(db, p, new_items, getattr(body, "expected_revision", None))
     return summary(p, "teacher")
 
 

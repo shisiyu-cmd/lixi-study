@@ -95,6 +95,7 @@ class Paper(Base):
     student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), index=True)
     exam_id: Mapped[int] = mapped_column(ForeignKey("exams.id"), index=True)
     items: Mapped[list] = mapped_column(JSON)
+    revision: Mapped[int] = mapped_column(default=1)
     submission_id: Mapped[int | None] = mapped_column(ForeignKey("exam_submissions.id"), unique=True)
     token: Mapped[str] = mapped_column(unique=True)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
@@ -116,6 +117,7 @@ class PaperDraft(Base):
     exam_id: Mapped[int] = mapped_column(ForeignKey("exams.id", ondelete="CASCADE"), primary_key=True)
     exam: Mapped["Exam"] = relationship()
     items: Mapped[list] = mapped_column(JSON)
+    revision: Mapped[int] = mapped_column(default=1)
     submission_id = None
     token = None
 
@@ -125,7 +127,7 @@ class PaperDraft(Base):
 
     @property
     def total_score(self):
-        return sum(float(item["points"]) for item in self.items)
+        return sum(float(item.get("points", 5)) for item in self.items)
 
 
 class Quota(Base):
@@ -304,3 +306,59 @@ class AuditLog(Base):
     target_id: Mapped[str] = mapped_column(default="")
     detail: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
+
+
+class WorkspaceState(Base):
+    """Per-user, per-tenant non-sensitive workspace tab & recent-doc pointers (port-independent)."""
+
+    __tablename__ = "workspace_states"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), primary_key=True)
+    open_tabs: Mapped[list] = mapped_column(JSON, default=list)
+    active_tab_key: Mapped[str] = mapped_column(default="")
+    recent_docs: Mapped[list] = mapped_column(JSON, default=list)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+
+
+class WorkspaceCheckpoint(Base):
+    """Controlled local recovery draft per user/tenant/resource. Never writes to formal grades."""
+
+    __tablename__ = "workspace_checkpoints"
+    __table_args__ = (UniqueConstraint("user_id", "tenant_id", "doc_type", "resource_key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    doc_type: Mapped[str] = mapped_column(index=True)  # template_draft | review_draft | paper_edit
+    resource_key: Mapped[str] = mapped_column(index=True)
+    subject: Mapped[str] = mapped_column(default="")
+    stage: Mapped[str] = mapped_column(default="")
+    title: Mapped[str] = mapped_column(default="")
+    base_revision: Mapped[int] = mapped_column(default=0)
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+
+
+class DesktopTask(Base):
+    """Persisted background job record (batch grading / class exports) supporting resume & failed-only retry."""
+
+    __tablename__ = "desktop_tasks"
+    __table_args__ = (UniqueConstraint("tenant_id", "operation_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    role: Mapped[str] = mapped_column(default="teacher")
+    subject: Mapped[str] = mapped_column(default="", index=True)
+    task_type: Mapped[str] = mapped_column(index=True)  # batch_grading | class_export | backup
+    title: Mapped[str] = mapped_column(default="")
+    operation_id: Mapped[str] = mapped_column(index=True)
+    provider_id: Mapped[str] = mapped_column(default="")
+    model_name: Mapped[str] = mapped_column(default="")
+    status: Mapped[str] = mapped_column(default="queued", index=True)
+    # queued | running | partial | succeeded | failed | cancelled | needs_check
+    total_count: Mapped[int] = mapped_column(default=0)
+    done_count: Mapped[int] = mapped_column(default=0)
+    failed_count: Mapped[int] = mapped_column(default=0)
+    items: Mapped[list] = mapped_column(JSON, default=list)
+    error_summary: Mapped[str] = mapped_column(default="")
+    created_at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)

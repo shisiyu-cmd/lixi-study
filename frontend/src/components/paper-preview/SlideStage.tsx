@@ -7,15 +7,32 @@ interface Props {
   layout: Layout
   count: number
   pages?: ReturnType<typeof face>[]
+  initialPage?: number
+  onPageChange?: (pageIndex: number) => void
+  initialZoom?: 'page' | 'width' | number
+  onZoomChange?: (zoom: 'page' | 'width' | number) => void
   renderPage: (index: number, mini: boolean, active: boolean) => ReactNode
 }
 
-export function SlideStage({ layout, count, pages, renderPage }: Props) {
+export function SlideStage({
+  layout,
+  count,
+  pages,
+  initialPage = 0,
+  onPageChange,
+  initialZoom = 'page',
+  onZoomChange,
+  renderPage,
+}: Props) {
   const { width, height, name, wide } = paperSpec(layout)
-  const [current, select] = useState(0)
+  const [current, select] = useState(initialPage)
   const [continuous, tile] = useState(false)
   const [rail, showRail] = useState(true)
-  const [zoom, setZoom] = useState<'page' | 'width' | number>('page')
+  const [zoom, setZoomRaw] = useState<'page' | 'width' | number>(initialZoom)
+  const setZoom = (next: 'page' | 'width' | number) => {
+    setZoomRaw(next)
+    onZoomChange?.(next)
+  }
   const [size, resize] = useState({ w: 0, h: 0 })
   const [direction, turn] = useState(1)
   const desk = useRef<HTMLDivElement>(null)
@@ -69,6 +86,7 @@ export function SlideStage({ layout, count, pages, renderPage }: Props) {
     const i = Math.max(0, Math.min(n, count - 1))
     turn(i > active ? 1 : -1)
     select(i)
+    onPageChange?.(i)
     position(i)
   }
   useEffect(() => {

@@ -3,12 +3,14 @@
 import argparse
 import compileall
 import hashlib
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -17,6 +19,9 @@ from PIL import Image, ImageDraw
 SRC = Path(__file__).resolve().parent
 ROOT = SRC.parent
 OUT = ROOT / "output" / "desktop"
+PRODUCT_NAME = "理析学情"
+PRODUCT_VERSION = "1.1.0"
+SCHEMA_VERSION = 2
 VERSION = "1.0.4402.50"
 SHA256 = "ce932a5fc2e49a050839434eec3d31f8ff0b7cb8e2ffcc79cb541b256f4b1f2b"
 CSC = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
@@ -126,9 +131,76 @@ def runtime(folder):
     )
 
 
-def compile_shell(folder):
+def generate_build_info(folder: Path) -> dict:
+    try:
+        git_rev = (
+            subprocess.check_output(
+                ["git", "rev-parse", "--short", "HEAD"],
+                cwd=ROOT,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+            .decode("utf-8", errors="ignore")
+            .strip()
+            or "unknown"
+        )
+        dirty_out = subprocess.check_output(
+            ["git", "status", "--porcelain"],
+            cwd=ROOT,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        ).decode("utf-8", errors="ignore")
+        git_dirty = bool(dirty_out.strip())
+    except Exception:
+        git_rev, git_dirty = "unknown", False
+
+    bank_dir = folder / "backend/app/seeds/open_bank"
+    packs = sorted(bank_dir.glob("*.jsonl.gz")) if bank_dir.is_dir() else []
+    digest = hashlib.sha256()
+    for p in packs:
+        digest.update(f"{p.name}:{p.stat().st_size};".encode("utf-8"))
+    info = {
+        "product_name": PRODUCT_NAME,
+        "product_version": PRODUCT_VERSION,
+        "build_id": folder.name,
+        "git_rev": git_rev,
+        "git_dirty": git_dirty,
+        "built_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "schema_version": SCHEMA_VERSION,
+        "question_bank_version": f"pack-{len(packs)}-{digest.hexdigest()[:8]}",
+        "question_bank_packs": len(packs),
+        "features": {
+            "desktopCommands": True,
+            "workspaceTabs": True,
+            "taskCenter": True,
+            "presentationWindow": True,
+        },
+    }
+    text = json.dumps(info, ensure_ascii=False, indent=2) + "\n"
+    for dest in (
+        folder / "build-info.json",
+        folder / "backend/build-info.json",
+        folder / "web/build-info.json",
+    ):
+        dest.write_text(text, encoding="utf-8")
+    return info
+
+
+def compile_shell(folder, build_info: dict):
     webview(folder)
     icon(OUT / "app.ico")
+    meta_cs = OUT / "BuildMetadata.generated.cs"
+    ver = build_info.get("product_version", PRODUCT_VERSION)
+    asm_ver = ver + ".0" if ver.count(".") == 2 else ver
+    info_ver = f"{ver}+{build_info.get('build_id', 'local')}.{build_info.get('git_rev', 'dev')}"
+    meta_cs.write_text(
+        "using System.Reflection;\n"
+        f'[assembly: AssemblyVersion("{asm_ver}")]\n'
+        f'[assembly: AssemblyFileVersion("{asm_ver}")]\n'
+        f'[assembly: AssemblyInformationalVersion("{info_ver}")]\n',
+        encoding="utf-8",
+    )
+    cs_files = [str(p) for p in sorted(SRC.rglob("*.cs"))] + [str(meta_cs)]
     subprocess.run(
         [
             str(CSC),
@@ -140,12 +212,13 @@ def compile_shell(folder):
             "/reference:System.Windows.Forms.dll",
             "/reference:System.Drawing.dll",
             "/reference:System.Security.dll",
+            "/reference:System.Web.Extensions.dll",
             "/reference:Microsoft.Web.WebView2.Core.dll",
             "/reference:Microsoft.Web.WebView2.WinForms.dll",
             "/win32icon:" + str(OUT / "app.ico"),
             "/win32manifest:" + str(SRC / "app.manifest"),
             "/out:理析学情.exe",
-            *[str(p) for p in sorted(SRC.glob("*.cs"))],
+            *cs_files,
         ],
         cwd=folder,
         check=True,
@@ -206,13 +279,20 @@ def main():
     shutil.copytree(OUT / "web", folder / "web")
     backend(folder / "backend")
     runtime(folder / "runtime")
+    build_info = generate_build_info(folder)
+    tools = folder / "tools"
+    tools.mkdir(exist_ok=True)
+    for script_name in ("verify.py", "uninstall.ps1", "rollback.ps1"):
+        sp = SRC / script_name
+        if sp.is_file():
+            shutil.copyfile(sp, tools / script_name)
     # Keep the installed runtime read-only and avoid recompiling thousands of
     # dependencies on every launch. The source paths stored in bytecode are relative.
     for tree in (folder / "runtime/Lib", folder / "backend"):
         if not compileall.compile_dir(tree, stripdir=str(folder), quiet=1):
             raise RuntimeError(f"Could not compile {tree}")
-    compile_shell(folder)
-    subprocess.run([sys.executable, str(SRC / "verify.py"), str(folder)], check=True)
+    compile_shell(folder, build_info)
+    subprocess.run([str(folder / "runtime/python.exe"), str(tools / "verify.py"), str(folder)], check=True)
     (OUT / "latest.txt").write_text(folder.name, encoding="ascii")
     print("Windows package ready:", folder)
 

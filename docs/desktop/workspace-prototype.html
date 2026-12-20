@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';img-src data:;base-uri 'none';form-action 'none'">
+<title>理析学情 · Windows 工作区交互提案</title>
+<style>
+:root{--ink:#182d39;--muted:#536a79;--line:#dce4ea;--accent:#086963;--tint:#e4f3f0;--desk:#e7edf3;font:14px/1.55 "Microsoft YaHei UI","PingFang SC",sans-serif;color:var(--ink);background:#fafcfd}
+*{box-sizing:border-box}body,h1,h2,h3,p{margin:0}button,input{font:inherit;color:inherit}button{border:1px solid transparent;cursor:pointer;display:inline-flex;justify-content:center;align-items:center;gap:7px;background:transparent;padding:7px 12px;min-height:36px;border-radius:7px;line-height:1.38}
+button:hover{background:#e7eef2}button:focus-visible,input:focus-visible{outline:3px solid #197ac1;outline-offset:2px}button:disabled{opacity:.5;cursor:default}.primary{background:var(--accent);color:white;font-weight:600}.primary:hover{background:#05534c}.outline{border-color:#c9d5dc;background:#fff}.quiet{color:var(--muted)}.line{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.push{margin-left:auto}svg.ico{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}kbd{font:12px Consolas,monospace;border:1px solid #c9d5dc;padding:2px 5px;border-radius:4px;color:var(--muted)}[hidden]{display:none!important}
+#app{height:100dvh;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto}
+header{background:#f7fafc;border-bottom:1px solid var(--line);padding:9px 18px;gap:14px!important}
+.brand{display:flex;align-items:center;gap:10px;font-weight:750;font-size:17px;letter-spacing:.5px}.brand svg{width:30px;height:30px}.prototype{border-left:1px solid #bccbd3;padding-left:14px;font-size:12px;color:var(--muted)}
+#find{background:#fff;color:#425969;border:1px solid #d2dde5;min-width:205px;justify-content:flex-start;font-size:13px;padding-block:5px}
+.exit{color:#546778;font-size:13px}.tabs{display:flex;background:#f1f5f8;align-items:flex-end;padding:6px 16px 0;gap:4px;border-bottom:1px solid var(--line)}
+.tabs button{border-radius:8px 8px 0 0;padding:10px 19px;color:#4c6272;position:relative}
+.tabs button[aria-pressed=true]{background:white;color:var(--accent);border-color:var(--line);border-bottom-color:white;font-weight:650;bottom:-1px;box-shadow:inset 0 3px var(--accent)}
+.dot{border-radius:50%;width:7px;height:7px;background:#177d79;display:inline-block}.badge{background:#e0e8ed;border-radius:5px;padding:1px 6px;font-size:11px;font-weight:600}
+#work{display:grid;grid-template-columns:190px minmax(0,1fr) 287px;min-height:0}
+aside{background:#fff;padding:21px 16px;overflow:auto;border-right:1px solid var(--line)}
+aside:last-child{border-left:1px solid var(--line);border-right:0;padding:22px}
+h1{font-size:17px;letter-spacing:.1px}h2{font-size:16px}h3{font-size:13px}small,.small{font-size:12px;color:var(--muted)}
+hr{border:0;border-top:1px solid var(--line);margin:19px 0}
+.cap{font-size:12px;color:var(--muted);letter-spacing:.5px;margin-bottom:9px}
+#left button{width:100%;text-align:left;justify-content:flex-start;gap:10px;margin-bottom:4px;padding:10px 8px;font-size:13px}
+#left button[aria-pressed=true]{background:var(--tint);color:#075c57;font-weight:700}
+#left button b{color:#506774;font:13px Consolas,monospace;padding:2px}#left button[aria-pressed=true] b{color:inherit}
+#left button span{margin-left:auto;font-size:12px}.progress{height:5px;border-radius:5px;background:#e4ebef;margin:14px 0 10px;overflow:hidden}.progress i{display:block;height:100%;background:#107c74}
+#workspace{display:flex;flex-direction:column;min-width:0;min-height:0}
+#toolbar{padding:13px 20px;background:white;border-bottom:1px solid var(--line)}
+#toolbar .quiet{font-size:13px}#toolbar button{font-size:13px;min-height:34px}
+.desk{overflow:auto;flex:1;background:var(--desk);padding:24px clamp(16px,3vw,52px)}
+.paper{width:min(100%,745px);margin:auto;padding:32px clamp(23px,3.4vw,52px);background:#fff;box-shadow:0 2px 4px #182d3912,0 8px 28px #192b3c0c;border:1px solid #d8e0e8;font-family:SimSun,"Songti SC",serif;color:#15232f;line-height:1.75;min-height:100%}
+.paper h2{text-align:center;font-size:23px;letter-spacing:1px}.paper .subtitle{border-bottom:1px solid #a4b0b8;text-align:center;padding:4px 0 14px;font-size:13px;margin-bottom:15px;color:#435769}.paper h3{font-size:16px;margin-bottom:6px}.paper button.question{line-height:1.8;text-align:left;width:100%;border-radius:3px;display:block;font-size:16px;padding:12px 14px;margin:4px -14px;width:calc(100% + 28px)}
+.paper button.question:hover{background:#f3f8fa}.paper button.question[aria-pressed=true]{border:1px dashed #17877c;background:#f5fbfa}
+.choices{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;padding:4px 0 0 18px;font-size:15px}
+.circuit{display:block;max-width:100%;width:275px;height:auto;margin:4px auto}.paper .answer{color:#075e57;font-size:14px;display:block;padding-top:5px}
+.paperfoot{text-align:center;margin-top:22px;color:#657783;font-size:12px;letter-spacing:1px}
+.label{background:var(--tint);color:#055953;font-size:12px;padding:3px 8px;border-radius:5px}
+.details{display:grid;grid-template-columns:60px 1fr;gap:12px 8px;font-size:13px;margin-top:20px}.details dt{color:var(--muted)}.details dd{margin:0;text-align:right}
+.stepper{display:flex;align-items:center;gap:8px;margin:12px 0}.stepper button{font-size:20px;padding:0;width:42px;height:42px;background:#f3f7fa}.stepper input{width:0;flex:1;text-align:center;font-size:20px;min-height:42px;border:1px solid #c3d1db;border-radius:7px}
+.wide{width:100%;margin-top:10px;min-height:39px}
+.number{font-size:26px;font-weight:700;font-variant-numeric:tabular-nums}#sum{color:var(--accent)}
+#foot{padding:7px 18px;gap:15px;background:#153a40;color:#f2fcfb;font-size:12px}#foot .dot{background:#78ddc3;margin-right:7px}#state.warn{color:#ffe2ae}#state.error{color:#ffcec9}
+.note{border-left:3px solid #0c776e;background:#edf7f5;padding:13px;margin-block:15px;font:14px/1.7 "Microsoft YaHei UI",sans-serif}
+.writing{font:20px/2.25 KaiTi,"STKaiti",serif;background:repeating-linear-gradient(#fff 0,#fff 43px,#cad6de 44px,#fff 45px);color:#20497c;padding:0 10px;margin-top:22px;min-height:190px}
+dialog{background:#fff;color:var(--ink);border:1px solid var(--line);border-radius:14px;width:min(460px,94vw);padding:22px;box-shadow:0 26px 80px #122c4152}
+dialog::backdrop{background:#0e293e66}dialog h2{font-size:18px}dialog .body{margin:17px 0;line-height:1.85}dialog .line.end{justify-content:flex-end}dialog .cmd{justify-content:flex-start;width:100%;text-align:left;padding:11px}
+dialog label{display:flex;gap:8px;align-items:center;min-height:43px}
+dialog input{accent-color:var(--accent)}button svg{pointer-events:none}#fail{margin-top:14px}
+@media(max-width:1120px){#work{grid-template-columns:155px minmax(0,1fr) 233px}aside,aside:last-child{padding:16px 12px}.desk{padding:15px}.paper{padding:21px 25px}.paper button.question{font-size:15px}.paper h2{font-size:20px}#toolbar{padding:10px 12px}}
+@media(max-width:910px){#work{grid-template-columns:minmax(0,1fr) 222px}#left{display:none}#find{min-width:0}#find kbd,.subtext{display:none}.tabs button{font-size:13px;padding:10px}.prototype{padding-left:10px}.paper .choices{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:720px){#app{height:auto;min-height:100dvh;display:block}header{padding:8px 12px;gap:6px!important}.brand{font-size:15px;gap:6px}.prototype{font-size:11px}.exit{padding:6px}.tabs{padding:5px 6px 0;gap:2px}.tabs button{flex:1;padding:10px 3px;font-size:12px;gap:4px}.tabs .ico,.long{display:none}#find{padding:6px}.desk{overflow:visible;padding:10px}.paper{padding:16px 20px}#work{display:block}.paper h2{font-size:18px}#toolbar h1{font-size:15px}#toolbar button{padding:8px}.paper button.question{padding:9px 10px;margin-inline:-10px;width:calc(100% + 20px)}aside:last-child{padding:20px 22px 32px}#foot{position:sticky;bottom:0;padding:9px 12px;gap:5px;font-size:11px}#foot .subtext{display:none}.writing{font-size:16px;line-height:45px;padding-inline:3px}.writing+.note{font-size:13px}.stepper button,button.wide,.cmd{min-height:44px}#toolbar .line{gap:4px}#toolbar{gap:6px;justify-content:space-between}#toolbar .push{margin-left:0}#toolbar .quiet{display:none}.number{font-size:22px}.circuit{width:230px}}
+@media(max-width:1120px){
+  #left button{gap:6px;padding-inline:4px;white-space:nowrap}
+  #left button b{padding-inline:1px}
+}
+@media(max-width:720px){
+  #foot{position:static;min-height:42px}
+  #inspector{scroll-margin-top:10px}
+  #find,.exit,#toolbar button,.tabs button,dialog button{min-height:42px}
+  #find{min-width:42px;justify-content:center}
+  .prototype{padding-left:6px}
+}
+</style>
+</head>
+<body>
+<div id="app">
+<header class="line">
+<div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" fill="#086963" rx="8"/><path d="M6 8 Q12 7 16 11 Q20 7 26 8 V23 Q20 22 16 25 Q12 22 6 23Z M16 11V25" fill="none" stroke="#fff" stroke-width="1.7"/><circle cx="21" cy="14" r="2" fill="#8de0cd"/></svg>理析学情</div>
+<div class="prototype">交互原型<span class="long"> · 仅用虚构数据</span></div>
+<button id="find" class="push" aria-label="打开命令" onclick="commands()"><svg class="ico" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><span class="long">查找命令</span><kbd class="push">Ctrl K</kbd></button>
+<button class="exit" onclick="exitDemo()">模拟退出</button>
+</header>
+<nav class="tabs" aria-label="工作标签">
+<button id="paperTab" onclick="switchTo('paper')"><svg class="ico" viewBox="0 0 24 24"><path d="M5 2h10l5 5v15H5zM14 2v6h6M9 12h7M9 16h7"/></svg>物理周练<span class="long">· 草稿</span><i class="dot" id="dirty" hidden></i></button>
+<button id="reviewTab" onclick="switchTo('review')"><svg class="ico" viewBox="0 0 24 24"><path d="M5 4h14v17H5zM9 2h6v5H9zM8 14l3 3 6-6"/></svg>同题复核 <span id="remaining" class="badge">1 待办</span></button>
+<button onclick="historyModal()">导出记录</button>
+</nav>
+<main id="work">
+<aside id="left" aria-label="导航"></aside>
+<section id="workspace"><div class="line" id="toolbar"></div><div class="desk" id="desk"><div class="paper" id="paper"></div></div></section>
+<aside id="inspector" aria-label="操作面板"></aside>
+</main>
+<footer class="line" id="foot"><span class="subtext"><i class="dot"></i>本机模式</span><span id="state" role="status"></span><span class="push">演示操作 · 刷新后重置</span></footer>
+</div>
+<dialog id="modal" aria-labelledby="title"><div class="line"><h2 id="title"></h2><button class="push outline" onclick="dismiss()" aria-label="关闭">×</button></div><div class="body" id="message"></div><div class="line end" id="actions"></div></dialog>
+
+<script>
+const $=id=>document.getElementById(id)
+const circuit=`<svg class="circuit" viewBox="0 0 300 146" role="img" aria-label="电源、内阻与外电阻串联">
+<g fill="none" stroke="#1d3843" stroke-width="2.3" stroke-linejoin="round"><path d="M37 38H103M116 38H164M211 38H263V113H181M119 113H37V38"/><path d="M103 21V55M116 29V47" stroke-width="3"/><rect x="164" y="29" width="47" height="18"/><rect x="119" y="103" width="62" height="20" fill="#e2f3f1" stroke="#086963"/></g>
+<g font-size="15" font-family="Georgia,serif" fill="#1d3843" text-anchor="middle"><text x="109" y="76">E = 10 V</text><text x="187" y="20">r = 1 Ω</text><text x="150" y="141">R = 9 Ω</text><text x="89" y="26">+</text><text x="128" y="26">−</text></g>
+<g fill="#086963"><circle cx="37" cy="113" r="3.6"/><circle cx="263" cy="113" r="3.6"/></g></svg>`
+const questions=[
+ ['电功率','一个额定电压为 12 V 的灯泡，在额定电压下通过的电流为 0.5 A，其额定功率为（　）。',['0.5 W','6 W','12 W','24 W'],'B　P = UI = 6 W。'],
+ ['闭合电路','如图，电源电动势 E = 10 V，内阻 r = 1 Ω，外电阻 R = 9 Ω。闭合电路的路端电压为（　）。',['1 V','8 V','9 V','10 V'],'C　I = E / (R + r) = 1 A，U = IR = 9 V。'],
+ ['焦耳定律','阻值为 5 Ω 的定值电阻通过 2 A 的恒定电流，在 10 s 内产生的热量为（　）。',['20 J','50 J','100 J','200 J'],'D　Q = I²Rt = 200 J。']
+]
+const kids=['样例 01','样例 02','样例 03']
+let mode='paper', idx=1, kid=2, key=false, scores=[4,4,4], committed=[4,4,4], marks=[4,3,null], staged=[4,3,null], log=[],busy=false
+const total=()=>88+scores.reduce((a,b)=>a+b,0)
+const changed=(a,b)=>a.some((v,i)=>v!==b[i])
+const paperDirty=()=>changed(scores,committed), reviewDirty=()=>changed(marks,staged)
+const pending=()=>paperDirty()||reviewDirty()
+function note(text,kind=''){ $('state').textContent=text;$('state').className=kind }
+function modal(title,html,buttons=''){
+ if($('modal').open)$('modal').close()
+ $('title').textContent=title;$('message').innerHTML=html;$('actions').innerHTML=buttons||'<button class="primary" onclick="dismiss()">知道了</button>'
+ $('modal').showModal()
+}
+function dismiss(){$('modal').close()}
+const scroll={paper:0,review:0}
+function switchTo(to){if(busy)return;scroll[mode]=$('desk').scrollTop;mode=to;draw();$('desk').scrollTop=scroll[mode]}
+function select(i){if(busy)return;if(mode==='paper')idx=i;else kid=i;draw()
+ if(matchMedia('(max-width:720px)').matches)$('inspector').scrollIntoView({block:'nearest'})
+ else if(mode==='paper')$('q'+i).focus({preventScroll:true})
+}
+function draw(){
+ const edit=mode==='paper', i=edit?idx:kid
+ const done=staged.filter(v=>v!==null).length
+ $('paperTab').setAttribute('aria-pressed',edit);$('reviewTab').setAttribute('aria-pressed',!edit)
+ $('remaining').textContent=reviewDirty()?'待暂存':done===3?'已暂存':(3-done)+' 待办'
+ $('left').innerHTML=edit?`<h2>试卷结构</h2><p class="small">高二 · 物理</p><hr><p class="cap">单选题　节选</p>`:`<h2>第 15 题</h2><p class="small">高二 · 练习组</p><div class="progress"><i style="width:${done/3*100}%"></i></div><p class="cap">已暂存 ${done} / 3 份</p>`
+ $('left').innerHTML+=(edit?questions:kids).map((q,j)=>`<button onclick="select(${j})" aria-pressed="${i===j}">${edit?`<b>0${j+6}</b>${q[0]}<span id="side${j}">${scores[j]} 分</span>`:`${q}<span>${staged[j]===null?'待评':staged[j]+' 分'}</span>`}</button>`).join('')
+ $('left').innerHTML+=edit?'<hr><p class="cap">卷面总分</p><b class="number" id="sum">'+total()+'</b> 分<p class="small">共 15 题 · 75 分钟</p>':'<hr><p class="small">暂存后仍需主评教师确认，才计入学情。</p>'
+ $('toolbar').innerHTML=edit?`<div><h1>电学专题周练</h1><p class="quiet">${key?'教师解析':'学生试卷'} · 题面节选</p></div><div class="line push"><button class="outline" onclick="toggleKey()">${key?'学生试卷':'教师解析'}</button><button class="primary" onclick="printDemo()">印前检查</button></div>`:`<div><h1>同题复核</h1><span class="quiet">第 15 题 · 电学计算</span></div><button class="outline push" onclick="switchTo('paper')">返回第 ${idx+6} 题</button>`
+ $('paper').innerHTML=edit?`<h2>高二物理 · 电学专题周练</h2><div class="subtitle">考试时间　75 分钟　　 满分　<span id="paperSum">${total()}</span> 分</div><h3>一、单项选择题　<span style="font-weight:400;font-size:14px">每题只有一项符合题意</span></h3>`+questions.map((q,j)=>`<button class="question" id="q${j}" aria-pressed="${j===idx}" onclick="select(${j})"><strong>${j+6}.</strong> （<span id="pts${j}">${scores[j]}</span> 分）${q[1]}${j===1?circuit:''}<span class="choices">${q[2].map((opt,n)=>`<span>${'ABCD'[n]}. ${opt}</span>`).join('')}</span>${key?'<span class="answer">解析　'+q[3]+'</span>':''}</button>`).join('')+'<div class="paperfoot">第 6–8 题 · 交互编题示意</div>':
+ `<h2>第 15 题 · 学生答卷</h2><div class="subtitle">${kids[kid]}　　 答题片段　　 满分 4 分</div><p>已知 E = 10 V，r = 1 Ω，R = 9 Ω。求电路中的电流和路端电压，写出计算步骤。</p><div class="writing">解　I = E / (R + r) = 10 / 10 = 1&nbsp;A<br>${kid===0?'　　U = I R = 1 × 9 V = 9 V':kid===1?'　　U = I R = 9':'　　U = E − I r = 10 − 1 = 9'}</div><div class="note">参考采分点<br>列式与电流值 2 分　路端电压计算 1 分　单位&nbsp;1&nbsp;分</div><div class="line"><button class="outline" onclick="select(${(kid+2)%3})">上一份</button><span class="push">${kid+1} / 3</span><button class="outline" onclick="select(${(kid+1)%3})">下一份</button></div>`
+ $('inspector').innerHTML=`<div class="line"><h2>${edit?'第 '+(idx+6)+' 题':kids[kid]}</h2><span class="push label">${edit?'单项选择':'待复核'}</span></div>
+ <dl class="details"><dt>考点</dt><dd>${edit?questions[idx][0]:'闭合电路'}</dd><dt>${edit?'位置':'评分权限'}</dt><dd>${edit?'第 '+(idx+6)+' / 15 题':'协作教师 · 可暂存'}</dd></dl>
+ <hr><label for="value"><b>${edit?'本题分值':'本题得分'}</b>　<small>${edit?'1–20 分':'0–4 分'}</small></label>
+ <div class="stepper"><button class="outline" aria-label="减一分" onclick="adjust(-1)">−</button><input id="value" aria-label="${edit?'本题分值':'本题得分'}" inputmode="numeric" readonly value="${edit?scores[i]:marks[i]??'未评'}"><button class="outline" aria-label="加一分" onclick="adjust(1)">+</button></div>
+ <div class="line"><span class="quiet">${edit?'卷面总分':'已暂存'}</span><b id="number" class="push">${edit?total()+' 分':done+' / 3 份'}</b></div>
+ <button class="wide primary" onclick="save()">${edit?'保存修改':'暂存评分'}　Ctrl+S</button>
+ ${edit?'<button class="outline wide" onclick="undo()">恢复已保存分值</button>':'<button class="outline wide" onclick="noPermission()">确认计入学情</button>'}
+ <hr><h3>试一试</h3><p class="quiet" style="font-size:13px;margin-top:6px">${edit?'调整题目分值，再切去同题复核。返回时原题和改动都会保留。':'暂存本次得分，再回到周练。暂存不改变学生的正式成绩。'}</p>
+ <button id="fail" class="outline wide" onclick="save(true)">模拟保存失败</button>`
+ sync()
+}
+
+function sync(){
+ $('dirty').hidden=!paperDirty()
+ if(mode==='paper'){
+  $('value').value=scores[idx]
+  $('number').textContent=total()+' 分'
+  $('sum').textContent=$('paperSum').textContent=total()
+  $('side'+idx).textContent=scores[idx]+' 分'
+  $('pts'+idx).textContent=scores[idx]
+ }else $('value').value=marks[kid]??'未评'
+ note(pending()?'有未保存的修改':'当前内容已保存',pending()?'warn':'')
+}
+function adjust(d){
+ if(busy)return
+ if(mode==='paper')scores[idx]=Math.max(1,Math.min(20,scores[idx]+d))
+ else marks[kid]=Math.max(0,Math.min(4,(marks[kid]??0)+d))
+ sync()
+}
+function undo(){if(!busy){scores[idx]=committed[idx];sync()}}
+function toggleKey(){if(!busy){key=!key;draw()}}
+async function save(fail=false,then=''){
+ if(busy)return
+ dismiss();busy=true;$('work').inert=true;$('work').setAttribute('aria-busy','true')
+ note('正在保存…')
+ await new Promise(resolve=>setTimeout(resolve,550))
+ busy=false;$('work').inert=false;$('work').removeAttribute('aria-busy')
+ if(fail){
+   note('保存失败 · 修改已保留','error')
+   modal('模拟保存失败','本次修改仍在当前窗口中。重试成功后再关闭。','<button class="outline" onclick="dismiss()">继续编辑</button><button class="primary" onclick="save()">重试保存</button>');return
+ }
+ if(mode==='paper'||then==='exit')committed=scores.slice()
+ if(mode==='review'||then==='exit')staged=marks.slice()
+ draw()
+ note(then==='exit'?'全部已保存':mode==='paper'?'周练已保存'+(reviewDirty()?' · 复核待暂存':''):'评分已暂存，尚未计入学情'+(paperDirty()?' · 试卷待保存':''))
+ if(then==='exit')exitDemo()
+ if(then==='print')printDemo()
+}
+function exitDemo(){
+ if(busy){note('正在保存，请稍候');return}
+ if(!pending()){modal('可以安全退出','当前没有未保存的修改。原型会保持打开，便于继续体验。');return}
+ modal('退出前有修改需要保存',[paperDirty()?'物理周练的分值尚未保存。':'',reviewDirty()?'复核评分尚未暂存。':''].join('')+'评分暂存后仍需单独确认。','<button class="outline" onclick="dismiss()">返回继续</button><button onclick="discard()">放弃修改</button><button class="primary" onclick="save(false,\'exit\')">保存后退出</button>')
+}
+function discard(){scores=committed.slice();marks=staged.slice();dismiss();draw();exitDemo()}
+function noPermission(){modal('此账号只能暂存','当前示例身份为协作教师。请交由本教学空间的主评教师复核确认。已暂存的内容不会丢失。')}
+function historyModal(){if(busy)return;modal('导出记录',log.length?log.map(l=>'<p>'+l+'</p>').join(''):'本次演示还没有导出记录。<br>回到物理周练，用「印前检查」模拟导出。')}
+function printDemo(){
+ if(busy)return
+ if(paperDirty()){modal('先保存，再检查打印版本','当前总分为 '+total()+' 分。请先保存本次修改。','<button onclick="dismiss()">取消</button><button class="primary" onclick="save(false,\'print\')">保存并继续</button>');return}
+ modal('印前检查 · A3 横向双栏',`<h3>电学专题周练　${total()} 分</h3><p>420 × 297 mm　·　连续页序</p><div class="note">正面　1–2 版　　 背面　3–4 版</div>
+ <label><input type="checkbox" id="sheet" checked>学生试卷和配套答题卡</label><label><input type="checkbox" id="key">额外包含教师解析</label>
+ <p class="small">仅模拟交付流程，不会生成文件或发送打印任务。</p>`,'<button class="outline" onclick="dismiss()">取消</button><button class="primary" onclick="simulateExport()">模拟导出</button>')
+}
+function simulateExport(){
+ let set=[$('sheet').checked?'学生卷及答题卡':'',$('key').checked?'教师解析':''].filter(Boolean)
+ if(!set.length){$('message').querySelector('.small').textContent='请至少选择一项。';return}
+ log.push('A3　'+total()+' 分　·　'+set.join('、'))
+ modal('模拟导出完成',log[log.length-1]+'<br>记录已加入本次演示。','<button class="outline" onclick="historyModal()">查看记录</button><button class="primary" onclick="dismiss()">完成</button>')
+}
+function commands(){
+ if(busy)return
+ const items=[['物理周练','paperTab'],['同题复核','reviewTab'],['保存当前内容','save'],['导出记录','log'],['模拟退出','exit']]
+ modal('工作区命令',items.map(([label,id])=>`<button class="cmd" onclick="run('${id}')">${label} <span class="push">↗</span></button>`).join(''),'<button class="outline" onclick="dismiss()">返回</button>')
+}
+function run(id){dismiss();if(id==='save')save();else if(id==='log')historyModal();else if(id==='exit')exitDemo();else $(id).click()}
+window.addEventListener('keydown',e=>{
+ if(e.isComposing||e.repeat||e.altKey||e.shiftKey)return
+ if(e.ctrlKey||e.metaKey){
+  if(['s','k'].includes(e.key.toLowerCase())){e.preventDefault();if(!$('modal').open)(e.key.toLowerCase()==='k'?commands():save())}
+  return
+ }
+ if($('modal').open||busy||mode!=='review')return
+ if(/^[0-4]$/.test(e.key)){marks[kid]=Number(e.key);sync()}
+})
+draw()
+</script>
+</body>
+</html>

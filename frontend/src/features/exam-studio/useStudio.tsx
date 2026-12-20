@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { submitEntry } from '../../components/Answers'
+import { registerDirtySource, notifyDirtyChange } from '../../desktop/leaveGuard'
 import { action, api, download } from '../../lib/api'
 import { type StageType, type SubmissionDetail } from '../../types'
 
@@ -25,12 +26,15 @@ export function useStudio({
   focusStage,
   onlyTasks,
   initialPaper,
+  onPaperOpened,
 }: StudioProps) {
   const teacher = role === 'teacher',
     student = role === 'student'
-  const [draftStage, setDraftStage] = useState<StageType>(focusStage || 'senior')
+  const [draftStage, setDraftStage] = useState<StageType>(initialPaper?.stage || focusStage || 'senior')
   const [mode, modeSet] = useState(
-    teacher && !students.some((s) => !focusStage || s.stage === focusStage) ? 'draft' : 'single',
+    initialPaper?.mode === 'draft' || (teacher && !students.some((s) => !focusStage || s.stage === focusStage))
+      ? 'draft'
+      : 'single',
   ),
     [id, select] = useState(
       (focusStage ? students.find((s) => s.stage === focusStage)?.id : undefined) || students[0]?.id,
@@ -119,6 +123,52 @@ export function useStudio({
     [answers, fill] = useState<string[]>(initialPaper?.items.map(() => '') || []),
     [attachments, attach] = useState<File[]>([]),
     [result, show] = useState<SubmissionDetail>()
+  const [undoStack, setUndoStack] = useState<PaperItem[][]>([])
+  const [redoStack, setRedoStack] = useState<PaperItem[][]>([])
+  const [saveStatus, setSaveStatus] = useState<{ state: 'saved' | 'dirty' | 'saving' | 'error'; detail: string }>({
+    state: 'saved',
+    detail: '当前已保存',
+  })
+  const [conflictMsg, setConflictMsg] = useState('')
+  const lastEditRef = useRef<(() => Promise<void>) | null>(null)
+  const busyRef = useRef(false)
+  useEffect(() => {
+    busyRef.current = busy
+    notifyDirtyChange()
+  }, [busy])
+  useEffect(() => {
+    if (!teacher) return
+    return registerDirtySource({
+      id: 'exam-studio',
+      label: opened ? `试卷《${opened.title}》` : '智能出卷',
+      isDirty: () => saveStatus.state === 'error' || saveStatus.state === 'dirty',
+      isBusy: () => busyRef.current,
+      save: async () => {
+        if (lastEditRef.current && saveStatus.state === 'error') {
+          try {
+            await lastEditRef.current()
+            return true
+          } catch {
+            return false
+          }
+        }
+        return !busyRef.current
+      },
+    })
+  }, [teacher, opened?.id, opened?.title, saveStatus.state])
+  useEffect(() => {
+    if (initialPaper && (!opened || opened.id !== initialPaper.id || opened.mode !== initialPaper.mode)) {
+      open(initialPaper)
+      fill(initialPaper.items.map(() => ''))
+      setUndoStack([])
+      setRedoStack([])
+      setConflictMsg('')
+      setSaveStatus({
+        state: 'saved',
+        detail: `已加载《${initialPaper.title}》${initialPaper.revision ? ` v${initialPaper.revision}` : ''}`,
+      })
+    }
+  }, [initialPaper?.id, initialPaper?.mode])
   const draft = teacher && mode === 'draft'
   const single = mode === 'single'
   const stage = draft ? draftStage : single ? students.find((s) => s.id === id)?.stage : classes.find((c) => c.id === cid)?.stage
@@ -239,6 +289,14 @@ export function useStudio({
   const task = (p: Paper) => {
     const ticket = ++current.current
     open(p)
+    setUndoStack([])
+    setRedoStack([])
+    setConflictMsg('')
+    setSaveStatus({
+      state: 'saved',
+      detail: `已保存 ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}${p.revision ? ` · v${p.revision}` : ''}`,
+    })
+    onPaperOpened?.(p)
     setSentCount(0)
     showPreview((n) => n + 1)
     setCreateError('')
@@ -486,36 +544,148 @@ export function useStudio({
       wait(false)
     }
   }
-  const files = (p: Paper, kind: string, layout?: string) => {
+  const files = (p: Paper, kind: string, layout?: string, expectedRevision?: string) => {
+    const meta = { kind, layout, paperId: p.id, paperMode: p.mode, paperTitle: p.title }
     if (kind === 'spec') {
-      return download(paperPath(p) + '/spec.xlsx', p.title + '-' + p.id + '-双向细目表.xlsx').catch(
+      return download(paperPath(p) + '/spec.xlsx', p.title + '-' + p.id + '-双向细目表.xlsx', meta).catch(
         (e) => notify(e.message),
       )
     }
-    const suffix = layout && ['student', 'key', 'word', 'answers', 'sheet', 'zip'].includes(kind) ? '?layout=' + layout : ''
+    const qs = new URLSearchParams()
+    if (layout && ['student', 'key', 'word', 'answers', 'sheet', 'zip'].includes(kind)) qs.set('layout', layout)
+    if (expectedRevision && ['student', 'key', 'sheet'].includes(kind)) qs.set('expected_revision', expectedRevision)
+    const suffix = qs.toString() ? '?' + qs.toString() : ''
     const ext = kind === 'zip' ? '.zip' : ['word', 'answers'].includes(kind) ? '.docx' : '.pdf'
     return download(
       paperPath(p) + '/pdf/' + kind + suffix,
       p.title + '-' + p.id + '-' + kind + (layout ? '-' + layout : '') + ext,
+      meta,
     ).catch((e) => notify(e.message))
   }
 
-  async function editPaper(path: string, data: unknown, method: 'PUT' | 'POST', okMsg: string, propagate = false) {
+  async function editPaper(
+    path: string,
+    data: Record<string, unknown>,
+    method: 'PUT' | 'POST',
+    okMsg: string,
+    propagate = false,
+    options?: { recordUndo?: boolean },
+  ) {
+    if (!opened) return
+    const prevItemsSnapshot = opened.items.map((it) => ({ ...it }))
+    const payload =
+      opened.revision != null && data.expected_revision === undefined
+        ? { ...data, expected_revision: opened.revision }
+        : data
+    const exec = async () => {
+      wait(true)
+      setConflictMsg('')
+      setSaveStatus({ state: 'saving', detail: '正在保存修改…' })
+      try {
+        const res = await action<Paper>(path, payload, method)
+        if (options?.recordUndo !== false && opened.mode === 'draft') {
+          setUndoStack((prev) => [...prev.slice(-29), prevItemsSnapshot])
+          setRedoStack([])
+        }
+        open(res)
+        onPaperOpened?.(res)
+        fill(res.items.map(() => ''))
+        reload((n) => n + 1)
+        const hhmm = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+        setSaveStatus({ state: 'saved', detail: `已保存 ${hhmm}${res.revision ? ` · v${res.revision}` : ''}` })
+        notify(okMsg)
+      } catch (e) {
+        const errMsg = (e as Error).message || '保存失败'
+        if (errMsg.includes('版本已更新') || errMsg.includes('409')) {
+          setConflictMsg(errMsg)
+          setUndoStack([])
+          setRedoStack([])
+        }
+        setSaveStatus({ state: 'error', detail: '保存失败，可点击重试' })
+        if (propagate) throw e
+        notify(errMsg)
+      } finally {
+        wait(false)
+      }
+    }
+    lastEditRef.current = exec
+    return exec()
+  }
+
+  const reloadLatest = useCallback(async () => {
     if (!opened) return
     wait(true)
     try {
-      const res = await action<Paper>(path, data, method)
-      open(res)
-      fill(res.items.map(() => ''))
-      reload(v + 1)
-      notify(okMsg)
+      const latest =
+        opened.mode === 'draft' ? await api.getPaperDraft(opened.id) : await api.getPaper(opened.id)
+      open(latest)
+      onPaperOpened?.(latest)
+      setUndoStack([])
+      setRedoStack([])
+      setConflictMsg('')
+      setSaveStatus({ state: 'saved', detail: `已同步最新版 v${latest.revision || 1}` })
+      notify('已重新加载最新试卷版本。')
     } catch (e) {
-      if (propagate) throw e
       notify((e as Error).message)
     } finally {
       wait(false)
     }
-  }
+  }, [opened, onPaperOpened])
+
+  const cloneCurrentToDraft = useCallback(async () => {
+    if (!opened) return
+    wait(true)
+    try {
+      const cloned = await api.clonePaperToDraft(opened.id, opened.mode === 'draft')
+      modeSet('draft')
+      task(cloned)
+      reload((n) => n + 1)
+      notify('已另存为新的私有草稿，可继续编辑。')
+    } catch (e) {
+      notify((e as Error).message)
+    } finally {
+      wait(false)
+    }
+  }, [opened])
+
+  const canUndo = Boolean(opened && opened.mode === 'draft' && undoStack.length > 0 && !busy)
+  const canRedo = Boolean(opened && opened.mode === 'draft' && redoStack.length > 0 && !busy)
+
+  const undo = useCallback(async () => {
+    if (!opened || opened.mode !== 'draft' || undoStack.length === 0 || busy) return
+    const prevSnapshot = undoStack[undoStack.length - 1]
+    const currentSnapshot = opened.items.map((it) => ({ ...it }))
+    setUndoStack((s) => s.slice(0, -1))
+    setRedoStack((s) => [...s.slice(-29), currentSnapshot])
+    await editPaper(
+      paperPath(opened) + '/items',
+      { items: prevSnapshot },
+      'PUT',
+      '已撤销上一步修改（原题面与解析已恢复）。',
+      false,
+      { recordUndo: false },
+    )
+  }, [opened, undoStack, busy])
+
+  const redo = useCallback(async () => {
+    if (!opened || opened.mode !== 'draft' || redoStack.length === 0 || busy) return
+    const nextSnapshot = redoStack[redoStack.length - 1]
+    const currentSnapshot = opened.items.map((it) => ({ ...it }))
+    setRedoStack((s) => s.slice(0, -1))
+    setUndoStack((s) => [...s.slice(-29), currentSnapshot])
+    await editPaper(
+      paperPath(opened) + '/items',
+      { items: nextSnapshot },
+      'PUT',
+      '已重做修改。',
+      false,
+      { recordUndo: false },
+    )
+  }, [opened, redoStack, busy])
+
+  const retryLastEdit = useCallback(() => {
+    if (lastEditRef.current) void lastEditRef.current()
+  }, [])
   function replaceItem(idx: number, mode: 'same_node' | 'same_module' | 'ai_variant', tier?: string) {
     if (!opened) return
     return editPaper(
@@ -688,5 +858,16 @@ export function useStudio({
     onlyTasks,
     subject,
     stage,
+    saveStatus,
+    conflictMsg,
+    reloadLatest,
+    cloneCurrentToDraft,
+    canUndo,
+    canRedo,
+    undo,
+    redo,
+    undoCount: undoStack.length,
+    redoCount: redoStack.length,
+    retryLastEdit,
   }
 }

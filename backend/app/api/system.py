@@ -20,10 +20,17 @@ from app.services.ai_providers import (
     serialize_providers,
     validate_provider_selection,
 )
+from app.services.build_info import get_build_info
 from app.services.ocr_bridge import local_ocr_status
 from app.services.parser.vision_parser import test_vision_connection
 
 router = APIRouter(prefix="/api/v1")
+
+
+@router.get("/system/build-info")
+def system_build_info():
+    """Return safe non-sensitive build/version/schema/question-bank metadata."""
+    return get_build_info()
 
 
 @router.get("/system/ai-settings")

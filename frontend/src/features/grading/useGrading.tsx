@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { marks } from '../../components/Answers'
+import { notifyDirtyChange, registerDirtySource } from '../../desktop/leaveGuard'
 import { api, authorized } from '../../lib/api'
 import {
   type KnowledgeGraph,
@@ -49,6 +50,21 @@ export function useGrading({
       error?: string
     }[]
   >([])
+  const batchBusyRef = useRef(false)
+  const uploadingRef = useRef(false)
+  batchBusyRef.current = batchBusy
+  uploadingRef.current = uploading
+  useEffect(() => {
+    notifyDirtyChange()
+  }, [batchBusy, uploading])
+  useEffect(() => {
+    return registerDirtySource({
+      id: 'grading-upload',
+      label: '试卷识别与批量批改任务',
+      isDirty: () => false,
+      isBusy: () => batchBusyRef.current || uploadingRef.current,
+    })
+  }, [])
 
   const [historyLoading, setHistoryLoading] = useState(true)
   const [historyError, setHistoryError] = useState('')
@@ -271,7 +287,41 @@ export function useGrading({
     setBatchBusy(true)
     setUploadError(null)
     setBatchEvents([])
+    const studentMap = new Map(students.map((s) => [s.id, s]))
+    const taskItems = batchSelectedIds.map((sid, idx) => ({
+      key: `st-${sid}`,
+      label: `${studentMap.get(sid)?.name || `学生 #${sid}`}${!batchDemo && batchFiles[idx] ? ` · ${batchFiles[idx].name}` : ''}`,
+      student_id: sid,
+      submission_id: null as number | null,
+      status: 'running' as 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'needs_check',
+      error: '',
+      attempts: 1,
+    }))
+    let taskId: number | null = null
     try {
+      let providerId = ''
+      let modelName = ''
+      try {
+        const aiCfg = await api.getAISettings()
+        providerId = aiCfg.provider_id || ''
+        modelName = aiCfg.effective_model || ''
+      } catch {
+        // non-owner teachers or offline mode
+      }
+      try {
+        const createdTask = await api.createTask({
+          task_type: 'batch_grading',
+          subject,
+          title: `整班批改 · ${title.trim()}`,
+          operation_id: `batch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          provider_id: providerId,
+          model_name: modelName,
+          items: taskItems,
+        })
+        taskId = createdTask.id
+      } catch {
+        // Best-effort task tracking; never block upload
+      }
       const fd = new FormData()
       fd.append('subject', subject)
       fd.append('title', title.trim())
@@ -298,12 +348,41 @@ export function useGrading({
           const ev = JSON.parse(line.slice(5).trim())
           received++
           setBatchEvents((old) => [...old, ev])
+          const matched = taskItems.find((it) => it.student_id === ev.student_id)
+          if (matched) {
+            matched.status = ev.error ? 'failed' : 'succeeded'
+            matched.error = ev.error ? String(ev.error).slice(0, 200) : ''
+            matched.submission_id = ev.submission_id || null
+          }
         }
+      }
+      for (const it of taskItems) {
+        if (it.status === 'running') {
+          it.status = 'needs_check'
+          it.error = '未收到回执，请先核对提交记录，避免重复调用'
+        }
+      }
+      if (taskId !== null) {
+        void api.updateTask(taskId, { items: taskItems }).catch(() => {})
       }
       await loadList()
       onDataChanged()
       if (received !== batchSelectedIds.length) setUploadError('部分答卷未返回结果，请核对提交记录后再试。')
     } catch (err) {
+      for (const it of taskItems) {
+        if (it.status === 'running') {
+          it.status = 'needs_check'
+          it.error = err instanceof Error ? err.message : '连接中断，请核对结果'
+        }
+      }
+      if (taskId !== null) {
+        void api
+          .updateTask(taskId, {
+            items: taskItems,
+            error_summary: err instanceof Error ? err.message : '整班并发解析失败',
+          })
+          .catch(() => {})
+      }
       setUploadError(err instanceof Error ? err.message : '整班并发解析失败')
     } finally {
       setBatchBusy(false)

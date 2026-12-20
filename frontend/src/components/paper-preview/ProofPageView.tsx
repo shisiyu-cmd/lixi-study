@@ -84,9 +84,23 @@ interface Props {
   layout: Layout
   onSheet: () => void
   busy: boolean
+  initialPage?: number
+  onPageChange?: (page: number) => void
+  initialZoom?: 'page' | 'width' | number
+  onZoomChange?: (zoom: 'page' | 'width' | number) => void
 }
 
-export function ProofPageView({ paper, layout, kind, onSheet, busy }: Props) {
+export function ProofPageView({
+  paper,
+  layout,
+  kind,
+  onSheet,
+  busy,
+  initialPage,
+  onPageChange,
+  initialZoom,
+  onZoomChange,
+}: Props) {
   const [result, loaded] = useState<{ paper: Paper; meta: Meta }>()
   const [error, fail] = useState('')
   const [attempt, refresh] = useState(0)
@@ -138,6 +152,10 @@ export function ProofPageView({ paper, layout, kind, onSheet, busy }: Props) {
         layout={layout}
         count={meta.page_count}
         pages={meta.pages}
+        initialPage={initialPage}
+        onPageChange={onPageChange}
+        initialZoom={initialZoom}
+        onZoomChange={onZoomChange}
         renderPage={(index, mini, active) => {
           const url =
             root +

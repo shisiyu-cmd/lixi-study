@@ -688,9 +688,11 @@ def test_12_same_second_backups_unique_and_desktop_upgrade_snapshot(tmp_path, mo
         assert sc.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         assert sc.execute("SELECT exam_id FROM teacher_paper_drafts").fetchall() == [(7,)]
 
-    # Upgrade DB to have audit_logs + WAL -> no redundant backup
+    # Upgrade DB to current schema (WAL + expected tables + revision column) -> no redundant backup
     with sqlite3.connect(str(old_db)) as c:
         c.execute("PRAGMA journal_mode=WAL")
-        c.execute("CREATE TABLE audit_logs (id INTEGER PRIMARY KEY)")
+        c.execute("ALTER TABLE teacher_paper_drafts ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
+        for tbl in ("audit_logs", "workspace_states", "workspace_checkpoints", "desktop_tasks"):
+            c.execute(f"CREATE TABLE IF NOT EXISTS {tbl} (id INTEGER PRIMARY KEY)")
         c.commit()
     assert mod.backup_before_upgrade(home) is None

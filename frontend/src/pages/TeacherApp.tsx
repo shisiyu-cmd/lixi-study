@@ -8,14 +8,39 @@ import {
   Cpu,
   FilePenLine,
   FileScan,
+  FolderClock,
   GitBranch,
   LayoutDashboard,
   ListChecks,
   LogOut,
+  Search,
   Smartphone,
   Users,
 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AboutModal, type BuildInfoData } from '../desktop/AboutModal'
+import {
+  clearExportHistory,
+  closePresentationWindow,
+  initDesktopBridge,
+  onDesktopCommand,
+  onDownloadState,
+  onPresentationState,
+  syncEditorState,
+  useDesktopShell,
+  useExportHistory,
+} from '../desktop/bridge'
+import { CommandPalette } from '../desktop/CommandPalette'
+import { useDesktopKeybindings, type DesktopCommand } from '../desktop/commands'
+import { DataMaintenancePanel } from '../desktop/DataMaintenancePanel'
+import { ExportHistoryModal } from '../desktop/ExportHistoryModal'
+import { DesktopCloseGuardModal, useLeaveGuardSummary } from '../desktop/leaveGuard'
+import { PresentationModal } from '../desktop/PresentationModal'
+import { RecentDocsModal } from '../desktop/RecentDocsModal'
+import { StatusBar, type SaveIndicatorState } from '../desktop/StatusBar'
+import { TaskCenterModal } from '../desktop/TaskCenterModal'
+import { WorkspaceTabs } from '../desktop/WorkspaceTabs'
+import { buildTabKey, useWorkspaceStore, type WorkspaceTab } from '../desktop/workspaceStore'
 import { AISettingsView } from '../components/AISettingsView'
 import { ErrorDistributionChart } from '../components/Charts'
 import { KnowledgeLibrary } from '../components/KnowledgeLibrary'
@@ -33,17 +58,19 @@ import {
   Pressable,
   Select,
   Skeleton,
+  useToast,
 } from '../components/ui'
 import { AccountCenter } from '../features/account/AccountCenter'
 import { Matrix } from '../features/classroom/Matrix'
 import { RosterTools } from '../features/classroom/RosterTools'
 import { ExamStudioPage } from '../features/exam-studio/ExamStudioPage'
+import type { Paper, PaperViewportState } from '../features/exam-studio/models'
 import { UploadHub } from '../features/grading/UploadHub'
 import { MistakeBook } from '../features/review/MistakeBook'
 import { Subjects } from '../features/shared/Subjects'
 import { Builder } from '../features/workbench/Builder'
 import { Progress } from '../features/workbench/Progress'
-import { api, getStoredTenantId, setStoredTenantId } from '../lib/api'
+import { api, download, getStoredTenantId, setStoredTenantId } from '../lib/api'
 import {
   SUBJECT_META,
   type Classroom,
@@ -63,6 +90,10 @@ interface Props {
 type NavTab = 'builder' | 'progress' | 'dashboard' | 'exams' | 'students' | 'kg' | 'ai' | 'papers'
 
 export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
+  const toast = useToast()
+  const shell = useDesktopShell()
+  const exportHistory = useExportHistory()
+  const leaveSummary = useLeaveGuardSummary()
   const spaces = user.tenants.filter((t) => t.role === 'owner' || t.role === 'teacher')
   const space = spaces.find((t) => t.id === getStoredTenantId()) || spaces[0]
   const admin = space.role === 'owner'
@@ -74,6 +105,77 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
   const modified = useRef(false)
   const [pendingNav, setPendingNav] = useState<NavTab | null>(null)
   const [panoramaStudentId, setPanoramaStudentId] = useState<number | null>(null)
+  const [buildInfo, setBuildInfo] = useState<BuildInfoData | null>(null)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [recentOpen, setRecentOpen] = useState(false)
+  const [exportsOpen, setExportsOpen] = useState(false)
+  const [tasksOpen, setTasksOpen] = useState(false)
+  const [activeTasksCount, setActiveTasksCount] = useState(0)
+  const [aboutState, setAboutState] = useState<{ open: boolean; tab: 'about' | 'shortcuts' }>({
+    open: false,
+    tab: 'about',
+  })
+  const [presentation, setPresentation] = useState<{
+    open: boolean
+    paperId: number | null
+    isDraft: boolean
+    index: number
+    external: boolean
+  }>({ open: false, paperId: null, isDraft: true, index: 0, external: false })
+  const [extPresentationOpen, setExtPresentationOpen] = useState(false)
+  const [uncleanBannerDismissed, setUncleanBannerDismissed] = useState(false)
+  const [activePaperDoc, setActivePaperDoc] = useState<Paper | undefined>(undefined)
+  const paperCacheRef = useRef<Map<string, Paper>>(new Map())
+  const studioActionsRef = useRef<{
+    openPreflight?: () => void
+    undo?: () => Promise<void>
+    redo?: () => Promise<void>
+    canUndo?: boolean
+    canRedo?: boolean
+    hasPaper?: boolean
+    saveStatus?: { state: SaveIndicatorState; detail: string }
+    retrySave?: () => void
+  }>({})
+  const [studioMetaTick, setStudioMetaTick] = useState(0)
+
+  const workspace = useWorkspaceStore(space.id, user.id, options)
+
+  useEffect(() => {
+    initDesktopBridge()
+    api
+      .getBuildInfo()
+      .then((info) => setBuildInfo(info))
+      .catch(() => {})
+    api
+      .listTasks()
+      .then((rows) =>
+        setActiveTasksCount(
+          rows.filter((t) => ['queued', 'running', 'partial', 'needs_check'].includes(t.status)).length,
+        ),
+      )
+      .catch(() => {})
+  }, [space.id])
+
+  useEffect(() => {
+    const offPres = onPresentationState((st) => setExtPresentationOpen(st.open))
+    const offDl = onDownloadState((ev) => {
+      if (ev.state === 'completed') toast(`已保存文件：${ev.fileName}`, 'success')
+      else if (ev.state === 'cancelled') toast(`已取消保存「${ev.fileName}」`, 'info')
+      else if (ev.state === 'interrupted') toast(`保存失败：${ev.fileName}${ev.reason ? ` (${ev.reason})` : ''}`, 'error')
+      else if (ev.state === 'missing') toast(`文件已被移动或删除，可在导出记录中重新导出`, 'info')
+    })
+    return () => {
+      offPres()
+      offDl()
+    }
+  }, [toast])
+
+  const handleLogoutSafe = useCallback(() => {
+    clearExportHistory()
+    closePresentationWindow()
+    onLogout()
+  }, [onLogout])
+
   function applyNavigate(next: NavTab) {
     if (next === 'papers') setStudioEntry((v) => v + 1)
     else {
@@ -152,8 +254,382 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
   const openStudentReport = (studentId: number, subj: SubjectType) => {
     setSubject(subj)
     setSelectedStudentId(studentId)
-    setTab('dashboard')
+    navigate('dashboard')
   }
+
+  const handlePaperOpened = useCallback(
+    (paper: Paper) => {
+      const kind = paper.mode === 'draft' ? 'paper_draft' : 'paper'
+      const subj = (paper.subject || subject) as SubjectType
+      const key = buildTabKey(space.id, user.id, kind, subj, paper.id)
+      paperCacheRef.current.set(key, paper)
+      setActivePaperDoc(paper)
+      workspace.openOrActivateTab({
+        key,
+        kind,
+        resourceId: paper.id,
+        subject: subj,
+        stage: paper.stage,
+        title: paper.title,
+        revision: paper.revision,
+      })
+    },
+    [space.id, user.id, subject, workspace.openOrActivateTab],
+  )
+
+  const handleViewportChange = useCallback(
+    (vp: PaperViewportState) => {
+      if (!workspace.activeKey) return
+      workspace.updateTabMeta(workspace.activeKey, {
+        layout: vp.layout,
+        viewMode: vp.viewMode,
+        previewMode: vp.previewMode,
+        selectedIndex: vp.selectedIndex,
+        pageIndex: vp.pageIndex,
+        zoom: vp.zoom,
+      })
+    },
+    [workspace.activeKey, workspace.updateTabMeta],
+  )
+
+  const activateWorkspaceTab = useCallback(
+    async (target: WorkspaceTab) => {
+      if (tab === 'builder' && target.kind !== 'template' && modified.current) {
+        setPendingNav(target.kind === 'review' ? 'exams' : 'papers')
+        return
+      }
+      if (target.subject && options.includes(target.subject)) {
+        setSubject(target.subject)
+      }
+      workspace.openOrActivateTab(target)
+      if (target.kind === 'paper_draft' || target.kind === 'paper') {
+        const cached = paperCacheRef.current.get(target.key)
+        if (cached) {
+          setActivePaperDoc(cached)
+          setSelectedStudentId(null)
+          setTab('papers')
+          return
+        }
+        try {
+          const loadedPaper =
+            target.kind === 'paper_draft'
+              ? await api.getPaperDraft(Number(target.resourceId))
+              : await api.getPaper(Number(target.resourceId))
+          paperCacheRef.current.set(target.key, loadedPaper)
+          setActivePaperDoc(loadedPaper)
+          setSelectedStudentId(null)
+          setTab('papers')
+        } catch (e) {
+          toast(e instanceof Error ? e.message : '该文档已失效或无访问权限，已移除标签', 'error')
+          workspace.closeTab(target.key)
+        }
+        return
+      }
+      if (target.kind === 'review') {
+        chooseReview(Number(target.resourceId) || undefined)
+        setSelectedStudentId(null)
+        setTab('exams')
+        return
+      }
+      if (target.kind === 'template') {
+        setSelectedStudentId(null)
+        setTab('builder')
+      }
+    },
+    [tab, options, workspace.openOrActivateTab, workspace.closeTab, toast],
+  )
+
+  const handleStudioActionRegister = useCallback(
+    (actions: typeof studioActionsRef.current) => {
+      studioActionsRef.current = actions
+      setStudioMetaTick((n) => n + 1)
+    },
+    [],
+  )
+
+  const openPresentationForCurrent = useCallback(
+    (paperArg?: Paper, startIndex = 0, external = false) => {
+      const targetPaper = paperArg || activePaperDoc
+      if (!targetPaper) {
+        toast('请先打开一份试卷，再进入讲解模式', 'info')
+        return
+      }
+      setPresentation({
+        open: true,
+        paperId: targetPaper.id,
+        isDraft: targetPaper.mode === 'draft',
+        index: startIndex,
+        external,
+      })
+    },
+    [activePaperDoc, toast],
+  )
+
+  const desktopCommands: DesktopCommand[] = useMemo(
+    () => [
+      {
+        id: 'paper.new',
+        label: '新建空白试卷（仅出卷草稿）',
+        category: '文件',
+        shortcut: 'Ctrl+N',
+        keywords: ['出卷', '新建', '草稿', 'new'],
+        run: () => {
+          setActivePaperDoc(undefined)
+          workspace.setActiveKey('')
+          navigate('papers')
+        },
+      },
+      {
+        id: 'workspace.recent',
+        label: '打开最近文档与自动暂存恢复点',
+        category: '文件',
+        shortcut: 'Ctrl+O',
+        keywords: ['最近', '恢复', '草稿', 'recent'],
+        run: () => setRecentOpen(true),
+      },
+      {
+        id: 'doc.save',
+        label: '保存当前文档 / 同步修改',
+        category: '文件',
+        shortcut: 'Ctrl+S',
+        keywords: ['保存', 'save'],
+        run: () => {
+          if (tab === 'papers') {
+            if (studioActionsRef.current.saveStatus?.state === 'error') {
+              studioActionsRef.current.retrySave?.()
+            } else {
+              toast(studioActionsRef.current.saveStatus?.detail || '当前试卷已同步保存', 'success')
+            }
+          } else {
+            toast('当前页面修改已自动同步', 'info')
+          }
+        },
+      },
+      {
+        id: 'doc.print',
+        label: '打开当前试卷印前检查与导出',
+        category: '文件',
+        shortcut: 'Ctrl+P',
+        keywords: ['打印', '印前', 'PDF', '导出', 'print'],
+        enabled: tab === 'papers' && Boolean(studioActionsRef.current.hasPaper),
+        disabledReason: '请先在智能出卷中打开一份试卷',
+        run: () => studioActionsRef.current.openPreflight?.(),
+      },
+      {
+        id: 'edit.undo',
+        label: '撤销草稿上一步修改',
+        category: '编辑',
+        shortcut: 'Ctrl+Z',
+        enabled: tab === 'papers' && Boolean(studioActionsRef.current.canUndo),
+        disabledReason: '当前没有可撤销的草稿修改',
+        run: () => void studioActionsRef.current.undo?.(),
+      },
+      {
+        id: 'edit.redo',
+        label: '重做草稿修改',
+        category: '编辑',
+        shortcut: 'Ctrl+Y',
+        enabled: tab === 'papers' && Boolean(studioActionsRef.current.canRedo),
+        disabledReason: '当前没有可重做的修改',
+        run: () => void studioActionsRef.current.redo?.(),
+      },
+      {
+        id: 'command.palette',
+        label: '打开全局命令面板',
+        category: '编辑',
+        shortcut: 'Ctrl+K',
+        run: () => setPaletteOpen((v) => !v),
+      },
+      { id: 'nav.dashboard', label: '前往：学情总览', category: '视图', run: () => navigate('dashboard') },
+      { id: 'nav.papers', label: '前往：智能出卷', category: '视图', run: () => navigate('papers') },
+      { id: 'nav.builder', label: '前往：试卷工坊', category: '视图', run: () => navigate('builder') },
+      { id: 'nav.exams', label: '前往：拍卷与复核', category: '视图', run: () => navigate('exams') },
+      { id: 'nav.kg', label: '前往：教材知识库', category: '视图', run: () => navigate('kg') },
+      { id: 'nav.ai', label: '前往：模型供应商与系统设置', category: '工具', run: () => navigate('ai') },
+      {
+        id: 'tab.next',
+        label: '切换到下一个工作标签',
+        category: '视图',
+        shortcut: 'Ctrl+Tab',
+        enabled: workspace.tabs.length > 1,
+        disabledReason: '需要打开 2 个以上标签',
+        run: () => {
+          const next = workspace.cycleTab(1)
+          if (next) void activateWorkspaceTab(next)
+        },
+      },
+      {
+        id: 'tab.prev',
+        label: '切换到上一个工作标签',
+        category: '视图',
+        enabled: workspace.tabs.length > 1,
+        run: () => {
+          const prev = workspace.cycleTab(-1)
+          if (prev) void activateWorkspaceTab(prev)
+        },
+      },
+      {
+        id: 'tab.close',
+        label: '关闭当前工作标签',
+        category: '视图',
+        shortcut: 'Ctrl+W',
+        enabled: Boolean(workspace.activeTab),
+        disabledReason: '当前没有打开的文档标签',
+        run: () => {
+          if (!workspace.activeTab) return
+          const next = workspace.closeTab(workspace.activeTab.key)
+          if (next) void activateWorkspaceTab(next)
+          else setActivePaperDoc(undefined)
+        },
+      },
+      {
+        id: 'present.inline',
+        label: '进入课堂讲解模式（脱敏学生题面）',
+        category: '教学',
+        enabled: Boolean(activePaperDoc),
+        disabledReason: '请先打开一份试卷',
+        run: () => openPresentationForCurrent(activePaperDoc, workspace.activeTab?.selectedIndex ?? 0, false),
+      },
+      {
+        id: 'present.window',
+        label: '投屏到副屏 / 独立学生讲解窗',
+        category: '教学',
+        enabled: Boolean(activePaperDoc),
+        disabledReason: '请先打开一份试卷',
+        run: () => openPresentationForCurrent(activePaperDoc, workspace.activeTab?.selectedIndex ?? 0, true),
+      },
+      {
+        id: 'present.close',
+        label: '结束副屏投屏并清屏',
+        category: '教学',
+        enabled: extPresentationOpen,
+        disabledReason: '当前未开启副屏投屏窗口',
+        run: () => {
+          closePresentationWindow()
+          setExtPresentationOpen(false)
+        },
+      },
+      {
+        id: 'grading.batch',
+        label: '打开拍卷与整班批量阅卷',
+        category: '教学',
+        run: () => navigate('exams'),
+      },
+      {
+        id: 'tasks.open',
+        label: '打开后台任务中心（查看进度与重试失败项）',
+        category: '教学',
+        run: () => setTasksOpen(true),
+      },
+      {
+        id: 'exports.history',
+        label: '查看本次会话导出记录',
+        category: '工具',
+        run: () => setExportsOpen(true),
+      },
+      {
+        id: 'system.maintenance',
+        label: '打开本机数据中心与完整备份',
+        category: '文件',
+        run: () => navigate('ai'),
+      },
+      {
+        id: 'system.diagnostics',
+        label: '打开系统诊断与运行状态',
+        category: '工具',
+        run: () => navigate('ai'),
+      },
+      {
+        id: 'help.shortcuts',
+        label: '查看键盘快捷键说明',
+        category: '帮助',
+        run: () => setAboutState({ open: true, tab: 'shortcuts' }),
+      },
+      {
+        id: 'help.about',
+        label: '关于理析学情（版本号与构建标识）',
+        category: '帮助',
+        run: () => setAboutState({ open: true, tab: 'about' }),
+      },
+    ],
+    [
+      tab,
+      workspace.tabs.length,
+      workspace.activeTab,
+      workspace.cycleTab,
+      workspace.closeTab,
+      workspace.setActiveKey,
+      activateWorkspaceTab,
+      activePaperDoc,
+      extPresentationOpen,
+      openPresentationForCurrent,
+      studioMetaTick,
+      toast,
+    ],
+  )
+
+  const dispatchCommand = useCallback(
+    (commandId: string) => {
+      const cmd = desktopCommands.find((c) => c.id === commandId)
+      if (!cmd) return
+      if (cmd.enabled === false) {
+        if (cmd.disabledReason) toast(cmd.disabledReason, 'info')
+        return
+      }
+      void cmd.run()
+    },
+    [desktopCommands, toast],
+  )
+
+  useEffect(() => onDesktopCommand(dispatchCommand), [dispatchCommand])
+
+  useDesktopKeybindings(dispatchCommand, {
+    enabled: true,
+    onEscape: () => {
+      if (paletteOpen) {
+        setPaletteOpen(false)
+        return true
+      }
+      if (presentation.open) {
+        setPresentation((p) => ({ ...p, open: false }))
+        return true
+      }
+      return false
+    },
+  })
+
+  const navTitle = selectedStudentId ? '学生学情诊断' : (tab === 'dashboard' ? '学情总览' : tab === 'exams' ? '拍卷与复核' : tab === 'papers' ? '智能出卷' : tab === 'builder' ? '试卷工坊' : tab === 'progress' ? '作业跟踪' : tab === 'kg' ? '教材知识库' : tab === 'students' ? '学生与班级' : '账号与设置')
+  const computedSaveState: SaveIndicatorState =
+    leaveSummary.busyCount > 0 || studioActionsRef.current.saveStatus?.state === 'saving'
+      ? 'saving'
+      : studioActionsRef.current.saveStatus?.state === 'error'
+        ? 'error'
+        : leaveSummary.dirtyCount > 0
+          ? 'dirty'
+          : 'saved'
+  const computedSaveDetail =
+    computedSaveState === 'saving'
+      ? '正在保存或写入…'
+      : computedSaveState === 'error'
+        ? studioActionsRef.current.saveStatus?.detail || '保存失败，请重试'
+        : computedSaveState === 'dirty'
+          ? `有 ${leaveSummary.dirtyCount} 项未保存更改（支持自动暂存与退出检查）`
+          : tab === 'papers' && studioActionsRef.current.saveStatus?.detail
+            ? studioActionsRef.current.saveStatus.detail
+            : '当前工作已保存'
+
+  useEffect(() => {
+    syncEditorState({
+      authenticated: true,
+      isTeacher: true,
+      canSave: computedSaveState === 'dirty' || computedSaveState === 'error' || tab === 'builder' || tab === 'papers',
+      canPrint: tab === 'papers' && Boolean(studioActionsRef.current.hasPaper),
+      canUndo: tab === 'papers' && Boolean(studioActionsRef.current.canUndo),
+      canRedo: tab === 'papers' && Boolean(studioActionsRef.current.canRedo),
+      canPresent: Boolean(activePaperDoc),
+      title: `${navTitle} · ${computedSaveState === 'dirty' ? '未保存' : computedSaveState === 'saving' ? '保存中' : '已保存'}`,
+    })
+  }, [tab, navTitle, computedSaveState, activePaperDoc, studioMetaTick])
 
   useEffect(() => {
     window.scrollTo(0, 0)
@@ -259,7 +735,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
               <div className="text-[11px] text-slate-400 truncate">{user.phone_or_email}</div>
             </div>
             <Pressable
-              onClick={onLogout}
+              onClick={handleLogoutSafe}
               title="退出登录"
               className="ml-auto p-2 rounded-full text-slate-500 hover:text-rose-600 hover:bg-rose-50"
             >
@@ -280,6 +756,8 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
                 aria-label="教学空间"
                 value={space.id}
                 onChange={(e) => {
+                  clearExportHistory()
+                  closePresentationWindow()
                   setStoredTenantId(+e.target.value)
                   location.reload()
                 }}
@@ -336,6 +814,20 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <Button
+              variant="ghost"
+              size="sm"
+              type="button"
+              className="hidden xl:inline-flex text-slate-500"
+              onClick={() => setPaletteOpen(true)}
+              title="快速查找命令 (Ctrl+K)"
+            >
+              <Search className="w-3.5 h-3.5" />
+              查找命令
+              <kbd className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-slate-100 border border-slate-200 text-slate-600">
+                Ctrl+K
+              </kbd>
+            </Button>
             <Button variant="glass" type="button" className="hidden md:inline-flex" onClick={() => navigate('papers')}>
               {tab === 'papers' ? '出卷设置' : '智能出卷'}
             </Button>{' '}
@@ -349,14 +841,35 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
             >
               拍卷批改
             </Button>
-            <Button variant="secondary" size="sm" onClick={onLogout} title="退出登录" className="md:hidden">
+            <Button variant="secondary" size="sm" onClick={handleLogoutSafe} title="退出登录" className="md:hidden">
               <LogOut className="w-3.5 h-3.5" />
               退出
             </Button>
           </div>
         </header>
 
-        <main key={tab} className="motion-enter p-4 sm:p-6 max-w-[1380px] w-full mx-auto space-y-5">
+        {(workspace.tabs.length > 0 || buildInfo?.runtime_mode === 'desktop') && (
+          <WorkspaceTabs
+            tabs={workspace.tabs}
+            activeKey={workspace.activeKey}
+            overflowCandidate={workspace.overflowCandidate}
+            onActivate={(t) => void activateWorkspaceTab(t)}
+            onClose={(t) => {
+              const next = workspace.closeTab(t.key)
+              if (next) void activateWorkspaceTab(next)
+              else if (workspace.activeKey === t.key) setActivePaperDoc(undefined)
+            }}
+            onNewPaper={() => dispatchCommand('paper.new')}
+            onOpenRecent={() => setRecentOpen(true)}
+            onResolveOverflow={(closeKey) => {
+              const openedTab = workspace.resolveOverflow(closeKey)
+              if (openedTab) void activateWorkspaceTab(openedTab)
+            }}
+            onDismissOverflow={workspace.dismissOverflow}
+          />
+        )}
+
+        <main key={tab} className="motion-enter flex-1 p-4 sm:p-6 max-w-[1380px] w-full mx-auto space-y-5">
           {baseError && (
             <LoadIssue
               message={baseError}
@@ -406,6 +919,46 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
           )}
           {tab === 'dashboard' && selectedStudentId === null && (
             <>
+              {shell.uncleanShutdown && !uncleanBannerDismissed && (
+                <div className="rounded-2xl border border-sky-200 bg-sky-50/80 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-950">
+                  <span>检测到上次应用未正常关闭，您可在「最近文档与自动暂存恢复点」核查并恢复未完成的工作。</span>
+                  <div className="flex items-center gap-2">
+                    <Button variant="primary" size="sm" onClick={() => setRecentOpen(true)}>
+                      查看可恢复记录
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={() => setUncleanBannerDismissed(true)}>
+                      知道了
+                    </Button>
+                  </div>
+                </div>
+              )}
+              {workspace.recentDocs.length > 0 && (
+                <div className="rounded-2xl border border-slate-200/80 bg-white px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <FolderClock className="w-4 h-4 text-teal-700 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-900 truncate">
+                        继续上次备课：{workspace.recentDocs[0].title}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        保留上次题号、版式与缩放进度 · 最近共有 {workspace.recentDocs.length} 份文档
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => void activateWorkspaceTab(workspace.recentDocs[0])}
+                    >
+                      继续上次
+                    </Button>
+                    <Button variant="glass" size="sm" onClick={() => setRecentOpen(true)}>
+                      全部最近文档
+                    </Button>
+                  </div>
+                </div>
+              )}
               {/* KPI Strip */}
 
               <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -611,6 +1164,29 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
                 classes={classrooms}
                 focus={focusNodeId}
                 focusStage={focusStage}
+                initialPaper={
+                  activePaperDoc && (!activePaperDoc.subject || activePaperDoc.subject === subject)
+                    ? activePaperDoc
+                    : undefined
+                }
+                activeTabKey={workspace.activeKey}
+                initialViewport={
+                  workspace.activeTab &&
+                  (workspace.activeTab.kind === 'paper_draft' || workspace.activeTab.kind === 'paper')
+                    ? {
+                        layout: workspace.activeTab.layout,
+                        viewMode: workspace.activeTab.viewMode,
+                        previewMode: workspace.activeTab.previewMode,
+                        selectedIndex: workspace.activeTab.selectedIndex,
+                        pageIndex: workspace.activeTab.pageIndex,
+                        zoom: workspace.activeTab.zoom,
+                      }
+                    : undefined
+                }
+                onViewportChange={handleViewportChange}
+                onPaperOpened={handlePaperOpened}
+                onStartPresentation={(p, idx) => openPresentationForCurrent(p, idx ?? 0, false)}
+                onStudioActionRegister={handleStudioActionRegister}
                 role="teacher"
               />
             </>
@@ -664,15 +1240,93 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
           )}
           {tab === 'ai' && (
             <>
-              <AccountCenter admin={admin} logout={onLogout} />
+              <AccountCenter admin={admin} logout={handleLogoutSafe} />
               <Button variant="secondary" onClick={onSwitchToParentPreview}>
                 切换至家长端
               </Button>
               {admin && <AISettingsView />}
+              <DataMaintenancePanel admin={admin} />
             </>
           )}
         </main>
+
+        <StatusBar
+          runtimeMode={buildInfo?.runtime_mode || (shell.connected ? 'desktop' : 'web')}
+          buildVersion={buildInfo?.product_version || '1.1.0'}
+          saveState={computedSaveState}
+          saveDetail={computedSaveDetail}
+          activeTasksCount={activeTasksCount}
+          exportCount={exportHistory.length}
+          presentationOpen={extPresentationOpen}
+          onOpenCommandPalette={() => setPaletteOpen(true)}
+          onOpenTasks={() => setTasksOpen(true)}
+          onOpenExports={() => setExportsOpen(true)}
+          onOpenAbout={() => setAboutState({ open: true, tab: 'about' })}
+          onRetrySave={() => studioActionsRef.current.retrySave?.()}
+        />
       </div>
+
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={desktopCommands} />
+
+      <RecentDocsModal
+        open={recentOpen}
+        onClose={() => setRecentOpen(false)}
+        recentDocs={workspace.recentDocs}
+        onOpenRecent={(doc) => void activateWorkspaceTab(doc)}
+        onResumeCheckpoint={(cp) => {
+          if (cp.subject && options.includes(cp.subject as SubjectType)) {
+            setSubject(cp.subject as SubjectType)
+          }
+          if (cp.doc_type === 'template_draft') navigate('builder')
+          else if (cp.doc_type === 'review_draft') navigate('exams')
+          else navigate('papers')
+          toast(`已跳转到「${cp.title}」所在模块`, 'info')
+        }}
+        onNewPaper={() => dispatchCommand('paper.new')}
+      />
+
+      <ExportHistoryModal
+        open={exportsOpen}
+        onClose={() => setExportsOpen(false)}
+        onReExport={(item) => {
+          if (!item.paperId) return
+          const base = item.paperMode === 'draft' ? `/paper-drafts/${item.paperId}` : `/papers/${item.paperId}`
+          const kind = item.kind || 'student'
+          const path = kind === 'spec' ? `${base}/spec.xlsx` : `${base}/pdf/${kind}${item.layout ? '?layout=' + item.layout : ''}`
+          void download(path, item.fileName, {
+            kind,
+            layout: item.layout,
+            paperId: item.paperId,
+            paperMode: item.paperMode,
+            paperTitle: item.paperTitle,
+          }).catch((e) => toast((e as Error).message, 'error'))
+        }}
+      />
+
+      <TaskCenterModal
+        open={tasksOpen}
+        onClose={() => setTasksOpen(false)}
+        onCountChange={setActiveTasksCount}
+        onRetryTask={() => navigate('exams')}
+      />
+
+      <PresentationModal
+        open={presentation.open}
+        paperId={presentation.paperId}
+        isDraft={presentation.isDraft}
+        initialIndex={presentation.index}
+        autoProjectExternal={presentation.external}
+        onClose={() => setPresentation((p) => ({ ...p, open: false }))}
+      />
+
+      <AboutModal
+        open={aboutState.open}
+        initialTab={aboutState.tab}
+        onClose={() => setAboutState((s) => ({ ...s, open: false }))}
+        buildInfo={buildInfo}
+      />
+
+      <DesktopCloseGuardModal />
 
       <StudentPanoramaModal
         studentId={panoramaStudentId}

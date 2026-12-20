@@ -1,5 +1,6 @@
 """Exercise the packaged service with disposable local credentials and storage."""
 
+import json
 import queue
 import secrets
 import socket
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import httpx
@@ -14,6 +16,7 @@ import httpx
 
 def verify(folder: Path, profile: Path):
     token = secrets.token_urlsafe(40)
+    t0 = time.perf_counter()
     # A pre-existing listener must never receive desktop traffic or credentials.
     with socket.socket() as occupied:
         try:
@@ -45,13 +48,14 @@ def verify(folder: Path, profile: Path):
                     target=lambda: lines.put(child.stdout.readline()), daemon=True
                 ).start()
                 status = lines.get(timeout=180)
+                service_ready_ms = int((time.perf_counter() - t0) * 1000)
                 assert status.startswith("READY "), "Service failed to start"
                 port = int(status.split()[1])
                 assert port != 18647
                 with httpx.Client(
                     base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=30
                 ) as client:
-                    check_http(client, token)
+                    check_http(client, token, folder, service_ready_ms)
             finally:
                 child.stdin.close()
                 child.wait(timeout=15)
@@ -60,7 +64,8 @@ def verify(folder: Path, profile: Path):
     assert not list((profile / "uploads").iterdir())
 
 
-def check_http(client: httpx.Client, token: str):
+def check_http(client: httpx.Client, token: str, folder: Path, service_ready_ms: int):
+    t_http = time.perf_counter()
     assert client.get("/").status_code == 403
     client.headers["X-Lixi-Session"] = token
     assert (
@@ -68,6 +73,14 @@ def check_http(client: httpx.Client, token: str):
         == 403
     )
     assert '<div id="root">' in client.get("/").raise_for_status().text
+    http_ready_ms = int((time.perf_counter() - t_http) * 1000)
+    build_meta = client.get("/api/v1/system/build-info").raise_for_status().json()
+    assert build_meta.get("runtime_mode") == "desktop", build_meta
+    pkg_info_file = folder / "build-info.json"
+    if pkg_info_file.is_file():
+        expected = json.loads(pkg_info_file.read_text(encoding="utf-8"))
+        assert build_meta["build_id"] == expected["build_id"], (build_meta, expected)
+        assert build_meta["product_version"] == expected["product_version"], (build_meta, expected)
     assert client.get("/api/v1/auth/me").status_code == 401
     login = (
         client.post(
@@ -106,7 +119,10 @@ def check_http(client: httpx.Client, token: str):
         )
         assert result["size"] >= 107308 and result["total"] >= 38
         assert len(result["items"][0]["sub_questions"]) == 3
-    print("Packaged API, isolation, shutdown and question bank checks passed.")
+    print(
+        f"Packaged API, isolation, shutdown and question bank checks passed "
+        f"(build={build_meta.get('build_id')}, service_ready_ms={service_ready_ms}, http_ready_ms={http_ready_ms})."
+    )
 
 
 if __name__ == "__main__":

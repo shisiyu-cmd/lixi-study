@@ -48,8 +48,15 @@ AI_FIELDS = {
 }
 
 
-_EXPECTED_TABLES = {"teacher_paper_drafts", "audit_logs"}
+_EXPECTED_TABLES = {
+    "teacher_paper_drafts",
+    "audit_logs",
+    "workspace_states",
+    "workspace_checkpoints",
+    "desktop_tasks",
+}
 _EXPECTED_CARD_COLS = {"textbook_tree_path", "worked_examples", "confusion_table"}
+_EXPECTED_REVISION_TABLES = ("generated_papers", "teacher_paper_drafts")
 
 
 def _pending_upgrade_reasons(conn: sqlite3.Connection) -> list[str]:
@@ -63,6 +70,11 @@ def _pending_upgrade_reasons(conn: sqlite3.Connection) -> list[str]:
         missing_cols = sorted(_EXPECTED_CARD_COLS - cols)
         if missing_cols:
             reasons.append("cols:" + ",".join(missing_cols))
+    for tbl in _EXPECTED_REVISION_TABLES:
+        if tbl in tables:
+            cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+            if "revision" not in cols:
+                reasons.append(f"col:{tbl}.revision")
     journal = conn.execute("PRAGMA journal_mode").fetchone()
     if not journal or str(journal[0]).lower() != "wal":
         reasons.append("journal:wal")
@@ -124,6 +136,8 @@ def configure(home: Path, signing_key: str) -> None:
     (home / "uploads").mkdir(exist_ok=True)
     os.environ.update(
         APP_ENV="production",
+        LIXI_DESKTOP_MODE="1",
+        LIXI_DESKTOP_HOME=str(home),
         SECRET_KEY=signing_key,
         CORS_ORIGINS="",
         DATABASE_URL="sqlite:///" + (home / "data" / "study_diag.db").as_posix(),
@@ -189,9 +203,12 @@ def main():
     if len(signing_key) < 40 or len(token) < 40:
         raise RuntimeError("Missing desktop session")
     home = Path(sys.argv[1]).resolve()
+    print("STAGE 正在检查数据目录与运行配置…", flush=True)
     configure(home, signing_key)
+    print("STAGE 正在核验数据结构与备份快照…", flush=True)
     backup_before_upgrade(home)
     del signing_key
+    print("STAGE 正在加载题库与教学引擎…", flush=True)
     from app.main import app
 
     app.mount("/", StaticFiles(directory=WEB, html=True))

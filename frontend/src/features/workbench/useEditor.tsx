@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { type ConfirmState, useToast } from '../../components/ui'
-import { action, request } from '../../lib/api'
+import { notifyDirtyChange, registerDirtySource } from '../../desktop/leaveGuard'
+import { action, api, request } from '../../lib/api'
 import { type StageType } from '../../types'
 
 import type { KP } from '../exam-studio/models'
@@ -27,6 +28,15 @@ export function useEditor({
     [recipient, pick] = useState(''),
     [preview, view] = useState(false),
     [confirmDlg, setConfirmDlg] = useState<ConfirmState>(null)
+  const [checkpointNotice, setCheckpointNotice] = useState('')
+  const modifiedRef = useRef(false)
+  const busyRef = useRef(false)
+  const docRef = useRef(doc)
+  const lastCheckpointAt = useRef(0)
+  modifiedRef.current = modified
+  busyRef.current = busy
+  docRef.current = doc
+  const checkpointKey = `${stage}-${subject}-${doc.id || 'new'}`
   const nodes = bank.data || []
   const q = doc.items[index],
     sum = doc.items.reduce((n, it) => n + it.points, 0)
@@ -57,6 +67,63 @@ export function useEditor({
   useEffect(() => {
     dirty(false)
   }, [])
+  useEffect(() => {
+    notifyDirtyChange()
+  }, [modified, busy])
+  // Auto-checkpoint unsubmitted template edits (2s debounce / 15s max) — never publishes a formal version.
+  useEffect(() => {
+    if (!modified) return
+    const now = Date.now()
+    const delay = now - lastCheckpointAt.current > 15000 ? 400 : 2000
+    const timer = window.setTimeout(() => {
+      lastCheckpointAt.current = Date.now()
+      void api
+        .saveCheckpoint('template_draft', checkpointKey, {
+          subject,
+          stage,
+          title: docRef.current.title || '未命名工坊模板',
+          base_revision: docRef.current.version || 0,
+          payload: { doc: docRef.current },
+        })
+        .then(() => {
+          setCheckpointNotice('已自动暂存草稿 ' + new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }))
+        })
+        .catch(() => {
+          setCheckpointNotice('自动暂存失败，请手动保存模板版本')
+        })
+    }, delay)
+    return () => window.clearTimeout(timer)
+  }, [modified, doc, checkpointKey, subject, stage])
+  useEffect(() => {
+    return registerDirtySource({
+      id: 'template-builder',
+      label: `试卷工坊《${doc.title || '未命名模板'}》`,
+      isDirty: () => modifiedRef.current,
+      isBusy: () => busyRef.current,
+      save: async () => {
+        const currentDoc = docRef.current
+        if (!currentDoc.title.trim()) return false
+        const items = currentDoc.items.map((it) => ({ ...it, node: it.node || nodes[0]?.id }))
+        if (items.some((it) => !it.stem.trim() || (it.kind !== 'manual' && !it.key.trim()))) return false
+        try {
+          const { id, ...body } = currentDoc
+          body.items = items
+          const m = await action<Master>('/templates' + (id ? '?template_id=' + id : ''), body)
+          replace(m)
+          bump((r) => r + 1)
+          void api.deleteCheckpoint('template_draft', checkpointKey).catch(() => {})
+          return true
+        } catch {
+          return false
+        }
+      },
+      discard: () => {
+        modify(false)
+        dirty(false)
+        void api.deleteCheckpoint('template_draft', checkpointKey).catch(() => {})
+      },
+    })
+  }, [doc.title, nodes, checkpointKey])
   function replace(next: Master, changed = false, i = 0) {
     load(next)
     modify(changed)
@@ -119,6 +186,8 @@ export function useEditor({
       const m = await action<Master>('/templates' + (!copy && id ? '?template_id=' + id : ''), body)
       replace(m)
       bump(rev + 1)
+      setCheckpointNotice('')
+      void api.deleteCheckpoint('template_draft', checkpointKey).catch(() => {})
       note('已保存第 ' + m.version + ' 版，可派发给学生。', 'success')
     })
   }
@@ -185,5 +254,6 @@ export function useEditor({
     sample,
     save,
     dispatch,
+    checkpointNotice,
   }
 }

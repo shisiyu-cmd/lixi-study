@@ -12,7 +12,9 @@ import type {
   TextbookExperiment,
   UserProfile,
 } from '../types'
-import type { KnowledgeCardData } from '../features/exam-studio/models'
+import type { KnowledgeCardData, Paper } from '../features/exam-studio/models'
+import type { BuildInfoData } from '../desktop/AboutModal'
+import { hasNativeWebView, markPendingDownload, recordWebExport } from '../desktop/bridge'
 
 const TOKEN_KEY = 'lixi_access_token'
 const TENANT_KEY = 'lixi_tenant_id'
@@ -84,12 +86,38 @@ export function action<T = unknown>(path: string, data?: unknown, method = 'POST
   })
 }
 
-export async function download(path: string, name: string) {
-  const blob = await (await authorized('/api/v1' + path)).blob()
+export async function download(
+  path: string,
+  name: string,
+  meta?: { kind?: string; layout?: string; paperId?: number; paperMode?: string; paperTitle?: string },
+) {
+  const res = await authorized('/api/v1' + path)
+  const blob = await res.blob()
+  if (hasNativeWebView()) {
+    markPendingDownload({
+      kind: meta?.kind || 'file',
+      layout: meta?.layout,
+      paperId: meta?.paperId,
+      paperMode: meta?.paperMode,
+      paperTitle: meta?.paperTitle,
+      fileName: name,
+    })
+  }
   const a = document.createElement('a')
   a.href = URL.createObjectURL(blob)
   a.download = name
   a.click()
+  if (!hasNativeWebView()) {
+    recordWebExport({
+      fileName: name,
+      kind: meta?.kind || 'file',
+      layout: meta?.layout,
+      paperId: meta?.paperId,
+      paperMode: meta?.paperMode,
+      paperTitle: meta?.paperTitle,
+      state: 'completed',
+    })
+  }
   setTimeout(() => URL.revokeObjectURL(a.href), 30000)
 }
 
@@ -404,4 +432,248 @@ export const api = {
       coaching_tip: string
     }>(`/api/v1/papers/${pid}/grade-step-photo`, { method: 'POST', body: fd })
   },
+
+  // --- Desktop Upgrade: Build Info, Paper Recovery, Workspace, Tasks, Presentation & Maintenance ---
+
+  getBuildInfo: () => request<BuildInfoData>('/api/v1/system/build-info'),
+
+  getPaper: (pid: number) => request<Paper>(`/api/v1/papers/${pid}`),
+
+  getPaperDraft: (pid: number) => request<Paper>(`/api/v1/paper-drafts/${pid}`),
+
+  clonePaperToDraft: (pid: number, isDraft: boolean) =>
+    request<Paper>(isDraft ? `/api/v1/paper-drafts/${pid}/clone-draft` : `/api/v1/papers/${pid}/clone-draft`, {
+      method: 'POST',
+    }),
+
+  getPresentation: (pid: number, isDraft: boolean) =>
+    request<{
+      id: number
+      mode: string
+      title: string
+      subject: SubjectType
+      stage: StageType
+      revision: number
+      items: {
+        index: number
+        section: string
+        stem: string
+        choices: string[]
+        figure_svg: string | null
+        figure_caption: string
+        sub_questions: { label: string; prompt: string }[]
+        scaffolding_hints: string[]
+        points: number
+        module: string
+        name: string
+      }[]
+    }>(isDraft ? `/api/v1/paper-drafts/${pid}/presentation` : `/api/v1/papers/${pid}/presentation`),
+
+  getWorkspaceState: () =>
+    request<{
+      open_tabs: Record<string, unknown>[]
+      active_tab_key: string
+      recent_docs: Record<string, unknown>[]
+      updated_at: string | null
+    }>('/api/v1/workspace/state'),
+
+  saveWorkspaceState: (payload: {
+    open_tabs: Record<string, unknown>[]
+    active_tab_key: string
+    recent_docs: Record<string, unknown>[]
+  }) =>
+    request<{ ok: boolean; updated_at: string }>('/api/v1/workspace/state', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  listCheckpoints: (docType?: string) =>
+    request<
+      {
+        id: number
+        doc_type: string
+        resource_key: string
+        subject: string
+        stage: string
+        title: string
+        base_revision: number
+        payload: Record<string, unknown>
+        updated_at: string | null
+      }[]
+    >('/api/v1/workspace/checkpoints' + (docType ? '?doc_type=' + encodeURIComponent(docType) : '')),
+
+  saveCheckpoint: (
+    docType: 'template_draft' | 'review_draft' | 'paper_edit',
+    resourceKey: string,
+    payload: {
+      subject: string
+      stage: string
+      title: string
+      base_revision?: number
+      payload: Record<string, unknown>
+    },
+  ) =>
+    request<{ ok: boolean; updated_at: string }>(
+      `/api/v1/workspace/checkpoints/${docType}/${encodeURIComponent(resourceKey)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  deleteCheckpoint: (docType: 'template_draft' | 'review_draft' | 'paper_edit', resourceKey: string) =>
+    request<{ ok: boolean }>(
+      `/api/v1/workspace/checkpoints/${docType}/${encodeURIComponent(resourceKey)}`,
+      { method: 'DELETE' },
+    ),
+
+  listTasks: (subject?: string) =>
+    request<
+      {
+        id: number
+        task_type: 'batch_grading' | 'class_export' | 'backup'
+        subject: string
+        title: string
+        operation_id: string
+        provider_id: string
+        model_name: string
+        status: 'queued' | 'running' | 'partial' | 'succeeded' | 'failed' | 'cancelled' | 'needs_check'
+        total_count: number
+        done_count: number
+        failed_count: number
+        items: {
+          key: string
+          label: string
+          student_id?: number | null
+          submission_id?: number | null
+          status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'needs_check'
+          error: string
+          attempts: number
+        }[]
+        error_summary: string
+        created_at: string | null
+        updated_at: string | null
+      }[]
+    >('/api/v1/tasks' + (subject ? '?subject=' + encodeURIComponent(subject) : '')),
+
+  createTask: (payload: {
+    task_type: 'batch_grading' | 'class_export' | 'backup'
+    subject?: string
+    title: string
+    operation_id?: string
+    provider_id?: string
+    model_name?: string
+    items: {
+      key: string
+      label: string
+      student_id?: number | null
+      submission_id?: number | null
+      status?: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'needs_check'
+      error?: string
+      attempts?: number
+    }[]
+  }) =>
+    request<{ id: number; operation_id: string; status: string }>('/api/v1/tasks', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateTask: (
+    taskId: number,
+    payload: {
+      status?: 'queued' | 'running' | 'partial' | 'succeeded' | 'failed' | 'cancelled' | 'needs_check'
+      items?: {
+        key: string
+        label: string
+        student_id?: number | null
+        submission_id?: number | null
+        status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'needs_check'
+        error: string
+        attempts: number
+      }[]
+      error_summary?: string
+    },
+  ) =>
+    request<{ id: number; status: string }>(`/api/v1/tasks/${taskId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  retryFailedTask: (taskId: number) =>
+    request<{ ok: boolean; retried_keys: string[] }>(`/api/v1/tasks/${taskId}/retry-failed`, {
+      method: 'POST',
+    }),
+
+  cancelTask: (taskId: number) =>
+    request<{ ok: boolean }>(`/api/v1/tasks/${taskId}/cancel`, { method: 'POST' }),
+
+  getStorageInfo: () =>
+    request<{
+      build: BuildInfoData
+      data_location_label: string
+      db_bytes: number
+      upload_count: number
+      upload_bytes: number
+      free_disk_bytes: number
+      total_disk_bytes: number
+      backup_count: number
+      latest_backup: {
+        backup_id: string
+        kind: string
+        created_at: string
+        product_version: string
+        schema_version: number | null
+        db_bytes: number
+        upload_count: number
+        upload_bytes: number
+        verified: boolean
+        excludes_secrets: boolean
+      } | null
+      backups: {
+        backup_id: string
+        kind: string
+        created_at: string
+        product_version: string
+        schema_version: number | null
+        db_bytes: number
+        upload_count: number
+        upload_bytes: number
+        verified: boolean
+        excludes_secrets: boolean
+      }[]
+      scope_notice: string
+    }>('/api/v1/system/storage-info'),
+
+  createBackup: () =>
+    request<{
+      ok: boolean
+      backup: {
+        backup_id: string
+        created_at: string
+        db_bytes: number
+        upload_count: number
+      }
+    }>('/api/v1/system/backups', { method: 'POST' }),
+
+  verifyBackup: (backupId: string) =>
+    request<{
+      backup_id: string
+      ok: boolean
+      db_integrity_ok: boolean
+      checked_upload_files: number
+      schema_version: number | null
+      issues: string[]
+      verified_in_isolation: boolean
+    }>(`/api/v1/system/backups/${encodeURIComponent(backupId)}/verify`, { method: 'POST' }),
+
+  getDiagnostics: () =>
+    request<{
+      generated_at: string
+      redacted: boolean
+      excludes: string[]
+      build: BuildInfoData
+      runtime: Record<string, string>
+      table_counts: Record<string, number>
+      recent_action_categories: { action: string; at: string | null }[]
+    }>('/api/v1/system/diagnostics'),
 }

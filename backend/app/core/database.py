@@ -15,6 +15,8 @@ _KNOWLEDGE_CARD_MIGRATIONS = {
     "confusion_table": "TEXT NOT NULL DEFAULT '[]'",
 }
 
+_REVISION_TABLES = ("generated_papers", "teacher_paper_drafts")
+
 
 def ensure_schema_migrations(bind) -> None:
     """Lightweight additive migration for existing local SQLite DBs (create_all never alters tables)."""
@@ -27,6 +29,12 @@ def ensure_schema_migrations(bind) -> None:
             with bind.begin() as conn:
                 for name, ddl in missing.items():
                     conn.execute(text(f"ALTER TABLE knowledge_cards ADD COLUMN {name} {ddl}"))
+    for tbl in _REVISION_TABLES:
+        if tbl in tables:
+            cols = {c["name"] for c in inspector.get_columns(tbl)}
+            if "revision" not in cols:
+                with bind.begin() as conn:
+                    conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN revision INTEGER NOT NULL DEFAULT 1"))
 
 
 def _build_engine(database_url: str):
