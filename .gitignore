@@ -19,6 +19,8 @@ recognition.env
 recognition.path
 *.dpapi
 *.lnk
+*.dmg
+session.key
 window-settings.json
 
 # Local Database & Uploads

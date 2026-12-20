@@ -1,4 +1,4 @@
-"""Private, same-origin HTTP server for the Windows shell only."""
+"""Private, same-origin HTTP server for the Windows and macOS desktop shells."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from starlette.staticfiles import StaticFiles
 
 HOST = "127.0.0.1"
 PORT = 18647
-WEB = Path(__file__).resolve().parents[1] / "web"
+WEB = Path(os.environ.get("LIXI_DESKTOP_WEB_DIR") or (Path(__file__).resolve().parents[1] / "web"))
 AI_FIELDS = {
     "VISION_BASE_URL",
     "VISION_API_KEY",
@@ -145,6 +145,18 @@ def configure(home: Path, signing_key: str) -> None:
     )
 
 
+def _cookie_value(headers: dict[bytes, bytes], name: bytes) -> bytes:
+    raw = headers.get(b"cookie", b"")
+    if not raw:
+        return b""
+    prefix = name + b"="
+    for part in raw.split(b";"):
+        chunk = part.strip()
+        if chunk.startswith(prefix):
+            return chunk[len(prefix) :].strip()
+    return b""
+
+
 class PrivateApp:
     """Reject ordinary browser traffic, including requests from other localhost apps."""
 
@@ -158,10 +170,14 @@ class PrivateApp:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         headers = dict(scope["headers"])
+        sec_fetch = headers.get(b"sec-fetch-site", b"")
+        header_ok = hmac.compare_digest(headers.get(b"x-lixi-session", b""), self.key)
+        cookie_ok = hmac.compare_digest(_cookie_value(headers, b"lixi_desktop_session"), self.key)
         if (
             headers.get(b"host") != self.host
             or headers.get(b"origin", self.origin) != self.origin
-            or not hmac.compare_digest(headers.get(b"x-lixi-session", b""), self.key)
+            or (sec_fetch and sec_fetch not in (b"same-origin", b"none"))
+            or not (header_ok or cookie_ok)
         ):
             return await Response(status_code=403)(scope, receive, send)
 
@@ -213,7 +229,8 @@ def main():
 
     app.mount("/", StaticFiles(directory=WEB, html=True))
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         try:
             sock.bind((HOST, PORT))
         except OSError:

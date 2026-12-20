@@ -66,7 +66,7 @@ def page_setup(layout: str, *, key: bool = False, sheet: bool = False) -> str:
             + "（第 #p 页 / 共 #counter(page).final().first() 页）])"
         )
     return f"""
-#set text(font: ("SimSun", "Microsoft YaHei", "Noto Sans CJK SC"), size: 10.5pt, fill: luma(20))
+#set text(font: ("SimSun", "Songti SC", "STSong", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"), size: 10.5pt, fill: luma(20))
 #set page({paper}, margin: (top: {top}mm, bottom: {bottom}mm, left: {left}mm, right: {right}mm),
   background: context {{
     let p = counter(page).get().first()

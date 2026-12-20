@@ -1,6 +1,7 @@
 """Exercise the packaged service with disposable local credentials and storage."""
 
 import json
+import os
 import queue
 import secrets
 import socket
@@ -24,21 +25,30 @@ def verify(folder: Path, profile: Path):
             occupied.listen(1)
         except OSError:
             pass
+        py_bin = folder / ("runtime/python.exe" if sys.platform == "win32" else "runtime/bin/python3")
+        popen_kwargs: dict = {
+            "cwd": folder,
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "text": True,
+            "encoding": "utf8",
+        }
+        if sys.platform == "win32" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+            popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        else:
+            env = dict(os.environ)
+            env["PYTHONPATH"] = str(folder / "backend")
+            popen_kwargs["env"] = env
         with subprocess.Popen(
             [
-                str(folder / "runtime/python.exe"),
+                str(py_bin),
                 "-B",
                 "-X",
                 "utf8",
                 "backend/server.py",
                 str(profile),
             ],
-            cwd=folder,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            text=True,
-            encoding="utf8",
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            **popen_kwargs,
         ) as child:
             try:
                 child.stdin.write(f"{secrets.token_urlsafe(48)}\n{token}\n")
@@ -73,6 +83,21 @@ def verify(folder: Path, profile: Path):
 def check_http(client: httpx.Client, token: str, folder: Path, service_ready_ms: int):
     t_http = time.perf_counter()
     assert client.get("/").status_code == 403
+    # Verify private desktop session cookie auth (used by macOS WKWebView) also succeeds and enforces Origin/Sec-Fetch-Site
+    assert (
+        client.get("/", headers={"Cookie": f"lixi_desktop_session={token}"}).status_code
+        == 200
+    )
+    assert (
+        client.get(
+            "/",
+            headers={
+                "Cookie": f"lixi_desktop_session={token}",
+                "Sec-Fetch-Site": "cross-site",
+            },
+        ).status_code
+        == 403
+    )
     client.headers["X-Lixi-Session"] = token
     assert (
         client.get("/", headers={"Origin": "https://example.invalid"}).status_code

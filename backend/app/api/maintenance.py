@@ -34,6 +34,7 @@ _SENSITIVE_FILENAMES = {
     "recognition.env",
     "recognition.path",
     "session.dpapi",
+    "session.key",
     "window-settings.json",
 }
 _EXCLUDED_DIR_NAMES = {"WebView", "backups", "__pycache__"}

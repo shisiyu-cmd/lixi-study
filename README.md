@@ -16,9 +16,12 @@
 
 原始总览规范见 [ARCHITECTURE_SPEC_FOR_GPT.md](./ARCHITECTURE_SPEC_FOR_GPT.md)，Phase 1–6 交付规格见 [NEXT_PHASE_EXECUTION_SPEC_FOR_GPT.md](./NEXT_PHASE_EXECUTION_SPEC_FOR_GPT.md)，桌面工作台升级方案见 [DESKTOP_UPGRADE_PLAN.md](./DESKTOP_UPGRADE_PLAN.md)。
 
-## Windows 桌面版
+## Windows 与 macOS 桌面版
 
-安装后双击桌面的「理析学情」。首次使用选择「老师」和「立即注册」，点击「智能出卷」可直接生成和导出草稿。需要在线派发时再到「学生与班级」建档。桌面版使用独立的本机账号与数据库，关闭窗口会同步关闭本机服务。构建、识别配置与备份方法见[桌面版说明](desktop/README.md)。
+- **Windows 桌面版**：安装后双击桌面的「理析学情」（基于 .NET + Edge WebView2）。构建、识别配置与备份方法见 [Windows 桌面版说明](desktop/README.md)。
+- **macOS 桌面版**：原生 Swift + AppKit + `WKWebView` 桌面应用（`理析学情.app` / `.dmg`），内置独立 Python 3.13 运行时、完整知识库与离线题库，支持双屏投屏、关闭保护、Finder 定位与 `⌘` 快捷键。安装、Gatekeeper 首次打开说明与自行构建方式见 [macOS 桌面版说明](desktop-macos/README.md)，也可在 macOS/Linux 上使用 `./start-dev.sh` 一键启动网页开发版。
+
+首次使用选择「老师」和「立即注册」，点击「智能出卷」可直接生成和导出草稿。需要在线派发时再到「学生与班级」建档。桌面版使用独立的本机账号与数据库，关闭窗口会同步关闭本机服务。
 
 ## 教师网络题库
 
