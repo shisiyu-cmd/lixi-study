@@ -44,12 +44,18 @@ def verify(folder: Path, profile: Path):
                 child.stdin.write(f"{secrets.token_urlsafe(48)}\n{token}\n")
                 child.stdin.flush()
                 lines = queue.Queue()
-                threading.Thread(
-                    target=lambda: lines.put(child.stdout.readline()), daemon=True
-                ).start()
+
+                def _read_ready():
+                    while True:
+                        line = child.stdout.readline()
+                        if not line or not line.startswith("STAGE "):
+                            lines.put(line)
+                            break
+
+                threading.Thread(target=_read_ready, daemon=True).start()
                 status = lines.get(timeout=180)
                 service_ready_ms = int((time.perf_counter() - t0) * 1000)
-                assert status.startswith("READY "), "Service failed to start"
+                assert status.startswith("READY "), f"Service failed to start: {status!r}"
                 port = int(status.split()[1])
                 assert port != 18647
                 with httpx.Client(
