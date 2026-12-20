@@ -248,19 +248,22 @@ def build_icns(resources_dir: Path, runtime_python: Path) -> None:
     with tempfile.TemporaryDirectory() as td:
         iconset = Path(td) / "AppIcon.iconset"
         iconset.mkdir()
-        script = (
-            "from pathlib import Path; from PIL import Image, ImageDraw; "
-            "art = Image.new('RGBA', (1024, 1024), (0, 0, 0, 0)); "
-            "d = ImageDraw.Draw(art); "
-            "d.rounded_rectangle((72, 72, 952, 952), 204, fill='#087c6b'); "
-            "d.polygon([(204, 344), (484, 422), (484, 782), (204, 704)], fill='#ffffff'); "
-            "d.polygon([(820, 344), (540, 422), (540, 782), (820, 704)], fill='#acfae3'); "
-            "d.line([(268 + x, 326 - 108 * (1 - (x / 244 - 1) ** 2)) for x in range(489)], fill='#acfae3', width=26); "
-            "d.ellipse((468, 174, 556, 262), fill='#ffffff'); "
-            f"out = Path({str(iconset)!r}); "
-            "for sz in (16, 32, 128, 256, 512): "
-            "  art.resize((sz, sz), Image.Resampling.LANCZOS).save(out / f'icon_{sz}x{sz}.png'); "
-            "  art.resize((sz * 2, sz * 2), Image.Resampling.LANCZOS).save(out / f'icon_{sz}x{sz}@2x.png')"
+        script = "\n".join(
+            [
+                "from pathlib import Path",
+                "from PIL import Image, ImageDraw",
+                "art = Image.new('RGBA', (1024, 1024), (0, 0, 0, 0))",
+                "d = ImageDraw.Draw(art)",
+                "d.rounded_rectangle((72, 72, 952, 952), 204, fill='#087c6b')",
+                "d.polygon([(204, 344), (484, 422), (484, 782), (204, 704)], fill='#ffffff')",
+                "d.polygon([(820, 344), (540, 422), (540, 782), (820, 704)], fill='#acfae3')",
+                "d.line([(268 + x, 326 - 108 * (1 - (x / 244 - 1) ** 2)) for x in range(489)], fill='#acfae3', width=26)",
+                "d.ellipse((468, 174, 556, 262), fill='#ffffff')",
+                f"out = Path({str(iconset)!r})",
+                "for sz in (16, 32, 128, 256, 512):",
+                "    art.resize((sz, sz), Image.Resampling.LANCZOS).save(out / f'icon_{sz}x{sz}.png')",
+                "    art.resize((sz * 2, sz * 2), Image.Resampling.LANCZOS).save(out / f'icon_{sz}x{sz}@2x.png')",
+            ]
         )
         run([str(runtime_python), "-B", "-c", script])
         run(["iconutil", "-c", "icns", str(iconset), "-o", str(resources_dir / "AppIcon.icns")])
