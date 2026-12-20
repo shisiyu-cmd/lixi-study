@@ -1,135 +1,97 @@
-import { ChevronDown, Download, FileSpreadsheet, FileText, Printer } from 'lucide-react'
-import { useState, useId, useRef, useEffect } from 'react'
-import { Button, Collapse, Select } from '../../components/ui'
+import { Download, FileSpreadsheet, FileText, Archive, Printer } from 'lucide-react'
+import { useState } from 'react'
+import { Button, Modal, Select } from '../../components/ui'
+import { layouts, paperSpec, type Layout } from './paperSpecs'
 
-export function ExportMenu({ download, onDownload }: {
+interface Props {
+  omr: boolean
+  activeLayout: Layout
   download: string
-  onDownload: (kind: string, layout?: string) => Promise<void>
-}) {
-  const [exportOpen, setExportOpen] = useState(false)
-  const exportRef = useRef<HTMLDivElement>(null)
-  const exportId = useId()
-  useEffect(() => {
-    if (!exportOpen) return
-    const timer = window.setTimeout(
-      () =>
-        exportRef.current
-          ?.querySelector('.export-list')
-          ?.scrollIntoView({ block: 'nearest', behavior: 'instant' }),
-      330,
-    )
-    const dismiss = (e: PointerEvent) => {
-      if (!exportRef.current?.contains(e.target as Node)) setExportOpen(false)
-    }
-    const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setExportOpen(false)
-        exportRef.current?.querySelector('button')?.focus()
-      }
-    }
-    document.addEventListener('pointerdown', dismiss)
-    document.addEventListener('keydown', key)
-    return () => {
-      window.clearTimeout(timer)
-      document.removeEventListener('pointerdown', dismiss)
-      document.removeEventListener('keydown', key)
-    }
-  }, [exportOpen])
-  const [wordLayout, setWordLayout] = useState('a4_double')
+  onDownload: (kind: string, layout?: Layout) => Promise<void>
+}
+
+export function ExportMenu({ activeLayout, download, onDownload, omr }: Props) {
+  const [open, setOpen] = useState(false)
+  const [wordLayout, choose] = useState<Layout>(activeLayout)
+  const name = layouts.find((l) => l.value === activeLayout)?.label
+  function save(kind: string, layout?: Layout) {
+    setOpen(false)
+    void onDownload(kind, layout)
+  }
   return (
-    <div ref={exportRef} className="relative">
+    <>
       <Button
         variant="primary"
+        size="sm"
         type="button"
-        aria-expanded={exportOpen}
         loading={!!download}
-        aria-controls={exportId}
-        onClick={() => setExportOpen(!exportOpen)}
+        onClick={() => {
+          choose(activeLayout)
+          setOpen(true)
+        }}
       >
         <Download size={15} />
         {download ? '正在导出…' : '下载 / 导出'}
-        <ChevronDown size={14} />
       </Button>
-      <div className="export-menu">
-        <Collapse open={exportOpen} id={exportId}>
-          <div
-            className="export-list"
-            onClick={(e) => {
-              if ((e.target as HTMLElement).closest('button')) setExportOpen(false)
-            }}
-          >
-            <h4>试卷 PDF</h4>
-            <Button
-              variant="glass"
-              size="sm"
-              type="button"
-              disabled={!!download} onClick={() => onDownload('student', 'a4_single')}
-            >
-              <Printer className="w-3.5 h-3.5" />
-              学生 PDF (A4)
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              type="button"
-              disabled={!!download} onClick={() => onDownload('student', 'a4_double')}
-            >
-              A4 双栏 PDF
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              type="button"
-              disabled={!!download} onClick={() => onDownload('student', 'a3_double')}
-            >
-              A3 双栏 PDF
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              type="button"
-              disabled={!!download} onClick={() => onDownload('key', 'a4_single')}
-            >
-              <Download className="w-3.5 h-3.5" />
-              教师解析 PDF
-            </Button>
-            <h4>可编辑 Word</h4>{' '}
-            <Select
-              aria-label="Word 版式"
-              value={wordLayout}
-              onChange={(e) => setWordLayout(e.target.value)}
-            >
-              <option value="a4_single">Word · A4 单栏</option>
-              <option value="a4_double">Word · A4 双栏</option>
-              <option value="a3_double">Word · A3 横向双栏</option>
-            </Select>
-            <Button
-              variant="secondary"
-              size="sm"
-              type="button"
-              disabled={!!download} onClick={() => onDownload('word', wordLayout)}
-            >
-              <FileText className="w-3.5 h-3.5" />
-              学生 Word
-            </Button>
-            <Button size="sm" type="button" disabled={!!download} onClick={() => onDownload('answers', wordLayout)}>
-              解析 Word
-            </Button>
-            <h4>答题与教研资料</h4>{' '}
-            <Button variant="secondary" size="sm" type="button" disabled={!!download} onClick={() => onDownload('sheet')}>
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              标准答题卡 PDF
-            </Button>
-            <Button variant="secondary" size="sm" type="button" disabled={!!download} onClick={() => onDownload('spec')}>
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              细目表 Excel
-            </Button>
-            <Button size="sm" type="button" disabled={!!download} onClick={() => onDownload('zip')}>
-              打包 ZIP
-            </Button>
-          </div>
-        </Collapse>
-      </div>
-    </div>
+      <Modal open={open} title={'按当前预览规格导出（' + name + '）'} onClose={() => setOpen(false)}>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <Button onClick={() => save('student', activeLayout)}>
+            <Printer size={15} />
+            学生试卷 PDF（{name}）
+          </Button>
+          <Button onClick={() => save('sheet', activeLayout)}>
+            <FileText size={15} />
+            配套答题卡 PDF（{paperSpec(activeLayout).name}）
+          </Button>
+          <Button onClick={() => save('key', activeLayout)}>教师解析 PDF（{name}）</Button>
+          <Button variant="primary" onClick={() => save('zip', activeLayout)}>
+            <Archive size={15} />
+            打包整套 ZIP
+          </Button>
+        </div>
+        <p className="mt-2 text-xs text-slate-500">
+          整套包含试卷、解析及配套答题卡。已派发的试卷按整场考试打包。
+        </p>
+        {omr && (
+          <Button className="mt-3" size="sm" onClick={() => save('card')}>
+            下载固定版式 OMR 扫描卡
+          </Button>
+        )}
+        <h4 className="mt-5 mb-2 text-sm font-bold">其他规格与可编辑文档</h4>
+        <Select
+          value={wordLayout}
+          aria-label="其他导出规格"
+          className="w-full"
+          onChange={(e) => choose(e.target.value as Layout)}
+        >
+          {layouts.map((l) => (
+            <option key={l.value} value={l.value}>
+              {l.label}
+            </option>
+          ))}
+        </Select>
+        <div className="grid gap-2 mt-3 sm:grid-cols-2">
+          <Button size="sm" onClick={() => save('student', wordLayout)}>
+            学生试卷 PDF
+          </Button>
+          <Button size="sm" onClick={() => save('key', wordLayout)}>
+            教师解析 PDF
+          </Button>
+          <Button size="sm" onClick={() => save('sheet', wordLayout)}>
+            {paperSpec(wordLayout).name} 答题卡 PDF
+          </Button>
+          <Button size="sm" onClick={() => save('word', wordLayout)}>
+            学生试卷 Word
+          </Button>
+          <Button size="sm" onClick={() => save('answers', wordLayout)}>
+            教师解析 Word
+          </Button>
+          <Button size="sm" onClick={() => save('spec')}>
+            <FileSpreadsheet size={14} />
+            双向细目表 Excel
+          </Button>
+        </div>
+      </Modal>
+    </>
   )
 }

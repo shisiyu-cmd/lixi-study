@@ -9,6 +9,10 @@ from pathlib import Path
 from typing import Any
 
 import typst
+
+from app.services.diagrams import classify_figure_tier, figure_width_mm, figure_width_pct
+from app.services.print_layout import page_setup
+from app.services.answer_sheet import calc_essay_box_mm as calc_essay_box_mm, compile_answer_sheet_typst_pdf as compile_answer_sheet_typst_pdf
 from docx import Document
 from docx.enum.section import WD_SECTION, WD_ORIENT
 from docx.oxml import OxmlElement, parse_xml
@@ -430,25 +434,6 @@ def compile_exam_typst_pdf(
     score_hdr = ", ".join([f"[*题号*]"] + [f"[*{c}*]" for c in sec_nums] + ["[*总分*]"])
     score_empty = ", ".join(["[得分]"] + ["[]"] * (len(sec_nums) + 1))
 
-    sealing_bg = (
-        '  background: context if counter(page).get().first() == 1 {\n'
-        '    place(left + horizon, dx: 0.75cm, rotate(-90deg, reflow: true)[\n'
-        '      #text(size: 8.5pt, fill: luma(85))[\n'
-        '        姓名：#underline[　　　　　]　　班级：#underline[　　　　]　　准考证号：#underline[　　　　　　]　　\n'
-        '      ]\n'
-        '    ])\n'
-        '    place(left + top, dx: 1.55cm, dy: 1.4cm, line(start: (0pt, 0pt), end: (0pt, 26.8cm), stroke: (paint: luma(110), thickness: 0.7pt, dash: "dashed")))\n'
-        '    place(left + horizon, dx: 1.72cm, rotate(-90deg, reflow: true)[\n'
-        '      #text(size: 8pt, fill: luma(115))[— — — — 密 — — — — 封 — — — — 线 — — — — 内 — — — — 不 — — — — 要 — — — — 答 — — — — 题 — — — —]\n'
-        '    ])\n'
-        '  },\n'
-        if not is_key
-        else ""
-    )
-
-    left_margin = "2.65cm" if not is_key else "2.0cm"
-    if is_a3:
-        left_margin = "2.45cm" if not is_key else "1.8cm"
     notice_block = (
         '#rect(width: 100%, stroke: 0.6pt + luma(150), inset: (x: 8pt, y: 6pt), radius: 2pt)[\n'
         '  #text(size: 8.8pt, fill: luma(55))[\n'
@@ -463,22 +448,15 @@ def compile_exam_typst_pdf(
         else '#line(length: 100%, stroke: 0.8pt + luma(150))\n#v(4pt)\n'
     )
 
-    page_geom = (
-        'paper: "a3", flipped: true, margin: (top: 1.5cm, bottom: 1.6cm, left: '
-        + left_margin
-        + ', right: 1.8cm)'
-        if is_a3
-        else 'paper: "a4", margin: (top: 1.8cm, bottom: 1.9cm, left: '
-        + left_margin
-        + ', right: 1.8cm)'
-    )
+    setup = page_setup(layout, key=is_key) + """
+#set par(leading: 0.74em, spacing: 0.55em)
+#let question(body) = layout(size => {
+  let h = measure(body, width: size.width).height
+  block(width: 100%, breakable: h > 221mm, above: 4pt, below: 6pt, body)
+})
+"""
     header_typst = (
-        f'#set page({page_geom},\n'
-        + sealing_bg
-        + '  footer: context align(center, text(size: 8.5pt, fill: luma(120))[第 #counter(page).display() 页（共 #counter(page).final().first() 页）]))\n'
-        '#set text(font: ("SimSun", "Microsoft YaHei", "Noto Sans CJK SC"), size: 10.5pt, fill: luma(20))\n'
-        '#set par(leading: 0.82em, spacing: 0.68em)\n'
-        + ('#align(left, text(size: 9pt, weight: "bold", fill: luma(70))[绝密 ★ 启用前])\n' if not is_key else "")
+        ('#align(left, text(size: 9pt, weight: "bold", fill: luma(70))[绝密 ★ 启用前])\n' if not is_key else "")
         + f'#align(center, text(size: 11pt, fill: luma(60))[{_line_to_typst(exam_tag)}])\n'
         + f'#align(center, text(size: 16pt, weight: "bold")[{_line_to_typst(title)}])\n'
         + f'#align(center, text(size: 9.5pt, fill: luma(70))[{_line_to_typst(subtitle)}])\n'
@@ -488,53 +466,69 @@ def compile_exam_typst_pdf(
 
     svg_assets: dict[str, str] = {}
     body_lines: list[str] = []
+    question: list[str] = []
+
+    def flush_question():
+        if question:
+            body_lines.append("#question[\n" + "\n".join(question) + "\n]")
+            question.clear()
     fig_counter = 0
     for sec in sections:
+        flush_question()
         if sec.get("heading"):
             body_lines.append(f'#v(6pt)\n#text(size: 11.5pt, weight: "bold")[{_line_to_typst(sec["heading"])}]\n#v(2pt)')
         for line in sec.get("lines", []):
             if line.get("spacer"):
-                body_lines.append("#v(5pt)")
+                flush_question()
             elif line.get("section_header"):
+                flush_question()
                 hdr = _line_to_typst(line["section_header"])
                 note = _line_to_typst(line.get("section_note", ""))
                 body_lines.append(
-                    f'#v(6pt)\n#block(breakable: false)[#text(size: 11.5pt, weight: "bold")[{hdr}]　#text(size: 9.2pt, fill: luma(75))[{note}]]\n#v(2pt)'
+                    f'#block(sticky: true, breakable: false, above: 6pt, below: 3pt)[#text(size: 11.5pt, weight: "bold")[{hdr}]　#text(size: 9.2pt, fill: luma(75))[{note}]]'
                 )
             elif line.get("choices"):
                 ch_list = line["choices"]
                 max_len = max(len(str(c)) for c in ch_list) if ch_list else 10
-                cols = "1fr, 1fr, 1fr, 1fr" if max_len <= 14 else "1fr, 1fr"
+                limit = 7 if layout == "a4_double" else 14
+                cols = "1fr, " * (4 if max_len <= limit else 2 if max_len <= limit * 2 else 1)
                 cells = ", ".join(f"[{_line_to_typst(c)}]" for c in ch_list)
-                body_lines.append(f'#pad(left: 1.2em, grid(columns: ({cols}), row-gutter: 5pt, column-gutter: 10pt, {cells}))')
+                question.append(f'#pad(left: 1.2em, grid(columns: ({cols}), row-gutter: 5pt, column-gutter: 10pt, {cells}))')
             elif line.get("answer_box"):
                 h_pt = int(line.get("height_pt", 76))
-                body_lines.append(
+                question.append(
                     f'#rect(width: 100%, height: {h_pt}pt, stroke: 0.45pt + luma(195), radius: 2pt, inset: 6pt)[#text(size: 9.5pt, fill: luma(110))[解：]]'
                 )
             elif line.get("svg"):
                 fig_counter += 1
                 fname = f"fig_{fig_counter}.svg"
                 svg_assets[fname] = line["svg"]
-                body_lines.append(f'#align(center)[#image("{fname}", width: 50%)]')
+                fig_tier = line.get("figure_tier") or classify_figure_tier(
+                    line.get("figure_spec"),
+                    line["svg"],
+                    line.get("caption", ""),
+                )
+                width_pct = figure_width_pct(fig_tier, layout)
+                question.append(f'#align(center)[#image("{fname}", width: {width_pct}%, height: auto)]')
                 if line.get("caption"):
-                    body_lines.append(
+                    question.append(
                         f'#align(center, text(size: 8.5pt, fill: luma(95))[{_line_to_typst(line["caption"])}]) #parbreak()'
                     )
             elif line.get("muted"):
-                body_lines.append(f'#text(size: 9.5pt, fill: luma(75))[{_line_to_typst(line["text"])}] #parbreak()')
+                question.append(f'#text(size: 9.5pt, fill: luma(75))[{_line_to_typst(line["text"])}] #parbreak()')
             elif line.get("bold"):
-                body_lines.append(f'#text(weight: "bold")[{_line_to_typst(line["text"])}] #parbreak()')
+                question.append(f'#text(weight: "bold")[{_line_to_typst(line["text"])}] #parbreak()')
             else:
-                body_lines.append(f'{_line_to_typst(line["text"])} #parbreak()')
+                question.append(f'{_line_to_typst(line["text"])} #parbreak()')
 
+    flush_question()
     body_flow = "\n".join(body_lines)
-    if is_double:
-        gutter = "1.4cm" if is_a3 else "1.0cm"
-        # Header spans the full page width; body flows in two balanced columns below.
-        source = header_typst + f"\n#columns(2, gutter: {gutter})[\n{body_flow}\n]"
+    if is_a3:
+        source = setup + "#columns(2, gutter: 18mm)[\n" + header_typst + body_flow + "\n]"
+    elif is_double:
+        source = setup + header_typst + "#columns(2, gutter: 9mm)[\n" + body_flow + "\n]"
     else:
-        source = header_typst + "\n" + body_flow
+        source = setup + header_typst + body_flow
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         for fname, content in svg_assets.items():
@@ -543,37 +537,19 @@ def compile_exam_typst_pdf(
         main_typ.write_text(source, encoding="utf-8")
         try:
             return typst.compile(str(main_typ))
-        except Exception:
-            fallback_lines: list[str] = [
-                '#set page(paper: "a4", margin: 2cm)',
-                '#set text(font: ("Microsoft YaHei", "Noto Sans CJK SC", "SimSun"), size: 10.5pt)',
-                f'#align(center, text(size: 15pt, weight: "bold")[#"{_typst_escape_str(latex_to_unicode(title))}"])',
-                f'#align(center)[#"{_typst_escape_str(latex_to_unicode(subtitle))}"]',
-                '#line(length: 100%, stroke: 0.5pt + luma(180))',
-            ]
-            fb_fig = 0
+        except typst.TypstError:
+            # Retain layout, answers, diagrams and options on an unsupported math expression.
+            # Only replace the math fragments emitted by _line_to_typst, never user text.
+            plain = source
             for sec in sections:
-                if sec.get("heading"):
-                    fallback_lines.append(
-                        f'#text(weight: "bold")[#"{_typst_escape_str(latex_to_unicode(sec["heading"]))}"] #parbreak()'
-                    )
-                for line in sec.get("lines", []):
-                    if line.get("spacer"):
-                        fallback_lines.append("#v(6pt)")
-                    elif line.get("svg"):
-                        fb_fig += 1
-                        fname = f"fig_{fb_fig}.svg"
-                        if fname in svg_assets:
-                            fallback_lines.append(f'#align(center)[#image("{fname}", width: 54%)]')
-                    else:
-                        clean = "".join(
-                            latex_to_unicode(c) if k == "math" else c
-                            for k, c, _ in tokenize_math_text(line.get("text", ""))
-                        )
-                        fallback_lines.append(f'#"{_typst_escape_str(clean)}" #parbreak()')
-            fb_typ = root / "fallback.typ"
-            fb_typ.write_text("\n".join(fallback_lines), encoding="utf-8")
-            return typst.compile(str(fb_typ))
+                for row in sec.get("lines", []):
+                    for value in (row.get("text"), row.get("caption"), *(row.get("choices") or [])):
+                        if value and "$" in value:
+                            plain = plain.replace(_line_to_typst(value), '#"' + _typst_escape_str(latex_to_unicode(value)) + '"')
+            if plain == source:
+                raise
+            main_typ.write_text(plain, encoding="utf-8")
+            return typst.compile(str(main_typ))
 
 
 # ==================== Word (.docx) Native OMML Math Renderer ====================
@@ -863,12 +839,18 @@ def build_word_docx(
         para.paragraph_format.keep_together = True
 
         if item.get("figure_svg"):
-            png_bytes = svg_to_png_bytes(item["figure_svg"])
+            fig_tier = classify_figure_tier(
+                item.get("figure_spec"),
+                item["figure_svg"],
+                item.get("figure_caption", ""),
+            )
+            target_mm = figure_width_mm(fig_tier, column_mm, layout)
+            png_bytes = svg_to_png_bytes(item["figure_svg"], width_pt=max(200, int(round(target_mm * 3.2))))
             if png_bytes:
                 img_p = document.add_paragraph()
                 img_p.alignment = 1
                 img_p.paragraph_format.keep_with_next = bool(item.get("figure_caption") or item.get("choices"))
-                img_p.add_run().add_picture(io.BytesIO(png_bytes), width=Mm(min(90, column_mm - 3)))
+                img_p.add_run().add_picture(io.BytesIO(png_bytes), width=Mm(target_mm))
                 if item.get("figure_caption"):
                     cap_p = append_math_paragraph(document, item["figure_caption"], muted=True)
                     cap_p.alignment = 1

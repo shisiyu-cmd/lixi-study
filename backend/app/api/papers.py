@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -35,7 +35,8 @@ from app.models.entities import (
 from app.services.diagrams import build_question_figure, resolve_figure_spec
 from app.models.learning import Enrollment, Evidence, Paper, PaperDraft, Publication, TeacherQuestionBankItem
 from app.schemas.schemas import StageType, SubjectType
-from app.services import omr
+from app.services import omr, preview_render
+from app.services.print_layout import Layout, PreviewKind
 from app.services.grading import evaluate, evaluate_score, explanation
 from app.services.ai_variant import generate_verified_ai_variant
 from app.services.catalog import PEP_BOOK_TITLES, catalog, lookup
@@ -129,7 +130,7 @@ def summary(p, role):
         due=meta.due if meta else None,
         status="draft" if draft else (db.get(ExamSubmission, p.submission_id).status if p.submission_id else "open"),
         total=p.total_score,
-        items=[_public_item(item, show) for item in p.items],
+        items=[_public_item(omr.printable_item(item), show) for item in p.items],
     )
 
 
@@ -720,11 +721,41 @@ def detail(
     return summary(p, role)
 
 
+def _preview_access(db, user, tid, pid, kind):
+    p, role = access(db, user, tid, pid)
+    if role != "teacher" and kind != "student":
+        raise HTTPException(403, "仅老师可预览解析和答题卡")
+    sid = db.get(Enrollment, p.student_id).sid
+    return p, sid
+
+
+@router.get("/papers/{pid}/preview-meta")
+def preview_meta(
+    response: Response, pid: int, user=Depends(get_current_user), tid: int | None = tenant_header,
+    db: Session = Depends(get_db),
+    kind: PreviewKind = "student", layout: Layout = "a4_single",
+):
+    p, sid = _preview_access(db, user, tid, pid, kind)
+    response.headers["Cache-Control"] = "private, no-store"
+    return preview_render.metadata(p, sid, kind, layout)
+
+
+@router.get("/papers/{pid}/preview-pages/{page_no}.png")
+def preview_page(
+    page_no: int, pid: int, user=Depends(get_current_user), tid: int | None = tenant_header,
+    db: Session = Depends(get_db),
+    kind: PreviewKind = "student", layout: Layout = "a4_single",
+    scale: float = Query(1.6, ge=0.5, le=2.5), revision: str | None = None,
+):
+    p, sid = _preview_access(db, user, tid, pid, kind)
+    return preview_render.png(p, sid, kind, layout, page_no, scale, revision)
+
+
 @router.get("/papers/{pid}/pdf/{kind}")
 def download(
     pid: int,
     kind: Literal["student", "key", "card", "sheet", "zip", "word", "answers"],
-    layout: Literal["a4_single", "a4_double", "a3_double"] | None = None,
+    layout: Layout | None = None,
     user=Depends(get_current_user),
     tid: int | None = tenant_header,
     db: Session = Depends(get_db),
@@ -733,8 +764,9 @@ def download(
     if role != "teacher" and kind not in ("student", "word"):
         raise HTTPException(403, "仅老师可下载解析和答题卡")
     sid = db.get(Enrollment, p.student_id).sid
-    if kind == "sheet":
-        return Response(omr.sheet_pdf(p, sid), media_type="application/pdf")
+    if kind in ("student", "key", "sheet"):
+        _, data = preview_render.document(p, sid, kind, layout or "a4_single")
+        return Response(data, media_type="application/pdf")
     if kind in ("word", "answers"):
         return Response(
             omr.word(p, sid, kind == "answers", layout=layout or "a4_double"),
@@ -746,14 +778,16 @@ def download(
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             for item in db.query(Paper).filter_by(exam_id=p.exam_id):
-                access(db, user, tid, item.id)
+                _, item_role = access(db, user, tid, item.id)
+                if item_role != "teacher":
+                    raise HTTPException(403, "无权导出该试卷")
                 sid = db.get(Enrollment, item.student_id).sid
-                for part in (
-                    ["student", "key", "card"]
-                    if all(q["choices"] for q in item.items)
-                    else ["student", "key"]
-                ):
-                    z.writestr(f"{sid}-{item.id}-{part}.pdf", omr.pdf(item, sid, part))
+                for part in ("student", "key", "sheet"):
+                    _, data = preview_render.document(item, sid, part, layout or "a4_single")
+                    suffix = "-" + (layout or "a4_single") if part == "sheet" else ""
+                    z.writestr(f"{sid}-{item.id}-{part}{suffix}.pdf", data)
+                if all(q["choices"] for q in item.items):
+                    z.writestr(f"{sid}-{item.id}-card.pdf", omr.pdf(item, sid, "card"))
         return Response(buf.getvalue(), media_type="application/zip")
     return Response(omr.pdf(p, sid, kind, layout=layout or "a4_single"), media_type="application/pdf")
 

@@ -7,15 +7,20 @@ export function VectorFigure({
   svg,
   caption,
   badge,
+  maxWidthPx,
 }: {
   svg: string
   caption?: string | null
   badge?: string
+  maxWidthPx?: number
 }) {
   const [zoom, setZoom] = useState(false)
   if (!svg || !svg.includes('<svg')) return null
   return (
-    <Card className="block p-3 space-y-1.5 inline-block max-w-full">
+    <Card
+      className="block p-3 space-y-1.5 inline-block max-w-full"
+      style={maxWidthPx ? { width: maxWidthPx + 26, maxWidth: '100%' } : undefined}
+    >
       <div className="flex items-center justify-between gap-3 text-[11px] text-slate-500">
         <span className="inline-flex items-center gap-1 font-medium text-slate-600">
           <ImageIcon className="w-3.5 h-3.5 text-teal-600" />
@@ -31,7 +36,11 @@ export function VectorFigure({
         </Pressable>
       </div>
       <div
-        className="flex justify-center overflow-x-auto rounded-lg bg-white [&_svg]:max-w-full [&_svg]:h-auto"
+        className={
+          maxWidthPx
+            ? 'flex justify-center overflow-x-auto rounded-lg bg-white [&_svg]:block [&_svg]:w-full [&_svg]:h-auto'
+            : 'flex justify-center overflow-x-auto rounded-lg bg-white [&_svg]:max-w-full [&_svg]:h-auto'
+        }
         dangerouslySetInnerHTML={{ __html: svg }}
       />
       {caption && <div className="text-[11px] text-slate-500 text-center">{caption}</div>}

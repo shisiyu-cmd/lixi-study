@@ -53,33 +53,6 @@ body {
     background: #ffffff !important;
   }
 }
-/* Authentic Chinese A4 Exam Paper Preview Styling */
-.exam-paper-sheet {
-  background: #ffffff;
-  border: 1px solid #cbd5e1;
-  border-radius: 10px;
-  box-shadow:
-    0 4px 16px rgba(15, 23, 42, 0.06),
-    0 1px 3px rgba(15, 23, 42, 0.04);
-  font-family: 'SimSun', 'Songti SC', 'Noto Serif SC', 'PingFang SC', serif;
-  color: #0f172a;
-  position: relative;
-  overflow: hidden;
-}
-
-.exam-sealing-rail {
-  border-right: 1.5px dashed #94a3b8;
-  color: #64748b;
-  font-size: 11px;
-  user-select: none;
-  background: #fafafa;
-}
-
-.exam-sealing-text {
-  writing-mode: vertical-rl;
-  text-orientation: mixed;
-  letter-spacing: 0.22em;
-}
 
 @media (prefers-reduced-motion: no-preference) {
   @keyframes arrive {
@@ -349,88 +322,6 @@ body:has([aria-label='智能出卷工作台']) aside[aria-label='操作通知'] 
     width: 340px;
   }
 }
-.export-menu {
-  position: absolute;
-  z-index: 15;
-  top: calc(100% + 6px);
-  right: 0;
-  width: min(328px, calc(100vw - 130px));
-  filter: drop-shadow(0 10px 15px #0f172a1c);
-}
-.export-menu:has([data-open='false']) {
-  pointer-events: none;
-}
-.export-list {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  max-height: min(58dvh, 520px);
-  overflow: auto;
-  border-radius: 14px;
-  border: 1px solid var(--border-hairline);
-  background: white;
-  padding: 14px;
-}
-.export-list :is(h4, select) {
-  grid-column: 1/-1;
-}
-.export-list h4 {
-  font-size: 12px;
-  font-weight: 600;
-  color: #475569;
-  padding-top: 4px;
-}
-.export-list .ui-btn {
-  font-size: 12px;
-  padding-inline: 6px;
-}
-.export-list .ui-btn:last-child {
-  grid-column: 1/-1;
-}
-@media (min-width: 768px) {
-  .export-menu {
-    width: 328px;
-  }
-}
-.paper-desk {
-  border-radius: 16px;
-  background: #e5ebf3;
-  padding: clamp(6px, 1.8vw, 24px);
-}
-.paper-desk .exam-paper-sheet {
-  max-width: 1100px;
-  margin: auto;
-  border-radius: 4px;
-}
-.item-tools {
-  width: fit-content;
-  max-width: 100%;
-  margin-inline-start: auto;
-  border-radius: 9999px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.82), rgba(241, 245, 249, 0.64));
-  -webkit-backdrop-filter: blur(18px) saturate(185%);
-  backdrop-filter: blur(18px) saturate(185%);
-  border: 1px solid rgba(255, 255, 255, 0.88);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.96),
-    0 6px 18px -4px rgba(15, 23, 42, 0.12),
-    0 0 0 1px rgba(148, 163, 184, 0.22);
-}
-.item-tools button,
-.item-tools input {
-  min-height: 28px;
-  border-radius: 9999px;
-}
-@media (hover: hover) {
-  .item-tools {
-    opacity: 0;
-    transition: opacity 0.2s;
-  }
-  .group:hover > .item-tools,
-  .item-tools:focus-within {
-    opacity: 1;
-  }
-}
 .review-tools {
   position: sticky;
   top: 60px;
@@ -466,13 +357,6 @@ body:has([aria-label='智能出卷工作台']) aside[aria-label='操作通知'] 
   border-radius: 0 10px 10px 0;
 }
 @media print {
-  .paper-desk {
-    background: white;
-    padding: 0;
-  }
-  .exam-paper-sheet {
-    border: 0;
-  }
   .review-tools {
     position: static;
   }
@@ -555,38 +439,6 @@ summary:focus-visible {
   label:has(.ui-switch) {
     min-height: 44px;
   }
-  .item-tools {
-    display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    width: 100%;
-    gap: 5px;
-    padding: 6px;
-  }
-  .item-tools button,
-  .item-tools input {
-    min-width: 0;
-    width: 100%;
-    height: 42px;
-    text-align: center;
-    padding-inline: 1px;
-  }
-  .item-tools button:first-child,
-  .item-tools button:nth-child(2):not([aria-label]),
-  .item-tools button:nth-last-child(2) {
-    grid-column: span 2;
-  }
-  .item-tools:has(> button:nth-child(2)[aria-label]) {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-  .item-tools:has(> button:nth-child(2):not([aria-label])) button:nth-child(-n + 2) {
-    grid-column: span 3;
-  }
-  .item-tools button:nth-child(2):not([aria-label]) + button {
-    grid-column: 1;
-  }
-  .item-tools button:last-child {
-    grid-column: span 1;
-  }
   .review-tools {
     gap: 6px;
     padding: 9px;
@@ -615,16 +467,5 @@ summary:focus-visible {
   }
   .ui-segments.subject-picker {
     flex-wrap: nowrap;
-  }
-  .export-list {
-    padding: 10px;
-    gap: 6px;
-  }
-  .export-list .ui-btn {
-    font-size: 12px;
-    padding-inline: 3px;
-  }
-  .export-list .ui-btn svg {
-    display: none;
   }
 }

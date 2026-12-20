@@ -9,7 +9,7 @@ from __future__ import annotations
 import html
 import math
 import re
-from typing import Any
+from typing import Any, Literal
 
 
 from app.services.diagrams_svg import (
@@ -2059,3 +2059,119 @@ def build_question_figure(
         return fn(text, params)
     except Exception:
         return None
+
+
+# ==================== Adaptive Visual Complexity Sizing ====================
+
+FigureTier = Literal["compact", "standard", "detailed"]
+
+# Simple schematics that only need a concise visual anchor to understand the prompt
+COMPACT_FIGURE_TYPES: frozenset[str] = frozenset({
+    "triangle",
+    "circle_line",
+    "circle_tangent",
+    "inverse_k",
+    "parabola",
+    "parabola_conic",
+    "pendulum",
+    "block_pull",
+    "organic_skeletal",
+    "buoyancy",
+    "ecosystem_pyramid",
+    "vt_graph",
+})
+
+# High-detail / instrument-reading / multi-apparatus / multi-region figures requiring larger print space
+DETAILED_FIGURE_TYPES: frozenset[str] = frozenset({
+    "vernier_caliper",
+    "micrometer",
+    "multimeter",
+    "gas_apparatus",
+    "electrochem",
+    "pedigree",
+    "cell_division",
+    "reflex_arc",
+    "magnetic_field",
+    "em_induction",
+    "blocks_connected",
+})
+
+_SVG_TEXT_RE = re.compile(r"<text\b", re.IGNORECASE)
+_SVG_SHAPE_RE = re.compile(r"<(?:line|path|circle|rect|polygon|ellipse|polyline)\b", re.IGNORECASE)
+_SVG_IMAGE_RE = re.compile(r"<image\b", re.IGNORECASE)
+_SVG_DIM_W_RE = re.compile(r'\bwidth=["\'](\d+(?:\.\d+)?)', re.IGNORECASE)
+_SVG_DIM_H_RE = re.compile(r'\bheight=["\'](\d+(?:\.\d+)?)', re.IGNORECASE)
+
+_DETAILED_CAPTION_HINTS = (
+    "游标卡尺", "螺旋测微器", "多用电表", "表盘", "系谱", "反射弧",
+    "原电池", "电解池", "离子交换膜", "制取", "装置", "复合场",
+    "速度选择器", "导轨", "分裂", "连接体", "板块叠放",
+)
+_COMPACT_CAPTION_HINTS = (
+    "键线式", "单摆", "切线", "反比例", "金字塔", "v-t", "圆心到直线", "直角三角形",
+)
+
+
+def classify_figure_tier(
+    figure_spec: dict[str, Any] | None = None,
+    svg: str = "",
+    caption: str = "",
+) -> FigureTier:
+    """Classify a diagram into compact / standard / detailed based on semantic type and SVG detail density."""
+    if isinstance(figure_spec, dict):
+        explicit = figure_spec.get("size") or figure_spec.get("tier")
+        if explicit in ("compact", "standard", "detailed"):
+            return explicit
+
+    markup = svg or ""
+    cap = caption or ""
+
+    # Embedded raster photos/scans (e.g., open-bank PNG figures)
+    if _SVG_IMAGE_RE.search(markup):
+        mw = _SVG_DIM_W_RE.search(markup)
+        mh = _SVG_DIM_H_RE.search(markup)
+        w = float(mw.group(1)) if mw else 360.0
+        h = float(mh.group(1)) if mh else 220.0
+        if w >= 420 or (h > 0 and w / h >= 1.9):
+            return "detailed"
+        if w <= 250:
+            return "compact"
+        return "standard"
+
+    n_texts = len(_SVG_TEXT_RE.findall(markup))
+    n_shapes = len(_SVG_SHAPE_RE.findall(markup))
+    fig_type = str((figure_spec or {}).get("type") or "")
+
+    if fig_type in DETAILED_FIGURE_TYPES:
+        return "detailed"
+    if fig_type in COMPACT_FIGURE_TYPES:
+        return "standard" if (n_texts >= 15 or n_shapes >= 34) else "compact"
+    if fig_type in FIGURE_TYPES:
+        if n_texts >= 14 or n_shapes >= 36 or any(k in cap for k in _DETAILED_CAPTION_HINTS):
+            return "detailed"
+        return "standard"
+
+    # Legacy / custom SVGs without figure_spec
+    if any(k in cap for k in _DETAILED_CAPTION_HINTS) or n_texts >= 14 or n_shapes >= 34:
+        return "detailed"
+    if any(k in cap for k in _COMPACT_CAPTION_HINTS) or (n_texts <= 7 and n_shapes <= 14):
+        return "compact"
+    return "standard"
+
+
+def figure_width_pct(tier: str | None, layout: str = "a4_single") -> int:
+    """Column-relative Typst image width (%) adapted to visual detail density and column width."""
+    t = tier if tier in ("compact", "standard", "detailed") else "standard"
+    if layout == "a4_double":
+        return {"compact": 64, "standard": 80, "detailed": 95}[t]
+    return {"compact": 38, "standard": 50, "detailed": 68}[t]
+
+
+def figure_width_mm(tier: str | None, column_mm: float, layout: str = "a4_double") -> float:
+    """Physical Word (.docx) image width in mm adapted to visual detail density and column width."""
+    t = tier if tier in ("compact", "standard", "detailed") else "standard"
+    if layout == "a4_double":
+        target = {"compact": 50.0, "standard": 64.0, "detailed": 74.0}[t]
+        return min(target, max(36.0, column_mm - 3.0))
+    target = {"compact": 64.0, "standard": 84.0, "detailed": 116.0}[t]
+    return min(target, max(48.0, column_mm - 4.0))

@@ -18,9 +18,10 @@ import {
 import { api } from '../../lib/api'
 
 import { ExamStats } from '../exam-studio/ExamStats'
+import { figureWidthPx } from '../exam-studio/paperSpecs'
 import { Evidence } from '../grading/Evidence'
 import type { useStudio } from './useStudio'
-export function StudentTaskCenter(model: ReturnType<typeof useStudio>) {
+export function StudentTaskCenter(model: ReturnType<typeof useStudio> & { folded: boolean; onToggleWidth: () => void }) {
   const {
     teacher,
     student,
@@ -60,6 +61,9 @@ export function StudentTaskCenter(model: ReturnType<typeof useStudio>) {
       )}
       {opened && teacher && !result && (
         <ExamPaperPreview
+          key={opened.mode + ':' + opened.id}
+          folded={model.folded}
+          onToggleWidth={model.onToggleWidth}
           paper={opened}
           onDownload={(kind, layout) => files(opened, kind, layout)}
           onClose={() => {
@@ -205,7 +209,13 @@ export function StudentTaskCenter(model: ReturnType<typeof useStudio>) {
                     disabled={!canAnswer}
                     change={(value) => fill(answers.map((a, j) => (i === j ? value : a)))}
                   />
-                  {item.figure_svg && <VectorFigure svg={item.figure_svg} caption={item.figure_caption} />}
+                  {item.figure_svg && (
+                    <VectorFigure
+                      svg={item.figure_svg}
+                      caption={item.figure_caption}
+                      maxWidthPx={figureWidthPx(item, 'a4_single')}
+                    />
+                  )}
                   {student && !result && item.scaffolding_hints && item.scaffolding_hints.length > 0 && (
                     <div
                       data-hints

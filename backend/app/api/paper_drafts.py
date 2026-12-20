@@ -4,7 +4,7 @@ from io import BytesIO
 from typing import Literal
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session, joinedload
 
 from app.api.deps import check_subject, get_active_teacher_tenant
@@ -25,7 +25,8 @@ from app.core.database import get_db
 from app.models.entities import Exam
 from app.models.learning import PaperDraft
 from app.schemas.schemas import StageType, SubjectType
-from app.services import omr
+from app.services import omr, preview_render
+from app.services.print_layout import Layout, PreviewKind
 
 router = APIRouter(prefix="/api/v1/paper-drafts")
 
@@ -144,15 +145,36 @@ def spec(draft=Depends(draft_by_id), db: Session = Depends(get_db)):
     return specification(db, draft)
 
 
+@router.get("/{pid}/preview-meta")
+def preview_meta(
+    response: Response, draft=Depends(draft_by_id),
+    kind: PreviewKind = "student", layout: Layout = "a4_single",
+):
+    p, sid = draft, "________"
+    response.headers["Cache-Control"] = "private, no-store"
+    return preview_render.metadata(p, sid, kind, layout)
+
+
+@router.get("/{pid}/preview-pages/{page_no}.png")
+def preview_page(
+    page_no: int, draft=Depends(draft_by_id),
+    kind: PreviewKind = "student", layout: Layout = "a4_single",
+    scale: float = Query(1.6, ge=0.5, le=2.5), revision: str | None = None,
+):
+    p, sid = draft, "________"
+    return preview_render.png(p, sid, kind, layout, page_no, scale, revision)
+
+
 @router.get("/{pid}/pdf/{kind}")
 def export(
     kind: Literal["student", "key", "sheet", "zip", "word", "answers"],
-    layout: Literal["a4_single", "a4_double", "a3_double"] | None = None,
+    layout: Layout | None = None,
     draft=Depends(draft_by_id),
 ):
     sid = "________"
-    if kind == "sheet":
-        return Response(omr.sheet_pdf(draft, sid), media_type="application/pdf")
+    if kind in ("student", "key", "sheet"):
+        _, data = preview_render.document(draft, sid, kind, layout or "a4_single")
+        return Response(data, media_type="application/pdf")
     if kind in ("word", "answers"):
         return Response(
             omr.word(draft, sid, kind == "answers", layout=layout or "a4_double"),
@@ -161,12 +183,9 @@ def export(
     if kind == "zip":
         buf = BytesIO()
         with ZipFile(buf, "w", ZIP_DEFLATED) as archive:
-            for part in ("student", "key"):
-                archive.writestr(
-                    f"draft-{draft.id}-{part}.pdf", omr.pdf(draft, sid, part)
-                )
+            # Older clients expect two entries when they omit the layout.
+            for part in (("student", "key", "sheet") if layout else ("student", "key")):
+                _, data = preview_render.document(draft, sid, part, layout or "a4_single")
+                suffix = "-" + layout if part == "sheet" else ""
+                archive.writestr(f"draft-{draft.id}-{part}{suffix}.pdf", data)
         return Response(buf.getvalue(), media_type="application/zip")
-    return Response(
-        omr.pdf(draft, sid, kind, layout=layout or "a4_single"),
-        media_type="application/pdf",
-    )

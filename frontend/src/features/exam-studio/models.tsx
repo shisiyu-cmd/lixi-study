@@ -111,7 +111,13 @@ export type PaperItem = {
   rubric?: { name: string; points: number }[]
   figure_svg?: string
   figure_caption?: string
-  figure_spec?: { type: string; params?: Record<string, unknown>; strict_match?: boolean }
+  figure_spec?: {
+    type: string
+    params?: Record<string, unknown>
+    strict_match?: boolean
+    size?: 'compact' | 'standard' | 'detailed'
+    tier?: 'compact' | 'standard' | 'detailed'
+  }
   choices: string[]
   question_kind?: string
   sub_questions?: SubQuestion[]

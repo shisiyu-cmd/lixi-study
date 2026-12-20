@@ -14,9 +14,7 @@ import {
   type StudioProps,
 } from '../exam-studio/models'
 import { useData } from '../shared/useData'
-function paperPath(p: Paper) {
-  return (p.mode === 'draft' ? '/paper-drafts/' : '/papers/') + p.id
-}
+import { paperPath } from './paperSpecs'
 
 export function useStudio({
   role,
@@ -494,7 +492,7 @@ export function useStudio({
         (e) => notify(e.message),
       )
     }
-    const suffix = layout && ['student', 'key', 'word', 'answers'].includes(kind) ? '?layout=' + layout : ''
+    const suffix = layout && ['student', 'key', 'word', 'answers', 'sheet', 'zip'].includes(kind) ? '?layout=' + layout : ''
     const ext = kind === 'zip' ? '.zip' : ['word', 'answers'].includes(kind) ? '.docx' : '.pdf'
     return download(
       paperPath(p) + '/pdf/' + kind + suffix,

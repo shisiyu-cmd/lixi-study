@@ -235,7 +235,7 @@ export function ExamStudioPage(props: StudioProps) {
               {opened.items.filter((q) => q.figure_svg).length} 题
             </p>
           )}
-          <StudentTaskCenter {...model} />
+          <StudentTaskCenter {...model} folded={folded} onToggleWidth={() => fold(!folded)} />
         </div>
       </div>
       {teacher && (
