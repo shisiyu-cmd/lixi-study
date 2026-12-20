@@ -177,8 +177,13 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
   }, [onLogout])
 
   function applyNavigate(next: NavTab) {
-    if (next === 'papers') setStudioEntry((v) => v + 1)
-    else {
+    if (next === 'papers') {
+      setStudioEntry((v) => v + 1)
+      if (tab !== 'papers') {
+        setActivePaperDoc(undefined)
+        workspace.setActiveKey('')
+      }
+    } else {
       setFocusNodeId(undefined)
       setFocusStage(undefined)
     }
