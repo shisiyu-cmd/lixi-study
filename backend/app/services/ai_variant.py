@@ -136,14 +136,20 @@ def generate_verified_ai_variant(
     mistake_signals: list[str] | None = None,
     max_retries: int = 3,
     client_override: Any = None,
+    base_url_override: str | None = None,
+    model_override: str | None = None,
 ) -> dict[str, Any]:
     """
     Generate a novel Zhongkao/Gaokao scenario problem via LLM grounded in the node's PEP KnowledgeCard
     and optional student mistake signals, strictly verified by multi-subject scientific sandbox
     with up to 3 self-correcting rewrite retries. Falls back seamlessly to verified local tiered bank.
     """
-    settings = get_settings()
-    api_key = settings.VISION_API_KEY.strip()
+    from app.services.ai_providers import resolve_provider_runtime
+
+    _, base_url, api_key, resolved_model = resolve_provider_runtime(
+        base_url_override=base_url_override,
+        model_override=model_override,
+    )
     card = db.get(KnowledgeCard, node.id)
 
     tier_cn = {"basic": "基础巩固（约 P=0.80）", "medium": "中档综合（约 P=0.62）", "hard": "中高考压轴拔高（约 P=0.42）"}.get(
@@ -184,12 +190,12 @@ def generate_verified_ai_variant(
   "solution": "规范分步解析（含 $LaTeX$）",
   "rubric": [{{"name": "采分点步骤1", "points": 3}}, {{"name": "采分点步骤2", "points": 2}}]
 }}"""
-        client = client_override or OpenAI(api_key=api_key, base_url=settings.VISION_BASE_URL, timeout=22.0)
+        client = client_override or OpenAI(api_key=api_key, base_url=base_url, timeout=22.0)
         messages = [{"role": "user", "content": base_prompt}]
         for attempt in range(1, max(1, min(3, max_retries)) + 1):
             try:
                 resp = client.chat.completions.create(
-                    model=settings.VISION_MODEL,
+                    model=resolved_model,
                     messages=messages,
                     temperature=0.4 if attempt == 1 else 0.25,
                     max_tokens=850,
@@ -246,7 +252,7 @@ def generate_verified_ai_variant(
                     "verify_expr": verify_expr,
                     "sandbox_checks": v_log["checks"],
                     "sandbox_attempts": attempt,
-                    "provider": f"ai-verified:{settings.VISION_MODEL}",
+                    "provider": f"ai-verified:{resolved_model}",
                 }
                 if fig:
                     out["figure_svg"], out["figure_caption"] = fig
@@ -337,15 +343,21 @@ def generate_innovative_question(
     innovation_type: str = "tech_context",
     *,
     stage: str | None = None,
+    base_url_override: str | None = None,
+    model_override: str | None = None,
 ) -> dict[str, Any]:
     """Synthesize a Gaokao/Zhongkao innovative question from teacher-supplied news/exam context.
 
     Strictly validates LLM outputs (rejecting wrong calculations or missing answers/solutions) and
     clearly reports fallback, source node, and type-match status so mismatched items never sneak in.
     """
+    from app.services.ai_providers import resolve_provider_runtime
     from app.services.question_bank.innovation_bank import INNOVATION_LABELS, pick_innovation_items
 
-    settings = get_settings()
+    _, base_url, api_key, resolved_model = resolve_provider_runtime(
+        base_url_override=base_url_override,
+        model_override=model_override,
+    )
     eff_stage = stage or node.stage
     inn_label = INNOVATION_LABELS.get(innovation_type, "高考创新题")
     bg = (background_material or "").strip()[:1200]
@@ -354,10 +366,10 @@ def generate_innovative_question(
     fallback_reason = "no_api_key"
     verify_error = ""
 
-    if settings.VISION_API_KEY.strip() and settings.VISION_BASE_URL and bg:
+    if api_key and base_url and bg:
         client = OpenAI(
-            api_key=settings.VISION_API_KEY.strip(),
-            base_url=settings.VISION_BASE_URL,
+            api_key=api_key,
+            base_url=base_url,
             timeout=25,
             max_retries=1,
         )
@@ -376,7 +388,7 @@ def generate_innovative_question(
         )
         try:
             resp = client.chat.completions.create(
-                model=settings.VISION_MODEL,
+                model=resolved_model,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.35,
                 timeout=25,
@@ -533,7 +545,7 @@ def generate_innovative_question(
                         "node_matched": True,
                         "type_matched": True,
                         "sandbox_checks": sandbox_checks,
-                        "provider": f"ai-innovation:{settings.VISION_MODEL}",
+                        "provider": f"ai-innovation:{resolved_model}",
                     }
                     if fig:
                         out["figure_svg"], out["figure_caption"] = fig

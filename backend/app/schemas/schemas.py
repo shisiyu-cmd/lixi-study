@@ -48,6 +48,7 @@ class TokenResponse(BaseModel):
 
 
 class TenantAISettingsUpdate(BaseModel):
+    provider_id: str | None = None
     vision_base_url: str | None = None
     vision_model: str | None = None
 

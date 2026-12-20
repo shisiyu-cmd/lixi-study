@@ -727,9 +727,12 @@ def parse_exam_images(
     Falls back gracefully to subject-authentic demo output if force_demo=True or API fails when VISION_FALLBACK_DEMO=True.
     """
     settings = get_settings()
-    api_key = settings.VISION_API_KEY.strip()
-    base_url = settings.VISION_BASE_URL.strip()
-    model = (model_override or settings.VISION_MODEL).strip()
+    from app.services.ai_providers import resolve_provider_runtime
+
+    _, base_url, api_key, model = resolve_provider_runtime(
+        base_url_override=base_url_override,
+        model_override=model_override,
+    )
 
     if force_demo or not api_key or not image_paths:
         return _build_demo_parse_result(
@@ -902,17 +905,19 @@ def test_vision_connection(
     base_url_override: str | None = None, model_override: str | None = None
 ) -> dict[str, Any]:
     """Quick lightweight connectivity check for the configured Vision LLM endpoint."""
-    settings = get_settings()
-    api_key = settings.VISION_API_KEY.strip()
-    base_url = settings.VISION_BASE_URL.strip()
-    model = (model_override or settings.VISION_MODEL).strip()
+    from app.services.ai_providers import resolve_provider_runtime
+
+    _, base_url, api_key, model = resolve_provider_runtime(
+        base_url_override=base_url_override,
+        model_override=model_override,
+    )
 
     if not api_key:
         return {
             "ok": False,
             "base_url": base_url,
             "model": model,
-            "message": "未配置 VISION_API_KEY，请配置后再测试",
+            "message": "当前供应商未配置 API Key，请在后端 .env 或桌面 recognition.env 中配置后再测试",
         }
 
     try:

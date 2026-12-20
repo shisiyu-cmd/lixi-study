@@ -144,11 +144,39 @@
     white-space: nowrap;
     overflow: hidden;
     overflow-wrap: normal;
-    padding-right: 34px;
+    border-radius: 9999px;
+    padding: 0 34px 0 13px;
     text-overflow: ellipsis;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' stroke='%2364758b' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
-    background-repeat: no-repeat;
-    background-position: right 9px center;
+    background-color: rgba(255, 255, 255, 0.92);
+    background-image:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' stroke='%2364758b' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"),
+      linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(244, 248, 252, 0.88));
+    background-repeat: no-repeat, no-repeat;
+    background-position:
+      right 11px center,
+      0 0;
+    border-color: rgba(203, 213, 225, 0.92);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.95),
+      0 1px 2px rgba(15, 23, 42, 0.05);
+    transition:
+      border-color 0.16s,
+      box-shadow 0.16s,
+      background-color 0.16s;
+  }
+  .ui-select:hover:not(:disabled) {
+    border-color: rgba(15, 118, 110, 0.42);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.98),
+      0 2px 6px rgba(15, 118, 110, 0.08);
+  }
+  .ui-select:focus,
+  .ui-select:open {
+    border-color: var(--accent);
+    box-shadow:
+      0 0 0 3px rgba(15, 118, 110, 0.14),
+      inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    outline: none;
   }
   .ui-textarea {
     display: block;
@@ -715,12 +743,172 @@
 }
 .ui-control.ui-select {
   padding-right: 34px;
+  padding-left: 13px;
   padding-top: 0;
   padding-bottom: 0;
   line-height: normal;
+  border-radius: 9999px;
   appearance: none;
   -webkit-appearance: none;
   -moz-appearance: none;
+}
+@supports (appearance: base-select) {
+  select.ui-control.ui-select {
+    appearance: base-select;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    padding: 0 11px 0 13px;
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(244, 248, 252, 0.88));
+    background-position: 0 0;
+  }
+  select.ui-control.ui-select:hover:not(:disabled) {
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.99), rgba(240, 253, 250, 0.72));
+  }
+  select.ui-control.ui-select:disabled {
+    background-image: none;
+    background-color: #f1f5f9;
+  }
+  select.ui-control.ui-select > button.ui-select-btn {
+    all: unset;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 auto;
+    min-width: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    color: inherit;
+    font: inherit;
+    cursor: inherit;
+  }
+  select.ui-control.ui-select .ui-select-value {
+    display: block;
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: left;
+  }
+  select.ui-control.ui-select .ui-select-chevron {
+    flex-shrink: 0;
+    margin-inline-start: auto;
+    color: #64748b;
+    transition:
+      transform 0.22s var(--ease-ios),
+      color 0.15s;
+  }
+  select.ui-control.ui-select:open .ui-select-chevron {
+    transform: rotate(180deg);
+    color: var(--accent);
+  }
+  select.ui-control.ui-select:focus-visible,
+  select.ui-control.ui-select .ui-select-btn:focus-visible {
+    outline: none;
+  }
+  select.ui-control.ui-select::picker-icon {
+    display: none;
+  }
+  select.ui-control.ui-select::picker(select) {
+    appearance: base-select;
+    background: rgba(255, 255, 255, 0.96);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    backdrop-filter: blur(22px) saturate(180%);
+    border: 1px solid rgba(203, 213, 225, 0.88);
+    border-radius: 16px;
+    padding: 5px;
+    margin-block: 6px;
+    min-width: anchor-size(width);
+    max-width: min(440px, calc(100vw - 24px));
+    max-height: min(380px, 56dvh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.45) transparent;
+    box-shadow:
+      0 16px 38px -10px rgba(15, 23, 42, 0.18),
+      0 4px 12px -4px rgba(15, 23, 42, 0.08),
+      inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+    transition:
+      opacity 0.16s var(--ease-ios),
+      transform 0.2s var(--ease-ios),
+      overlay 0.16s allow-discrete,
+      display 0.16s allow-discrete;
+  }
+  select.ui-control.ui-select:open::picker(select) {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  @starting-style {
+    select.ui-control.ui-select:open::picker(select) {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.985);
+    }
+  }
+  select.ui-control.ui-select option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 11px;
+    border-radius: 10px;
+    font-size: 13.5px;
+    font-weight: 400;
+    line-height: 1.4;
+    color: #1e293b;
+    white-space: normal;
+    word-break: break-word;
+    cursor: pointer;
+    transition:
+      background-color 0.12s,
+      color 0.12s;
+  }
+  select.ui-control.ui-select option:hover:not(:disabled),
+  select.ui-control.ui-select option:focus-visible:not(:disabled) {
+    background: rgba(240, 253, 250, 0.96);
+    color: #0f766e;
+    outline: none;
+  }
+  select.ui-control.ui-select option:checked {
+    background: linear-gradient(180deg, rgba(204, 251, 241, 0.62), rgba(240, 253, 250, 0.92));
+    color: #0f766e;
+    font-weight: 600;
+  }
+  select.ui-control.ui-select option::checkmark {
+    order: 1;
+    margin-inline-start: auto;
+    color: #0f766e;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  select.ui-control.ui-select option:disabled {
+    color: #94a3b8;
+    background: transparent;
+    cursor: not-allowed;
+  }
+  select.ui-control.ui-select optgroup {
+    font-size: 11px;
+    font-weight: 600;
+    color: #64748b;
+    padding: 4px 0 2px;
+  }
+  select.ui-control.ui-select optgroup + optgroup {
+    margin-top: 5px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(148, 163, 184, 0.18);
+  }
+  select.ui-control.ui-select optgroup legend {
+    font-size: 11px;
+    font-weight: 700;
+    color: #64748b;
+    padding: 4px 10px 4px;
+    letter-spacing: 0.02em;
+  }
 }
 input[type='date'].ui-control {
   min-width: 138px;

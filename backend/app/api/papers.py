@@ -31,6 +31,7 @@ from app.models.entities import (
     QuestionKnowledgeLink,
     Student,
     StudentMasterySnapshot,
+    Tenant,
 )
 from app.services.diagrams import build_question_figure, resolve_figure_spec
 from app.models.learning import Enrollment, Evidence, Paper, PaperDraft, Publication, TeacherQuestionBankItem
@@ -413,6 +414,8 @@ def build_items(
     allow_ai,
     student_ids,
     full_catalog: list | None = None,
+    ai_base_url: str | None = None,
+    ai_model: str | None = None,
 ):
     try:
         sec_specs = bp.get("sections") if bp else None
@@ -533,7 +536,13 @@ def build_items(
             is_es = it.get("kind") == "manual"
             ai_tier = "hard" if it.get("tier") == "hard" or is_es else "medium"
             ai_var = generate_verified_ai_variant(
-                db, nd, tier=ai_tier, choice=is_ch, mistake_signals=sig_by_node.get(nd.id, [])
+                db,
+                nd,
+                tier=ai_tier,
+                choice=is_ch,
+                mistake_signals=sig_by_node.get(nd.id, []),
+                base_url_override=ai_base_url,
+                model_override=ai_model,
             )
             opts = ai_var.get("choices") or []
             if is_ch and (len(opts) != 4 or len(set(map(choice_identity, opts))) != 4):
@@ -669,6 +678,7 @@ def create(
     )
     db.add(exam)
     db.flush()
+    exam_tenant = db.get(Tenant, st.tenant_id)
     cache = {}
     papers = []
     for s in students:
@@ -683,6 +693,8 @@ def create(
                 allow_ai=role == "teacher",
                 student_ids=[s.id] if b.mode in ("single", "personal") else [x.id for x in students],
                 full_catalog=full_catalog,
+                ai_base_url=exam_tenant.vision_base_url if exam_tenant else None,
+                ai_model=exam_tenant.vision_model if exam_tenant else None,
             )
             cache[target] = generated_items
         p = Paper(student_id=s.id, exam_id=exam.id, items=cache[target], token=secrets.token_hex(12))
@@ -1179,11 +1191,14 @@ def replace_question(db, p, index, body):
 
     new_item: dict | None = None
     if body.mode == "ai_variant" and not old.get("sub_questions") and old.get("question_kind") not in ("multi_choice", "experiment") and old.get("kind") != "multi_blank":
+        exam_tenant = db.get(Tenant, p.exam.tenant_id) if p.exam else None
         ai = generate_verified_ai_variant(
             db,
             node,
             tier=tier,
             choice=bool(old.get("choices")) and old.get("question_kind") != "multi_choice",
+            base_url_override=exam_tenant.vision_base_url if exam_tenant else None,
+            model_override=exam_tenant.vision_model if exam_tenant else None,
         )
         cand = dict(old)
         for key in ("stem", "solution", "unit", "rubric", "provider", "verified", "sandbox_checks", "sandbox_attempts"):

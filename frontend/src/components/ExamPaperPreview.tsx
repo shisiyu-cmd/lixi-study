@@ -311,7 +311,7 @@ export function ExamPaperPreview(props: Props) {
               <span className="text-xs font-semibold text-teal-900">从知识库挑题插入</span>
               <Select
                 aria-label="选择知识点"
-                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700 min-w-0 w-full sm:w-64"
+                className="text-xs min-w-0 w-full sm:w-64"
                 value={newNodeId}
                 onChange={(e) => setNewNodeId(e.target.value ? Number(e.target.value) : '')}
               >

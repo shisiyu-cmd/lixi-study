@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
-import { UploadCloud } from 'lucide-react'
+import { ChevronDown, UploadCloud } from 'lucide-react'
 import { Pressable } from './Button'
 export function Input({ className = '', type = 'text', ...props }: ComponentProps<'input'>) {
   const native = ['checkbox', 'radio', 'range', 'file', 'hidden', 'color'].includes(type)
@@ -11,13 +11,27 @@ export function Input({ className = '', type = 'text', ...props }: ComponentProp
     />
   )
 }
-export function Select({ className = '', ...props }: ComponentProps<'select'>) {
+const SUPPORTS_BASE_SELECT =
+  typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('appearance', 'base-select')
+
+export function Select({ className = '', children, ...props }: ComponentProps<'select'>) {
   const control = useRef<HTMLSelectElement>(null)
   useLayoutEffect(() => {
     const el = control.current
     if (el && !props.title) el.title = el.selectedOptions[0]?.text || ''
   })
-  return <select ref={control} className={'ui-control ui-select ' + className} {...props} />
+  return (
+    <select ref={control} className={'ui-control ui-select ' + className} {...props}>
+      {SUPPORTS_BASE_SELECT && (
+        <button type="button" className="ui-select-btn">
+          {/* @ts-expect-error Customizable select selectedcontent element (Chromium 135+) */}
+          <selectedcontent className="ui-select-value" />
+          <ChevronDown className="ui-select-chevron" size={15} aria-hidden="true" />
+        </button>
+      )}
+      {children}
+    </select>
+  )
 }
 export function Textarea({ className = '', ...props }: ComponentProps<'textarea'>) {
   return <textarea className={'ui-control ui-textarea ' + className} {...props} />

@@ -495,7 +495,13 @@ async def grade_essay_step_photo(
         shutil.rmtree(tmp_dir, ignore_errors=True)
         raise HTTPException(422, "图片格式无效，请上传 JPG/PNG/WebP 照片")
 
-    api_key = settings.VISION_API_KEY.strip()
+    from app.services.ai_providers import resolve_provider_runtime
+
+    tenant = db.get(Tenant, paper.student.tenant_id)
+    _, base_url, api_key, resolved_model = resolve_provider_runtime(
+        base_url_override=tenant.vision_base_url if tenant else None,
+        model_override=tenant.vision_model if tenant else None,
+    )
     if api_key and proc_imgs:
         import base64
 
@@ -519,9 +525,9 @@ async def grade_essay_step_photo(
   "coaching_tip": "一句话鼓励与下一步修正建议"
 }}"""
         try:
-            client = OpenAI(api_key=api_key, base_url=settings.VISION_BASE_URL, timeout=25.0)
+            client = OpenAI(api_key=api_key, base_url=base_url, timeout=25.0)
             resp = client.chat.completions.create(
-                model=settings.VISION_MODEL,
+                model=resolved_model,
                 messages=[
                     {
                         "role": "user",
@@ -553,7 +559,7 @@ async def grade_essay_step_photo(
                     }
                 )
             return {
-                "provider": f"vlm-rubric:{settings.VISION_MODEL}",
+                "provider": f"vlm-rubric:{resolved_model}",
                 "student_steps_summary": str(parsed.get("student_steps_summary", "已读取手写步骤")),
                 "hits": clean_hits,
                 "earned_score": round(earned, 1),

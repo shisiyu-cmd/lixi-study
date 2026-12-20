@@ -121,23 +121,49 @@ export const api = {
       limit: number
       pages: number
       has_api_key: boolean
+      provider_id: string
       effective_base_url: string
       effective_model: string
       tenant_base_url: string | null
       tenant_model: string | null
+      providers: {
+        id: string
+        name: string
+        base_url: string
+        default_model: string
+        suggested_models: string[]
+        has_api_key: boolean
+        key_env_hint: string
+        supports_vision: boolean
+        note: string
+      }[]
       fallback_demo_enabled: boolean
       local_ocr?: { configured: boolean; provider: string; endpoint: string | null }
     }>('/api/v1/system/ai-settings'),
 
-  updateAISettings: (payload: { vision_base_url?: string; vision_model?: string }) =>
+  getAIModels: (providerId?: string) =>
+    request<{
+      provider_id: string
+      provider_name: string
+      base_url: string
+      source: 'live' | 'preset'
+      has_api_key: boolean
+      models: { id: string; label: string; vision: boolean; recommended: boolean }[]
+      message: string
+    }>(
+      '/api/v1/system/ai-models' + (providerId ? '?provider_id=' + encodeURIComponent(providerId) : ''),
+    ),
+
+  updateAISettings: (payload: { provider_id?: string; vision_base_url?: string; vision_model?: string }) =>
     request('/api/v1/system/ai-settings', {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
 
-  testVision: () =>
+  testVision: (payload?: { provider_id?: string; vision_base_url?: string; vision_model?: string }) =>
     request<{ ok: boolean; base_url: string; model: string; message: string }>('/api/v1/system/test-vision', {
       method: 'POST',
+      ...(payload ? { body: JSON.stringify(payload) } : {}),
     }),
 
   getKnowledgeGraph: (stage: StageType, subject: SubjectType) =>

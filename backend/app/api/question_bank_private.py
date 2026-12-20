@@ -422,7 +422,13 @@ def synthesize_innovative_question(
     if not node:
         raise HTTPException(404, "知识点不存在")
     _check_subject(db, ctx, node.subject)
-    if get_settings().VISION_API_KEY.strip():
+    from app.services.ai_providers import resolve_provider_runtime
+
+    _, _, resolved_api_key, _ = resolve_provider_runtime(
+        base_url_override=tenant.vision_base_url,
+        model_override=tenant.vision_model,
+    )
+    if resolved_api_key:
         reserve_vision(db, tenant.id, 1)
     generated = generate_innovative_question(
         db,
@@ -430,6 +436,8 @@ def synthesize_innovative_question(
         body.background_material,
         innovation_type=body.innovation_type,
         stage=node.stage,
+        base_url_override=tenant.vision_base_url,
+        model_override=tenant.vision_model,
     )
     verified = bool(generated.get("verified"))
     is_fallback = bool(generated.get("is_fallback"))
@@ -647,14 +655,24 @@ def ai_pregrade_subjective_submission(
     if sub.status != "review_needed":
         raise HTTPException(409, "仅待复核试卷可以生成核验建议")
     if mode == "model":
-        if not get_settings().VISION_API_KEY.strip():
+        from app.services.ai_providers import resolve_provider_runtime
+
+        _, _, resolved_api_key, _ = resolve_provider_runtime(
+            base_url_override=tenant.vision_base_url,
+            model_override=tenant.vision_model,
+        )
+        if not resolved_api_key:
             raise HTTPException(422, "尚未配置模型，可使用本地核验清单")
         if (sub.parser_provider or "").lower().startswith(("demo", "seed-demo")):
             raise HTTPException(422, "演示答卷仅提供本地核验清单")
     # Never assign scores, replace Evidence or resolve appeals from this endpoint.
     detail = _serialize_submission(sub)
     suggestions = review_hints(
-        detail.questions, mode, tenant.vision_model, lambda: reserve_vision(db, tenant.id, 0)
+        detail.questions,
+        mode,
+        tenant.vision_model,
+        lambda: reserve_vision(db, tenant.id, 0),
+        base_url_override=tenant.vision_base_url,
     )
     return {
         "mode": mode,
