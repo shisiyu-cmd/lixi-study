@@ -600,7 +600,35 @@ export const api = {
     }),
 
   retryFailedTask: (taskId: number) =>
-    request<{ ok: boolean; retried_keys: string[] }>(`/api/v1/tasks/${taskId}/retry-failed`, {
+    request<{
+      ok: boolean
+      retried_keys: string[]
+      task?: {
+        id: number
+        task_type: 'batch_grading' | 'class_export' | 'backup'
+        subject: string
+        title: string
+        operation_id: string
+        provider_id: string
+        model_name: string
+        status: 'queued' | 'running' | 'partial' | 'succeeded' | 'failed' | 'cancelled' | 'needs_check'
+        total_count: number
+        done_count: number
+        failed_count: number
+        items: {
+          key: string
+          label: string
+          student_id?: number | null
+          submission_id?: number | null
+          status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'needs_check'
+          error: string
+          attempts: number
+        }[]
+        error_summary: string
+        created_at: string | null
+        updated_at: string | null
+      }
+    }>(`/api/v1/tasks/${taskId}/retry-failed`, {
       method: 'POST',
     }),
 

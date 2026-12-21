@@ -1,4 +1,5 @@
 import { type Kind } from '../../components/Answers'
+import type { CheckpointRow } from '../../desktop/RecentDocsModal'
 import { type Classroom, type StageType, type Student, type SubjectType } from '../../types'
 
 export type Item = {
@@ -28,6 +29,8 @@ export type Props = {
   classes: Classroom[]
   published: (id: number) => void
   dirty: (v: boolean) => void
+  pendingCheckpoint?: CheckpointRow | null
+  onCheckpointConsumed?: () => void
 }
 export const blank = (node: number, kind: Kind = 'number'): Item => ({
   node,

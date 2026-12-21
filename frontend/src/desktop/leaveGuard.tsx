@@ -143,9 +143,16 @@ export function DesktopCloseGuardModal() {
           }
         }
       }
+      // Allow React state/effect commit to settle after synchronous/async saves before re-checking busy state.
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0))
       const after = snapshotDirtyState()
       if (after.busy.length > 0) {
         setError(`仍有 ${after.busy.length} 项任务正在写入或导出，请稍候完成后再退出。`)
+        setSaving(false)
+        return
+      }
+      if (after.dirty.length > 0) {
+        setError(`「${after.dirty[0].label}」仍有未保存更改，已取消退出。`)
         setSaving(false)
         return
       }

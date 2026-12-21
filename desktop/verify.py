@@ -19,10 +19,12 @@ def verify(folder: Path, profile: Path):
     token = secrets.token_urlsafe(40)
     t0 = time.perf_counter()
     # A pre-existing listener must never receive desktop traffic or credentials.
+    occupied_bound = False
     with socket.socket() as occupied:
         try:
             occupied.bind(("127.0.0.1", 18647))
             occupied.listen(1)
+            occupied_bound = True
         except OSError:
             pass
         py_bin = folder / ("runtime/python.exe" if sys.platform == "win32" else "runtime/bin/python3")
@@ -67,7 +69,8 @@ def verify(folder: Path, profile: Path):
                 service_ready_ms = int((time.perf_counter() - t0) * 1000)
                 assert status.startswith("READY "), f"Service failed to start: {status!r}"
                 port = int(status.split()[1])
-                assert port != 18647
+                if occupied_bound:
+                    assert port != 18647
                 with httpx.Client(
                     base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=30
                 ) as client:

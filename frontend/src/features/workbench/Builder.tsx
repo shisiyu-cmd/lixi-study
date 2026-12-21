@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ResponseField } from '../../components/Answers'
 import { Card, ConfirmDialog, SegmentedControl, type ConfirmState } from '../../components/ui'
 import { STAGE_LABELS, type StageType } from '../../types'
@@ -10,9 +10,20 @@ import { QuestionEditor } from './QuestionEditor'
 import { TemplateBar } from './TemplateBar'
 import { useEditor } from './useEditor'
 export function Builder(props: Props) {
-  const [stage, stageSet] = useState<StageType>(props.students[0]?.stage || 'senior'),
+  const initialStage: StageType =
+    props.pendingCheckpoint?.doc_type === 'template_draft' &&
+    (props.pendingCheckpoint.stage === 'junior' || props.pendingCheckpoint.stage === 'senior')
+      ? props.pendingCheckpoint.stage
+      : props.students[0]?.stage || 'senior'
+  const [stage, stageSet] = useState<StageType>(initialStage),
     [modified, modify] = useState(false),
     [pendingConfirm, setPendingConfirm] = useState<ConfirmState>(null)
+  useEffect(() => {
+    const cp = props.pendingCheckpoint
+    if (cp?.doc_type === 'template_draft' && (cp.stage === 'junior' || cp.stage === 'senior') && cp.stage !== stage) {
+      stageSet(cp.stage)
+    }
+  }, [props.pendingCheckpoint, stage])
   const guardDiscard = (onOk: () => void) => {
     if (!modified) {
       onOk()

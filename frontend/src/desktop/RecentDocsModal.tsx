@@ -5,7 +5,7 @@ import { api } from '../lib/api'
 import { SUBJECT_META, type SubjectType } from '../types'
 import type { WorkspaceTab } from './workspaceStore'
 
-interface CheckpointRow {
+export interface CheckpointRow {
   id: number
   doc_type: string
   resource_key: string

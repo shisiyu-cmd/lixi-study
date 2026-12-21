@@ -39,10 +39,10 @@ import { DataMaintenancePanel } from '../desktop/DataMaintenancePanel'
 import { ExportHistoryModal } from '../desktop/ExportHistoryModal'
 import { DesktopCloseGuardModal, useLeaveGuardSummary } from '../desktop/leaveGuard'
 import { PresentationModal } from '../desktop/PresentationModal'
-import { RecentDocsModal } from '../desktop/RecentDocsModal'
+import { RecentDocsModal, type CheckpointRow } from '../desktop/RecentDocsModal'
 import { SettingsMenu } from '../desktop/SettingsMenu'
 import { StatusBar, type SaveIndicatorState } from '../desktop/StatusBar'
-import { TaskCenterModal } from '../desktop/TaskCenterModal'
+import { TaskCenterModal, type DesktopTaskRecord } from '../desktop/TaskCenterModal'
 import { WorkspaceTabs } from '../desktop/WorkspaceTabs'
 import { buildTabKey, useWorkspaceStore, type WorkspaceTab } from '../desktop/workspaceStore'
 import { AISettingsView } from '../components/AISettingsView'
@@ -133,6 +133,8 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
   const [exportsOpen, setExportsOpen] = useState(false)
   const [tasksOpen, setTasksOpen] = useState(false)
   const [activeTasksCount, setActiveTasksCount] = useState(0)
+  const [pendingCheckpoint, setPendingCheckpoint] = useState<CheckpointRow | null>(null)
+  const [pendingRetryTask, setPendingRetryTask] = useState<{ task: DesktopTaskRecord; retriedKeys: string[] } | null>(null)
   const [aboutState, setAboutState] = useState<{ open: boolean; tab: 'about' | 'shortcuts' }>({
     open: false,
     tab: 'about',
@@ -147,7 +149,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
   const [extPresentationOpen, setExtPresentationOpen] = useState(false)
   const [uncleanBannerDismissed, setUncleanBannerDismissed] = useState(false)
   const [activePaperDoc, setActivePaperDoc] = useState<Paper | undefined>(undefined)
-  const paperCacheRef = useRef<Map<string, Paper>>(new Map())
+  const openRequest = useRef(0)
   const studioActionsRef = useRef<{
     openPreflight?: () => void
     undo?: () => Promise<void>
@@ -199,6 +201,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
   }, [onLogout])
 
   function applyNavigate(next: NavTab) {
+    ++openRequest.current
     if (next === 'papers') {
       setStudioEntry((v) => v + 1)
       if (tab !== 'papers') {
@@ -208,6 +211,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
     } else {
       setFocusNodeId(undefined)
       setFocusStage(undefined)
+      setFocusStudent(undefined)
     }
     if (next !== 'builder') modified.current = false
     chooseExam(undefined)
@@ -235,6 +239,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
   const [loadingDash, setLoadingDash] = useState(false)
 
   const [focusNodeId, setFocusNodeId] = useState<number | undefined>()
+  const [focusStudent, setFocusStudent] = useState<{ id: number; weak: boolean }>()
   const [focusStage, setFocusStage] = useState<StageType | undefined>()
   const pending = useRef(0)
   const reviewRef = useRef<HTMLDivElement>(null)
@@ -286,10 +291,10 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
 
   const handlePaperOpened = useCallback(
     (paper: Paper) => {
+      ++openRequest.current
       const kind = paper.mode === 'draft' ? 'paper_draft' : 'paper'
       const subj = (paper.subject || subject) as SubjectType
       const key = buildTabKey(space.id, user.id, kind, subj, paper.id)
-      paperCacheRef.current.set(key, paper)
       setActivePaperDoc(paper)
       workspace.openOrActivateTab({
         key,
@@ -325,33 +330,28 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
         setPendingNav(target.kind === 'review' ? 'exams' : 'papers')
         return
       }
-      if (target.subject && options.includes(target.subject)) {
-        setSubject(target.subject)
-      }
-      workspace.openOrActivateTab(target)
+      const ticket = ++openRequest.current
       if (target.kind === 'paper_draft' || target.kind === 'paper') {
-        const cached = paperCacheRef.current.get(target.key)
-        if (cached) {
-          setActivePaperDoc(cached)
-          setSelectedStudentId(null)
-          setTab('papers')
-          return
-        }
         try {
           const loadedPaper =
             target.kind === 'paper_draft'
               ? await api.getPaperDraft(Number(target.resourceId))
               : await api.getPaper(Number(target.resourceId))
-          paperCacheRef.current.set(target.key, loadedPaper)
+          if (ticket !== openRequest.current) return
+          if (target.subject && options.includes(target.subject)) setSubject(target.subject)
+          workspace.openOrActivateTab({ ...target, revision: loadedPaper.revision, title: loadedPaper.title })
           setActivePaperDoc(loadedPaper)
           setSelectedStudentId(null)
           setTab('papers')
         } catch (e) {
+          if (ticket !== openRequest.current) return
           toast(e instanceof Error ? e.message : '该文档已失效或无访问权限，已移除标签', 'error')
           workspace.closeTab(target.key)
         }
         return
       }
+      if (target.subject && options.includes(target.subject)) setSubject(target.subject)
+      workspace.openOrActivateTab(target)
       if (target.kind === 'review') {
         chooseReview(Number(target.resourceId) || undefined)
         setSelectedStudentId(null)
@@ -889,7 +889,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
             <SettingsMenu
               sidebarCollapsed={sidebarCollapsed}
               isDesktop={buildInfo?.runtime_mode === 'desktop' || hasNativeWebView()}
-              buildVersion={buildInfo?.product_version || '1.1.0'}
+              buildVersion={buildInfo?.product_version || '1.1.1'}
               activeTasksCount={activeTasksCount}
               exportCount={exportHistory.length}
               canPrint={tab === 'papers' && Boolean(studioActionsRef.current.hasPaper)}
@@ -955,7 +955,12 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
                 setSelectedStudentId(null)
                 navigate('exams')
               }}
-              onPracticeNode={(nodeId, subj, stg) => {
+              onPracticeNode={(nodeId, subj, stg, weak = false) => {
+                if (!students.some((s) => s.id === selectedStudentId && s.stage === stg && s.subjects.includes(subj))) {
+                  toast('该学生的学段或授课权限已变化，请刷新名单后重试', 'error')
+                  return
+                }
+                setFocusStudent({ id: selectedStudentId, weak })
                 setSelectedStudentId(null)
                 setSubject(subj)
                 setFocusNodeId(nodeId)
@@ -1184,6 +1189,8 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
               students={students}
               classes={classrooms}
               dirty={(v) => (modified.current = v)}
+              pendingCheckpoint={pendingCheckpoint}
+              onCheckpointConsumed={() => setPendingCheckpoint(null)}
               published={(id) => {
                 chooseExam(id)
                 setTab('progress')
@@ -1212,7 +1219,14 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
           )}
           {tab === 'papers' && (
             <>
-              <Subjects value={subject} change={setSubject} options={options} />
+              <Subjects value={subject} change={(next) => {
+                if (next === subject) return
+                ++openRequest.current
+                setFocusNodeId(undefined)
+                setFocusStage(undefined)
+                setFocusStudent(undefined)
+                setSubject(next)
+              }} options={options} />
               <ExamStudioPage
                 key={subject + students.length + '-' + (focusNodeId || 0) + '-' + (focusStage || '')}
                 entry={studioEntry}
@@ -1222,6 +1236,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
                 classes={classrooms}
                 focus={focusNodeId}
                 focusStage={focusStage}
+                focusStudent={focusStudent}
                 initialPaper={
                   activePaperDoc && (!activePaperDoc.subject || activePaperDoc.subject === subject)
                     ? activePaperDoc
@@ -1243,6 +1258,11 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
                 }
                 onViewportChange={handleViewportChange}
                 onPaperOpened={handlePaperOpened}
+                onClearPreview={() => {
+                  ++openRequest.current
+                  setActivePaperDoc(undefined)
+                  workspace.setActiveKey('')
+                }}
                 onStartPresentation={(p, idx) => openPresentationForCurrent(p, idx ?? 0, false)}
                 onStudioActionRegister={handleStudioActionRegister}
                 role="teacher"
@@ -1255,6 +1275,10 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
               initialId={reviewId}
               students={students}
               defaultSubject={subject}
+              pendingCheckpoint={pendingCheckpoint}
+              onCheckpointConsumed={() => setPendingCheckpoint(null)}
+              pendingRetryTask={pendingRetryTask}
+              onRetryTaskConsumed={() => setPendingRetryTask(null)}
               onDataChanged={() => {
                 loadDashboard()
                 loadBaseData()
@@ -1310,7 +1334,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
 
         <StatusBar
           runtimeMode={buildInfo?.runtime_mode || (shell.connected ? 'desktop' : 'web')}
-          buildVersion={buildInfo?.product_version || '1.1.0'}
+          buildVersion={buildInfo?.product_version || '1.1.1'}
           saveState={computedSaveState}
           saveDetail={computedSaveDetail}
           activeTasksCount={activeTasksCount}
@@ -1332,13 +1356,17 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
         recentDocs={workspace.recentDocs}
         onOpenRecent={(doc) => void activateWorkspaceTab(doc)}
         onResumeCheckpoint={(cp) => {
+          if (cp.subject && !options.includes(cp.subject as SubjectType)) {
+            toast('当前账号未获授权访问该学科的暂存记录，已取消恢复。', 'error')
+            return
+          }
           if (cp.subject && options.includes(cp.subject as SubjectType)) {
             setSubject(cp.subject as SubjectType)
           }
+          setPendingCheckpoint({ ...cp })
           if (cp.doc_type === 'template_draft') navigate('builder')
           else if (cp.doc_type === 'review_draft') navigate('exams')
           else navigate('papers')
-          toast(`已跳转到「${cp.title}」所在模块`, 'info')
         }}
         onNewPaper={() => dispatchCommand('paper.new')}
       />
@@ -1365,7 +1393,13 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
         open={tasksOpen}
         onClose={() => setTasksOpen(false)}
         onCountChange={setActiveTasksCount}
-        onRetryTask={() => navigate('exams')}
+        onRetryTask={(task, retriedKeys) => {
+          if (task.subject && options.includes(task.subject as SubjectType)) {
+            setSubject(task.subject as SubjectType)
+          }
+          setPendingRetryTask({ task, retriedKeys })
+          navigate('exams')
+        }}
       />
 
       <PresentationModal

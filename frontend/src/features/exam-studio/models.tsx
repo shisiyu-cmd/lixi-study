@@ -160,6 +160,14 @@ export type PaperPlanResponse = {
   book: number
   available_books: { book: number; title: string }[]
   slots: PlannedSlotItem[]
+  personal_auto?: boolean
+  student_plans?: {
+    student_id: number
+    student_name: string
+    weak_count: number
+    personalized: boolean
+    nodes: { node_id: number; code: string; name: string; count: number }[]
+  }[]
 }
 export const PEP_BOOK_TITLES: Record<string, Record<number, string>> = {
   'junior:math': { 1: '七年级上册', 2: '七年级下册', 3: '八年级上册', 4: '八年级下册', 5: '九年级上册', 6: '九年级下册' },
@@ -209,6 +217,7 @@ export type StudioProps = {
   classes?: Classroom[]
   focus?: number
   focusStage?: StageType
+  focusStudent?: { id: number; weak: boolean }
   initialPaper?: Paper
   onlyTasks?: boolean
   onAddStudent?: () => void
@@ -217,6 +226,7 @@ export type StudioProps = {
   initialViewport?: PaperViewportState
   onViewportChange?: (vp: PaperViewportState) => void
   onPaperOpened?: (paper: Paper) => void
+  onClearPreview?: () => void
   onStartPresentation?: (paper: Paper, startIndex?: number, externalWindow?: boolean) => void
   onStudioActionRegister?: (actions: {
     openPreflight?: () => void

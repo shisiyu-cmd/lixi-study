@@ -298,6 +298,11 @@ body {
 .studio-submit .ui-btn {
   height: 44px;
 }
+@media (min-width: 768px) {
+  .studio-submit {
+    bottom: 40px;
+  }
+}
 .studio-submit:has([role='alert'], p) {
   padding: 10px;
   gap: 6px;

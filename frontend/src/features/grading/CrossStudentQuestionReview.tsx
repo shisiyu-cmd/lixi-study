@@ -16,6 +16,13 @@ import { notifyDirtyChange, registerDirtySource } from '../../desktop/leaveGuard
 import { isHardAnomaly, needsAttention } from './reviewFlags'
 import { StudentQuestionCard } from './StudentQuestionCard'
 
+export type ReviewRestorePayload = {
+  examId: number
+  activeQNo?: string
+  activeStudentId?: number | null
+  staged: Record<string, { score: number; question_no?: string }>
+}
+
 type Props = {
   open: boolean
   onClose: () => void
@@ -27,6 +34,8 @@ type Props = {
   submissions: SubmissionListItem[]
   onOpenSubmission: (id: number) => void
   onChanged: (submission: SubmissionDetail, questionId: number) => void
+  pendingRestore?: ReviewRestorePayload | null
+  onRestoreApplied?: () => void
 }
 
 function naturalCompare(a: string, b: string) {
@@ -47,6 +56,8 @@ export function CrossStudentQuestionReview({
   submissions,
   onOpenSubmission,
   onChanged,
+  pendingRestore,
+  onRestoreApplied,
 }: Props) {
   const [details, setDetails] = useState<Record<number, SubmissionDetail>>({})
   const detailsRef = useRef<Record<number, SubmissionDetail>>({})
@@ -196,6 +207,59 @@ export function CrossStudentQuestionReview({
       cancelled = true
     }
   }, [open, classKey, currentDetail.id])
+
+  // Apply restored review_draft checkpoint strictly as local unsubmitted edits (never modifies formal confirmed grades).
+  useEffect(() => {
+    if (!open || loading || !pendingRestore || pendingRestore.examId !== examId) return
+    const stagedEntries = Object.entries(pendingRestore.staged || {})
+    if (stagedEntries.length === 0) {
+      onRestoreApplied?.()
+      return
+    }
+    const nextDirty = new Set(dirtyRef.current)
+    let applied = 0
+    let skippedConfirmed = 0
+    updateDetails((prev) => {
+      const next = { ...prev }
+      for (const [key, item] of stagedEntries) {
+        const [sidStr, qidStr] = key.split(':')
+        const sid = Number(sidStr)
+        const qid = Number(qidStr)
+        const det = next[sid]
+        if (!det) continue
+        const qObj = det.questions.find((x) => x.id === qid)
+        if (!qObj) continue
+        if (det.status === 'confirmed' && qObj.teacher_verified) {
+          skippedConfirmed += 1
+          continue
+        }
+        const safeScore = Math.max(0, Math.min(qObj.max_score, Number(item?.score ?? qObj.obtained_score)))
+        next[sid] = {
+          ...det,
+          questions: det.questions.map((x) =>
+            x.id === qid ? { ...x, obtained_score: safeScore } : x,
+          ),
+        }
+        nextDirty.add(key)
+        applied += 1
+      }
+      return next
+    })
+    dirtyRef.current = nextDirty
+    setDirty(nextDirty)
+    if (pendingRestore.activeQNo) setActiveQNo(pendingRestore.activeQNo)
+    if (pendingRestore.activeStudentId != null) setActiveStudentId(pendingRestore.activeStudentId)
+    if (applied > 0) {
+      setNotice(
+        `已恢复 ${applied} 项未提交的阅卷评分草稿（尚未正式确认，不会计入正式学情）${
+          skippedConfirmed > 0 ? `；已跳过 ${skippedConfirmed} 项已正式确认记录` : ''
+        }`,
+      )
+    } else if (skippedConfirmed > 0) {
+      setNotice('原暂存的题目均已正式确认，无需重复恢复。')
+    }
+    onRestoreApplied?.()
+  }, [open, loading, pendingRestore, examId, updateDetails, onRestoreApplied])
 
   const retryFailed = useCallback(async () => {
     if (retryingFailed || failedStudents.length === 0) return

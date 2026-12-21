@@ -21,6 +21,7 @@ export function TemplateBar(model: ReturnType<typeof useEditor>) {
     replace,
     run,
     save,
+    checkpointNotice,
   } = model
 
   return (
@@ -125,6 +126,11 @@ export function TemplateBar(model: ReturnType<typeof useEditor>) {
           </Button>
         </div>
 
+        {checkpointNotice && (
+          <div role="status" className="rounded-xl border border-teal-200 bg-teal-50/70 px-3 py-1.5 text-xs text-teal-900">
+            {checkpointNotice}
+          </div>
+        )}
         {(bank.error || saved.error) && <p role="alert">{bank.error || saved.error}</p>}
       </Card>
     </>

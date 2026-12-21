@@ -273,20 +273,74 @@ def test_phase4_persisted_tasks_idempotency_and_failed_only_retry(client, school
 
 
 def test_phase5_backup_isolated_verify_secret_exclusion_and_redacted_diagnostics(client, school, tmp_path, monkeypatch):
-    teacher, student, _, _ = school
-    # Point isolated SQLite DB & uploads to tmp_path for backup/verify testing
+    teacher, student, other_teacher, stu = school
+    from app.core.database import get_db
+    from app.main import app as fastapi_app
+
+    # Create a real two-tenant disk SQLite DB & separate upload files for Tenant A and Tenant B
     db_file = tmp_path / "data" / "study_diag.db"
     up_dir = tmp_path / "uploads"
     db_file.parent.mkdir(parents=True, exist_ok=True)
     up_dir.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(db_file) as conn:
-        conn.execute("CREATE TABLE demo_check (id INTEGER PRIMARY KEY, val TEXT)")
-        conn.execute("INSERT INTO demo_check (val) VALUES ('ok')")
-        conn.commit()
-    (up_dir / "scan_01.jpg").write_bytes(b"\xff\xd8\xff\xe0fake-jpeg-data")
-    # Plant sensitive files that MUST be excluded from full backups
+
+    # Create a student in Tenant B (other_teacher)
+    cid_b = client.get(API + "/classrooms", headers=other_teacher).json()[0]["id"]
+    stu_b = client.post(
+        API + "/students",
+        headers=other_teacher,
+        json={"name": "外空间学生B", "classroom_id": cid_b, "stage": "senior", "grade_label": "高二"},
+    ).json()
+
+    (up_dir / "scan_tenant_a.jpg").write_bytes(b"\xff\xd8\xff\xe0tenant-a-jpeg")
+    (up_dir / "scan_tenant_b.jpg").write_bytes(b"\xff\xd8\xff\xe0tenant-b-jpeg")
+    # Plant sensitive files that MUST be excluded from backups
     (up_dir / ".env").write_text("VISION_API_KEY=super-secret-value", encoding="utf-8")
     (up_dir / "session.dpapi").write_bytes(b"secret-session")
+    (up_dir / "session.key").write_text("secret-macos-signing-key", encoding="utf-8")
+
+    # Seed one exam + submission per tenant referencing its own upload image, then copy live test SQLite DB to db_file
+    from app.models.entities import Exam, ExamSubmission
+
+    sessions = fastapi_app.dependency_overrides[get_db]()
+    db_sess = next(sessions)
+    try:
+        tid_a = stu["tenant_id"]
+        tid_b = stu_b["tenant_id"]
+        assert tid_a != tid_b
+        ex_a = Exam(tenant_id=tid_a, classroom_id=stu["classroom_id"], title="甲空间测验", subject="physics", stage="senior")
+        ex_b = Exam(tenant_id=tid_b, classroom_id=cid_b, title="乙空间测验", subject="physics", stage="senior")
+        db_sess.add_all([ex_a, ex_b])
+        db_sess.flush()
+        db_sess.add(
+            ExamSubmission(
+                tenant_id=tid_a,
+                exam_id=ex_a.id,
+                student_id=stu["id"],
+                status="confirmed",
+                raw_images=["/uploads/scan_tenant_a.jpg"],
+                total_obtained=80,
+                total_max=100,
+            )
+        )
+        db_sess.add(
+            ExamSubmission(
+                tenant_id=tid_b,
+                exam_id=ex_b.id,
+                student_id=stu_b["id"],
+                status="confirmed",
+                raw_images=["/uploads/scan_tenant_b.jpg"],
+                total_obtained=90,
+                total_max=100,
+            )
+        )
+        db_sess.commit()
+
+        # Copy the live test SQLite connection onto tmp_path/data/study_diag.db so maintenance.py snapshots real schema & rows
+        raw_conn = db_sess.connection().connection.driver_connection
+        with sqlite3.connect(db_file) as disk_conn:
+            raw_conn.backup(disk_conn)
+    finally:
+        sessions.close()
 
     settings = get_settings()
     monkeypatch.setenv("LIXI_DESKTOP_HOME", str(tmp_path))
@@ -297,20 +351,41 @@ def test_phase5_backup_isolated_verify_secret_exclusion_and_redacted_diagnostics
     assert client.get(API + "/system/storage-info", headers=student).status_code == 403
     assert client.post(API + "/system/backups", headers=student).status_code == 403
 
+    # Storage info counts ONLY Tenant A's upload (excludes Tenant B, .env, session.dpapi, session.key)
     info = client.get(API + "/system/storage-info", headers=teacher)
     assert info.status_code == 200
-    assert info.json()["upload_count"] == 1  # .env & session.dpapi excluded from count
+    assert info.json()["upload_count"] == 1
 
     created = client.post(API + "/system/backups", headers=teacher)
     assert created.status_code == 200, created.text
     bid = created.json()["backup"]["backup_id"]
-    b_path = tmp_path / "backups" / bid
+    b_path = tmp_path / "backups" / f"tenant-{tid_a}" / bid
     assert (b_path / "manifest.json").is_file()
-    assert (b_path / "uploads" / "scan_01.jpg").is_file()
+    assert (b_path / "uploads" / "scan_tenant_a.jpg").is_file()
+    assert not (b_path / "uploads" / "scan_tenant_b.jpg").exists()
     assert not (b_path / "uploads" / ".env").exists()
     assert not (b_path / "uploads" / "session.dpapi").exists()
+    assert not (b_path / "uploads" / "session.key").exists()
 
-    # Isolated dry-run restore verification passes
+    # Inspect the backed-up SQLite snapshot directly: MUST contain ONLY Tenant A, zero Tenant B rows!
+    with sqlite3.connect(b_path / "study_diag.db") as snap_conn:
+        tenant_ids = [r[0] for r in snap_conn.execute("SELECT id FROM tenants").fetchall()]
+        student_names = [r[0] for r in snap_conn.execute("SELECT name FROM students").fetchall()]
+        exam_titles = [r[0] for r in snap_conn.execute("SELECT title FROM exams").fetchall()]
+        assert tenant_ids == [tid_a], tenant_ids
+        assert "外空间学生B" not in student_names, student_names
+        assert "乙空间测验" not in exam_titles, exam_titles
+
+    # Cross-tenant isolation: Tenant B owner MUST NOT see or verify Tenant A's backup
+    b_list = client.get(API + "/system/backups", headers=other_teacher)
+    assert b_list.status_code == 200
+    assert all(row["backup_id"] != bid for row in b_list.json()["backups"])
+    b_info = client.get(API + "/system/storage-info", headers=other_teacher)
+    assert b_info.status_code == 200
+    assert b_info.json()["backup_count"] == 0
+    assert client.post(f"{API}/system/backups/{bid}/verify", headers=other_teacher).status_code == 404
+
+    # Isolated dry-run restore verification passes for Tenant A
     ver = client.post(f"{API}/system/backups/{bid}/verify", headers=teacher)
     assert ver.status_code == 200
     assert ver.json()["ok"] is True
@@ -319,17 +394,18 @@ def test_phase5_backup_isolated_verify_secret_exclusion_and_redacted_diagnostics
     assert ver.json()["verified_in_isolation"] is True
 
     # Tampering a backed-up attachment MUST be caught by SHA-256 verification
-    (b_path / "uploads" / "scan_01.jpg").write_bytes(b"corrupted")
+    (b_path / "uploads" / "scan_tenant_a.jpg").write_bytes(b"corrupted")
     bad_ver = client.post(f"{API}/system/backups/{bid}/verify", headers=teacher)
     assert bad_ver.status_code == 200
     assert bad_ver.json()["ok"] is False
     assert any("校验损坏" in iss for iss in bad_ver.json()["issues"])
 
-    # Redacted diagnostics exclude secrets, emails, paths, stems
+    # Redacted diagnostics exclude secrets, emails, paths, stems and scope table counts to Tenant A
     diag = client.get(API + "/system/diagnostics", headers=teacher)
     assert diag.status_code == 200
     dj = diag.json()
     assert dj["redacted"] is True
+    assert dj["table_counts"]["students"] == 1
     raw_diag = json.dumps(dj, ensure_ascii=False)
     assert "super-secret-value" not in raw_diag
     assert str(tmp_path) not in raw_diag

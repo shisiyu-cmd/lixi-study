@@ -57,7 +57,8 @@ export function TaskCenterModal({ open, onClose, onRetryTask, onCountChange }: P
       const res = await api.retryFailedTask(task.id)
       setNotice(`已将 ${res.retried_keys.length} 个失败项重新加入队列，已完成项不会重复执行。`)
       await refresh()
-      onRetryTask?.(task, res.retried_keys)
+      onClose()
+      onRetryTask?.(res.task || task, res.retried_keys)
     } catch (e) {
       setNotice(e instanceof Error ? e.message : '重试失败')
     } finally {

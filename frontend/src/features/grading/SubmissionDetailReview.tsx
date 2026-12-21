@@ -1,6 +1,6 @@
 import { KnowledgePicker } from './KnowledgePicker'
 import { AlertCircle, BookmarkPlus, Crop, FileImage, Save, Sparkles, Users } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { RubricEditor } from '../../components/Answers'
 import { CropFigure, ManualCropModal, VectorFigure } from '../../components/FigureBox'
 import { MathText } from '../../components/MathText'
@@ -34,7 +34,15 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
     updateQuestionField,
     toggleKnowledgeNode,
     handleConfirmReview,
+    pendingReviewRestore,
+    clearPendingReviewRestore,
   } = model
+
+  useEffect(() => {
+    if (pendingReviewRestore && selectedSub && selectedSub.exam_id === pendingReviewRestore.examId) {
+      setCrossOpen(true)
+    }
+  }, [pendingReviewRestore, selectedSub])
 
   const totals = selectedSub?.questions.reduce(
     (sum, q) => ({
@@ -446,6 +454,8 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
             void model.loadList()
             model.onDataChanged?.()
           }}
+          pendingRestore={pendingReviewRestore}
+          onRestoreApplied={clearPendingReviewRestore}
         />
       )}
     </>

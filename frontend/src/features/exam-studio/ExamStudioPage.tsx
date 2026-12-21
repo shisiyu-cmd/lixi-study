@@ -271,6 +271,7 @@ export function ExamStudioPage(props: StudioProps) {
           {teacher && opened && (
             <p className="text-sm text-slate-600" role="status">
               {opened.mode === 'draft' ? '已保存草稿 · ' : model.sentCount > 0 ? '已派发 ' + model.sentCount + ' 份 · ' : ''}
+              {opened.mode === 'single' && opened.name && <strong>{opened.name} · </strong>}
               {opened.title} · {opened.items.length} 题 · {opened.total} 分 · 含图{' '}
               {opened.items.filter((q) => q.figure_svg).length} 题
             </p>

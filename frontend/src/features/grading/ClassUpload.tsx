@@ -27,6 +27,8 @@ export function ClassUpload(model: ReturnType<typeof useGrading>) {
     batchFirstStage,
     toggleBatchStudent,
     handleBatchUpload,
+    retryTaskCtx,
+    cancelRetryMode,
   } = model
 
   const precheck = useMemo(() => {
@@ -60,6 +62,26 @@ export function ClassUpload(model: ReturnType<typeof useGrading>) {
   return (
     <>
       <form onSubmit={handleBatchUpload} className="space-y-4">
+        {retryTaskCtx && (
+          <div
+            role="status"
+            className="rounded-2xl border border-sky-200 bg-sky-50/80 p-3.5 text-xs text-slate-800 space-y-1.5"
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="font-semibold text-sky-950">
+                失败项精准重试 · {retryTaskCtx.taskTitle}（仅重提 {retryTaskCtx.failedStudentIds.length} 名失败学生）
+              </span>
+              <Button variant="ghost" size="sm" type="button" onClick={cancelRetryMode} disabled={batchBusy}>
+                退出重试模式
+              </Button>
+            </div>
+            <p className="text-slate-600">
+              {retryTaskCtx.needsReattach
+                ? `原文件不在当前会话内存中，请仅为下方已锁定的失败学生重新选择对应原卷（${retryTaskCtx.missingLabels.join('、')}），再点击「仅提交失败项重试」。已成功和结果待核对项不会重复提交。`
+                : '已自动复用本会话缓存的失败项文件并重新提交，已成功和结果待核对项不会重复提交。'}
+            </p>
+          </div>
+        )}
         <div>
           <h2 className="text-base font-semibold text-slate-900">整班自由卷 · 按学生顺序上传</h2>
           <p className="text-xs text-slate-500 mt-0.5">
@@ -148,17 +170,18 @@ export function ClassUpload(model: ReturnType<typeof useGrading>) {
           <div className="flex flex-wrap gap-2">
             {batchEligible.map((s) => {
               const checked = batchSelectedIds.includes(s.id)
+              const lockedOut = Boolean(retryTaskCtx && !retryTaskCtx.failedStudentIds.includes(s.id))
               const stageMismatch = Boolean(batchFirstStage && s.stage !== batchFirstStage && !checked)
               return (
                 <Pressable
                   key={s.id}
                   type="button"
-                  disabled={stageMismatch}
+                  disabled={stageMismatch || lockedOut}
                   onClick={() => toggleBatchStudent(s.id)}
                   className={`px-3 py-1.5 rounded-lg text-xs border transition-colors ${
                     checked
                       ? 'bg-teal-600 text-white border-teal-600 font-medium'
-                      : stageMismatch
+                      : stageMismatch || lockedOut
                         ? 'bg-slate-50 text-slate-300 border-slate-100 cursor-not-allowed'
                         : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400'
                   }`}
@@ -194,7 +217,7 @@ export function ClassUpload(model: ReturnType<typeof useGrading>) {
             ) : (
               <>
                 <Zap className="w-4 h-4" />
-                启动整班并发批改
+                {retryTaskCtx ? '仅提交失败项重试' : '启动整班并发批改'}
               </>
             )}
           </Button>

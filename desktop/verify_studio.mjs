@@ -1,4 +1,5 @@
 // Run against a fresh test profile started by check-studio.ps1, never the user's WebView.
+import { verifyPractice } from './verify_practice.mjs'
 import { chromium } from '../frontend/node_modules/playwright-core/index.mjs'
 import assert from 'node:assert/strict'
 import { setTimeout as pause } from 'node:timers/promises'
@@ -59,7 +60,10 @@ try {
   // Verify collapsible sidebar and unified Settings menu
   await page.getByRole('button', { name: '收起侧栏' }).click()
   await page.getByRole('button', { name: '展开侧栏' }).waitFor()
+  await page.waitForFunction(() => document.querySelector('aside[aria-hidden="true"]')?.clientWidth === 0)
   await page.getByRole('button', { name: '展开侧栏' }).click()
+  await page.getByRole('button', { name: '收起侧栏' }).waitFor()
+  await page.waitForFunction(() => document.querySelector('aside:has(nav)')?.clientWidth >= 220)
   await page.getByRole('button', { name: '设置与工作台菜单' }).click()
   await page.getByRole('menuitem', { name: /新建空白试卷/ }).click()
   await studio()
@@ -113,6 +117,7 @@ try {
   await page.getByLabel('出卷模式').selectOption('draft')
   await generate(true)
   await shot('studio-mobile')
+  await verifyPractice({ page, button, title, studio, shot })
   assert.deepEqual(issues, [])
   console.log('junior draft, assigned paper, small window and mobile navigation passed')
 } finally {

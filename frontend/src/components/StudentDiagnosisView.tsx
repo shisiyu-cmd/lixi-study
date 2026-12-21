@@ -33,7 +33,7 @@ interface Props {
   onBack?: () => void
   onReview?: () => void
   onUploadClick?: () => void
-  onPracticeNode?: (nodeId: number, subject: SubjectType, stage: StageType) => void
+  onPracticeNode?: (nodeId: number, subject: SubjectType, stage: StageType, weak?: boolean) => void
   practiceLabel?: string
   portalRole?: 'teacher' | 'parent' | 'student'
   onQuickRemedy?: () => void
@@ -101,6 +101,11 @@ export function StudentDiagnosisView({
   }, [studentId, subject, retryToken])
 
   const meta = SUBJECT_META[subject]
+  const practice = onPracticeNode && report
+    ? (nodeId: number) => onPracticeNode(
+        nodeId, report.subject, report.stage, report.weak_points.some((p) => p.knowledge_node_id === nodeId),
+      )
+    : undefined
 
   return (
     <div className="space-y-5">
@@ -342,12 +347,12 @@ export function StudentDiagnosisView({
               </div>
             )}
           </div>
-          <PriorityPlan report={report} onPracticeNode={onPracticeNode} practiceLabel={practiceLabel} />
+          <PriorityPlan report={report} onPracticeNode={practice} practiceLabel={practiceLabel} />
 
           {/* Primary Focus: Interactive Knowledge-Point Box Wall (click a box to inspect deep analysis) */}
           <StudentKnowledgeWall
             report={report}
-            onPracticeNode={onPracticeNode}
+            onPracticeNode={practice}
             practiceLabel={practiceLabel}
           />
 

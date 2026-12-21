@@ -35,6 +35,7 @@ router = APIRouter(prefix="/api/v1/paper-drafts")
 
 class DraftRequest(Blueprint):
     stage: StageType
+    weak_practice: Literal[False] = False
     mode: Literal["single"] = "single"
     student_id: None = None
     classroom_id: None = None

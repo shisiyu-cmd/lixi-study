@@ -15,12 +15,19 @@ from app.models.entities import (
 )
 
 
-def _countable_submission_clause():
+def confirmed_submission_clause():
+    """Only graded work eligible for real interventions, including in development."""
     provider = func.lower(func.trim(func.coalesce(ExamSubmission.parser_provider, "")))
     confirmed = ExamSubmission.status == "confirmed"
-    if get_settings().APP_ENV == "development":
-        return or_(confirmed, provider.in_(("demo-mode", "demo-mode+cached-master", "seed-demo")))
     return and_(confirmed, provider != "", ~provider.startswith("demo"), ~provider.startswith("seed-demo"))
+
+
+def _countable_submission_clause():
+    if get_settings().APP_ENV == "development":
+        provider = func.lower(func.trim(func.coalesce(ExamSubmission.parser_provider, "")))
+        confirmed = ExamSubmission.status == "confirmed"
+        return or_(confirmed, provider.in_(("demo-mode", "demo-mode+cached-master", "seed-demo")))
+    return confirmed_submission_clause()
 
 
 def _is_countable_submission(sub: ExamSubmission) -> bool:

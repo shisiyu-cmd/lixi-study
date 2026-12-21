@@ -14,6 +14,8 @@ export function useEditor({
   classes,
   published,
   dirty,
+  pendingCheckpoint,
+  onCheckpointConsumed,
 }: Props & { stage: StageType }) {
   const note = useToast()
   const path = '?stage=' + stage + '&subject=' + subject
@@ -33,6 +35,7 @@ export function useEditor({
   const busyRef = useRef(false)
   const docRef = useRef(doc)
   const lastCheckpointAt = useRef(0)
+  const skipNextAutoCheckpoint = useRef(false)
   modifiedRef.current = modified
   busyRef.current = busy
   docRef.current = doc
@@ -67,12 +70,69 @@ export function useEditor({
   useEffect(() => {
     dirty(false)
   }, [])
+  // Truly restore a template_draft checkpoint into unsubmitted local edits after verifying stage/subject/version.
+  useEffect(() => {
+    if (!pendingCheckpoint || pendingCheckpoint.doc_type !== 'template_draft') return
+    if (pendingCheckpoint.subject && pendingCheckpoint.subject !== subject) return
+    if (pendingCheckpoint.stage && pendingCheckpoint.stage !== stage) return
+    const rawDoc = pendingCheckpoint.payload?.doc as Partial<Master> | undefined
+    if (!rawDoc || !Array.isArray(rawDoc.items) || rawDoc.items.length === 0) {
+      note('该自动暂存点内容为空，无法恢复。', 'error')
+      onCheckpointConsumed?.()
+      return
+    }
+    if (rawDoc.id && saved.data === undefined && !saved.error) return
+    const normalizedItems: Item[] = rawDoc.items.map((it) => ({
+      ...blank(Number(it.node) || 0, it.kind || 'number'),
+      ...it,
+      node: Number(it.node) || 0,
+      points: Number(it.points) || 5,
+      choices: Array.isArray(it.choices) ? it.choices.map(String) : [],
+      rubric: Array.isArray(it.rubric)
+        ? it.rubric.map((r) => ({ name: String(r?.name || ''), points: Number(r?.points) || 1 }))
+        : [],
+    }))
+    let restoredId = rawDoc.id ? Number(rawDoc.id) : undefined
+    let restoredVersion = Number(rawDoc.version || 0)
+    let noticeMsg = `已从自动暂存恢复未提交草稿「${rawDoc.title || pendingCheckpoint.title || '未命名模板'}」（尚未正式保存）`
+    if (restoredId && saved.data) {
+      const serverDoc = saved.data.find((m) => m.id === restoredId)
+      if (!serverDoc) {
+        restoredId = undefined
+        restoredVersion = 0
+        noticeMsg = '原模板已归档或无权限覆盖，已将暂存内容恢复为未保存新草稿，请核对后另存。'
+      } else if (serverDoc.version > (pendingCheckpoint.base_revision || 0)) {
+        noticeMsg = `服务端模板已更新至第 ${serverDoc.version} 版（高于暂存时第 ${pendingCheckpoint.base_revision || 0} 版），暂存内容已载入为未提交修改，建议核对后「另存为新卷」。`
+      }
+    }
+    skipNextAutoCheckpoint.current = true
+    lastCheckpointAt.current = Date.now()
+    replace(
+      {
+        ...(restoredId ? { id: restoredId } : {}),
+        version: restoredVersion,
+        title: String(rawDoc.title || pendingCheckpoint.title || ''),
+        items: normalizedItems,
+        stage,
+        subject,
+      },
+      true,
+      0,
+    )
+    setCheckpointNotice(noticeMsg)
+    note(noticeMsg, 'info')
+    onCheckpointConsumed?.()
+  }, [pendingCheckpoint, subject, stage, saved.data, saved.error])
   useEffect(() => {
     notifyDirtyChange()
   }, [modified, busy])
   // Auto-checkpoint unsubmitted template edits (2s debounce / 15s max) — never publishes a formal version.
   useEffect(() => {
     if (!modified) return
+    if (skipNextAutoCheckpoint.current) {
+      skipNextAutoCheckpoint.current = false
+      return
+    }
     const now = Date.now()
     const delay = now - lastCheckpointAt.current > 15000 ? 400 : 2000
     const timer = window.setTimeout(() => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { submitEntry } from '../../components/Answers'
 import { registerDirtySource, notifyDirtyChange } from '../../desktop/leaveGuard'
 import { action, api, download } from '../../lib/api'
@@ -15,6 +15,7 @@ import {
   type StudioProps,
 } from '../exam-studio/models'
 import { useData } from '../shared/useData'
+import type { PracticePoint } from './WeakPointPicker'
 import { paperPath } from './paperSpecs'
 
 export function useStudio({
@@ -24,9 +25,11 @@ export function useStudio({
   classes = [],
   focus,
   focusStage,
+  focusStudent,
   onlyTasks,
   initialPaper,
   onPaperOpened,
+  onClearPreview,
 }: StudioProps) {
   const teacher = role === 'teacher',
     student = role === 'student'
@@ -37,17 +40,19 @@ export function useStudio({
       : 'single',
   ),
     [id, select] = useState(
-      (focusStage ? students.find((s) => s.stage === focusStage)?.id : undefined) || students[0]?.id,
+      (teacher && initialPaper?.mode === 'single' ? initialPaper.student_id : null)
+        ?? focusStudent?.id ?? (focusStage ? students.find((s) => s.stage === focusStage)?.id : undefined) ?? students[0]?.id,
     ),
     [cid, setClass] = useState(
       (focusStage ? classes.find((c) => c.stage === focusStage)?.id : undefined) || classes[0]?.id,
     )
-  const [count, size] = useState(student ? 3 : 5),
+  const [weakPractice, setWeakPractice] = useState(Boolean(teacher && !initialPaper && focusStudent?.weak))
+  const [pointVersion, refreshPoints] = useState(0)
+  const [count, size] = useState(student || weakPractice ? 3 : 5),
     [target, setTarget] = useState(65),
     [bookFrom, setBookFromRaw] = useState(1),
     [book, setBookRaw] = useState(6)
-  const [node, pickRaw] = useState(focus || 0),
-    [selectedNodeIds, setSelectedNodeIds] = useState<number[]>(focus ? [focus] : []),
+  const [selectedNodeIds, setSelectedNodeIds] = useState<number[]>(focus ? [focus] : []),
     [planData, setPlanData] = useState<PaperPlanResponse | null>(null),
     [planLoading, setPlanLoading] = useState(false),
     [planError, setPlanError] = useState(''),
@@ -57,10 +62,10 @@ export function useStudio({
     [choiceCount, setChoiceCount] = useState(7),
     [blankCount, setBlankCount] = useState(2),
     [essayCount, setEssayCount] = useState(3),
-    [total, points] = useState(100),
+    [total, points] = useState(weakPractice ? 0 : 100),
     [blueprint, setBlueprint] = useState(''),
     [useAiVariants, setUseAiVariants] = useState(false),
-    [includeInnovation, setIncludeInnovation] = useState(true),
+    [includeInnovation, setIncludeInnovation] = useState(!weakPractice),
     [innovationRatio, setInnovationRatio] = useState(20),
     [preflight, setPreflight] = useState<{
       paper_id: number
@@ -88,8 +93,9 @@ export function useStudio({
         }
       >
     >({})
+  const node = selectedNodeIds.length === 1 ? selectedNodeIds[0] : 0
   const pick = (nid: number) => {
-    pickRaw(nid)
+    setWeakPractice(false)
     setSelectedNodeIds(nid ? [nid] : [])
   }
   const setBookFrom = (next: number) => {
@@ -102,20 +108,11 @@ export function useStudio({
     setBookRaw(clamped)
     if (clamped < bookFrom) setBookFromRaw(clamped)
   }
+  // Teacher entries remount with their original context. A fresh roster array must never
+  // silently switch the recipient back to the first student in the same stage.
   useEffect(() => {
-    if (focusStage) {
-      const matchStudent = students.find((s) => s.stage === focusStage)
-      if (matchStudent) select(matchStudent.id)
-      const matchClass = classes.find((c) => c.stage === focusStage)
-      if (matchClass) setClass(matchClass.id)
-    }
-    if (focus) {
-      setBookFromRaw(1)
-      setBookRaw(6)
-      pick(focus)
-      setBlueprint('')
-    }
-  }, [focus, focusStage, students, classes])
+    if (!teacher && focus) pick(focus)
+  }, [teacher, focus])
   const [v, reload] = useState(0),
     [msg, notify] = useState(''),
     [busy, wait] = useState(false)
@@ -130,8 +127,20 @@ export function useStudio({
     detail: '当前已保存',
   })
   const [conflictMsg, setConflictMsg] = useState('')
-  const lastEditRef = useRef<(() => Promise<void>) | null>(null)
+  const lastEditRef = useRef<((mustSucceed: boolean) => Promise<void>) | null>(null)
   const busyRef = useRef(false)
+  const saveStatusRef = useRef(saveStatus.state)
+  saveStatusRef.current = saveStatus.state
+  const setBusySync = (next: boolean) => {
+    busyRef.current = next
+    wait(next)
+    notifyDirtyChange()
+  }
+  const updateSaveStatus = (next: { state: 'saved' | 'dirty' | 'saving' | 'error'; detail: string }) => {
+    saveStatusRef.current = next.state
+    setSaveStatus(next)
+    notifyDirtyChange()
+  }
   useEffect(() => {
     busyRef.current = busy
     notifyDirtyChange()
@@ -141,23 +150,26 @@ export function useStudio({
     return registerDirtySource({
       id: 'exam-studio',
       label: opened ? `试卷《${opened.title}》` : '智能出卷',
-      isDirty: () => saveStatus.state === 'error' || saveStatus.state === 'dirty',
+      isDirty: () => saveStatusRef.current === 'error' || saveStatusRef.current === 'dirty',
       isBusy: () => busyRef.current,
       save: async () => {
-        if (lastEditRef.current && saveStatus.state === 'error') {
+        if (lastEditRef.current && saveStatusRef.current === 'error') {
           try {
-            await lastEditRef.current()
-            return true
+            await lastEditRef.current(true)
+            const current: string = saveStatusRef.current
+            return current === 'saved' && !busyRef.current
           } catch {
             return false
           }
         }
-        return !busyRef.current
+        return saveStatusRef.current === 'saved' && !busyRef.current
       },
     })
-  }, [teacher, opened?.id, opened?.title, saveStatus.state])
+  }, [teacher, opened?.id, opened?.title])
   useEffect(() => {
-    if (initialPaper && (!opened || opened.id !== initialPaper.id || opened.mode !== initialPaper.mode)) {
+    if (initialPaper && (!opened || opened.id !== initialPaper.id || opened.mode !== initialPaper.mode
+      || opened.revision !== initialPaper.revision)) {
+      syncRecipient(initialPaper)
       open(initialPaper)
       fill(initialPaper.items.map(() => ''))
       setUndoStack([])
@@ -168,10 +180,32 @@ export function useStudio({
         detail: `已加载《${initialPaper.title}》${initialPaper.revision ? ` v${initialPaper.revision}` : ''}`,
       })
     }
-  }, [initialPaper?.id, initialPaper?.mode])
+  }, [initialPaper?.id, initialPaper?.mode, initialPaper?.revision])
   const draft = teacher && mode === 'draft'
   const single = mode === 'single'
   const stage = draft ? draftStage : single ? students.find((s) => s.id === id)?.stage : classes.find((c) => c.id === cid)?.stage
+  const recipient = single ? students.find((s) => s.id === id) : undefined
+  const pointQuery = useData<PracticePoint[]>(
+    teacher && recipient ? '/students/' + recipient.id + '/practice-points?subject=' + subject : null,
+    pointVersion,
+  )
+  const chooseWeakPoints = (ids: number[]) => {
+    if (!weakPractice) {
+      setWeakPractice(true)
+      setBlueprint('')
+      if (paperFormat === 'exam_mix' || blueprint) {
+        setPaperFormat('all_blank')
+        size(3)
+        setTarget(65)
+        points(0)
+      }
+      setIncludeInnovation(false)
+      setBookFromRaw(1)
+      setBookRaw(6)
+    }
+    setCreateError('')
+    setSelectedNodeIds(ids)
+  }
   const [sentCount, setSentCount] = useState(0)
   const [createError, setCreateError] = useState('')
   const [previewSequence, showPreview] = useState(0)
@@ -194,13 +228,13 @@ export function useStudio({
       .sort((a, b) => a.book - b.book || (a.difficulty ?? 3) - (b.difficulty ?? 3) || a.code.localeCompare(b.code))
   }, [fullCatalog, bookFrom, book])
   useEffect(() => {
-    if (!catalog) return
+    if (!catalog || weakPractice) return
     const valid = new Set(catalog.map((k) => k.id))
     setSelectedNodeIds((prev) => {
       const next = prev.filter((nid) => valid.has(nid))
       return next.length === prev.length ? prev : next
     })
-  }, [catalog])
+  }, [catalog, weakPractice])
   const addNodeId = (nid: number) => {
     if (!nid || !catalog) return
     const byId = new Map(catalog.map((k) => [k.id, k]))
@@ -215,21 +249,11 @@ export function useStudio({
           (ka?.code || '').localeCompare(kb?.code || '')
         )
       })
-      pickRaw(next.length === 1 ? next[0] : 0)
       return next
     })
   }
-  const removeNodeId = (nid: number) => {
-    setSelectedNodeIds((prev) => {
-      const next = prev.filter((x) => x !== nid)
-      pickRaw(next.length === 1 ? next[0] : 0)
-      return next
-    })
-  }
-  const clearNodeIds = () => {
-    setSelectedNodeIds([])
-    pickRaw(0)
-  }
+  const removeNodeId = (nid: number) => setSelectedNodeIds((prev) => prev.filter((x) => x !== nid))
+  const clearNodeIds = () => pick(0)
   const { data: blueprints, error: blueprintError } = useData<ExamBlueprint[]>(
     teacher ? '/blueprints?stage=' + (stage || 'senior') + '&subject=' + subject : null,
   )
@@ -286,8 +310,16 @@ export function useStudio({
 
   const selected = catalog?.find((k) => k.id === node)
   const current = useRef(0)
+  function syncRecipient(paper: Paper) {
+    if (teacher && paper.mode === 'single' && paper.student_id && (paper.student_id !== id || !single)) {
+      modeSet('single')
+      select(paper.student_id)
+      pick(0)
+    }
+  }
   const task = (p: Paper) => {
     const ticket = ++current.current
+    syncRecipient(p)
     open(p)
     setUndoStack([])
     setRedoStack([])
@@ -319,30 +351,29 @@ export function useStudio({
   const effectiveCount =
     teacher && (paperFormat === 'exam_mix' || paperFormat === 'custom_mix') ? mixTotal : count
 
+  const practiceIssue = !weakPractice ? ''
+    : !selectedNodeIds.length ? '请选择至少一个薄弱点'
+    : effectiveCount < selectedNodeIds.length ? '请增加题量，确保每个薄弱点至少有一道题'
+    : pointQuery.error ? '无法核对薄弱点，请刷新学情'
+    : !pointQuery.data ? '正在核对薄弱点…'
+    : selectedNodeIds.some((nid) => !pointQuery.data?.some((p) => p.knowledge_node_id === nid))
+      ? '已选薄弱点发生变化，请重新选择'
+      : ''
   const planTicketRef = useRef(0)
   const selectedIdsKey = selectedNodeIds.join(',')
-  useEffect(() => {
-    if (!teacher || onlyTasks || !stage || !catalog?.length) {
-      setPlanData(null)
-      setPlanError('')
-      return
-    }
-    if (effectiveCount < 1 || effectiveCount > 30) {
-      setPlanData(null)
-      return
-    }
-    if (paperFormat === 'exam_mix' && !blueprint) {
-      setPlanData(null)
-      return
-    }
-    if (!draft && (single ? !id : !cid)) {
-      setPlanData(null)
-      return
-    }
+  useLayoutEffect(() => {
     const ticket = ++planTicketRef.current
+    setPlanData(null)
+    setPlanError('')
+    setPlanDirty(false)
+    setPlanLoading(false)
+    setCreateError('')
+    if (!teacher || onlyTasks || !stage || !catalog?.length || practiceIssue) return
+    if (effectiveCount < 1 || effectiveCount > 30) return
+    if (paperFormat === 'exam_mix' && !blueprint) return
+    if (!draft && (single ? !id : !cid)) return
+    setPlanLoading(true)
     const timer = window.setTimeout(() => {
-      setPlanLoading(true)
-      setPlanError('')
       const payload: Record<string, unknown> = {
         stage,
         ...(draft ? { mode: 'single' } : { student_id: id, classroom_id: cid, mode }),
@@ -360,6 +391,7 @@ export function useStudio({
         include_innovation: includeInnovation,
         innovation_ratio: includeInnovation ? Number((innovationRatio / 100).toFixed(2)) : 0,
         plan_seed: planSeed,
+        weak_practice: weakPractice,
       }
       if (paperFormat === 'exam_mix' || paperFormat === 'custom_mix') {
         payload.choice_count = choiceCount
@@ -382,7 +414,10 @@ export function useStudio({
           if (ticket === planTicketRef.current) setPlanLoading(false)
         })
     }, 180)
-    return () => window.clearTimeout(timer)
+    return () => {
+      ++planTicketRef.current
+      window.clearTimeout(timer)
+    }
   }, [
     teacher,
     onlyTasks,
@@ -398,6 +433,8 @@ export function useStudio({
     bookFrom,
     book,
     selectedIdsKey,
+    weakPractice,
+    practiceIssue,
     total,
     blueprint,
     paperFormat,
@@ -472,8 +509,11 @@ export function useStudio({
 
   const refreshPlan = () => setPlanSeed((n) => n + 1)
 
+  const planMatches = Boolean(planData && planData.slots.length === effectiveCount &&
+    (!weakPractice || selectedNodeIds.every((nid) => planData.slots.some((s) => s.node_id === nid))))
+  const canCreate = !teacher || (planMatches && !planLoading && !planError && !practiceIssue)
   async function create() {
-    if (busy) return
+    if (busy || !canCreate) return
     wait(true)
     setCreateError('')
     notify('')
@@ -489,6 +529,7 @@ export function useStudio({
         node_ids: selectedNodeIds.length ? selectedNodeIds : null,
       }
       if (teacher) {
+        payload.weak_practice = weakPractice
         payload.choice = paperFormat === 'all_choice'
         payload.total = total || null
         payload.blueprint = blueprint || null
@@ -501,7 +542,9 @@ export function useStudio({
           payload.blank_count = blankCount
           payload.essay_count = essayCount
         }
-        if (planData?.slots?.length) {
+        // In class 'personal' mode, keep per-student weak-point auto-planning UNLESS teacher explicitly locked nodes or edited slots.
+        const useFixedSlots = mode !== 'personal' || planDirty || selectedNodeIds.length > 0
+        if (useFixedSlots && planData?.slots?.length) {
           payload.planned_slots = planData.slots.map((sl) => ({
             node_id: sl.node_id,
             slot_kind: sl.slot_kind,
@@ -577,10 +620,10 @@ export function useStudio({
       opened.revision != null && data.expected_revision === undefined
         ? { ...data, expected_revision: opened.revision }
         : data
-    const exec = async () => {
-      wait(true)
+    const exec = async (mustSucceed: boolean) => {
+      setBusySync(true)
       setConflictMsg('')
-      setSaveStatus({ state: 'saving', detail: '正在保存修改…' })
+      updateSaveStatus({ state: 'saving', detail: '正在保存修改…' })
       try {
         const res = await action<Paper>(path, payload, method)
         if (options?.recordUndo !== false && opened.mode === 'draft') {
@@ -592,7 +635,7 @@ export function useStudio({
         fill(res.items.map(() => ''))
         reload((n) => n + 1)
         const hhmm = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
-        setSaveStatus({ state: 'saved', detail: `已保存 ${hhmm}${res.revision ? ` · v${res.revision}` : ''}` })
+        updateSaveStatus({ state: 'saved', detail: `已保存 ${hhmm}${res.revision ? ` · v${res.revision}` : ''}` })
         notify(okMsg)
       } catch (e) {
         const errMsg = (e as Error).message || '保存失败'
@@ -601,15 +644,15 @@ export function useStudio({
           setUndoStack([])
           setRedoStack([])
         }
-        setSaveStatus({ state: 'error', detail: '保存失败，可点击重试' })
-        if (propagate) throw e
+        updateSaveStatus({ state: 'error', detail: '保存失败，可点击重试' })
+        if (mustSucceed) throw e
         notify(errMsg)
       } finally {
-        wait(false)
+        setBusySync(false)
       }
     }
     lastEditRef.current = exec
-    return exec()
+    return exec(propagate)
   }
 
   const reloadLatest = useCallback(async () => {
@@ -637,6 +680,7 @@ export function useStudio({
     wait(true)
     try {
       const cloned = await api.clonePaperToDraft(opened.id, opened.mode === 'draft')
+      pick(0)
       modeSet('draft')
       task(cloned)
       reload((n) => n + 1)
@@ -684,7 +728,7 @@ export function useStudio({
   }, [opened, redoStack, busy])
 
   const retryLastEdit = useCallback(() => {
-    if (lastEditRef.current) void lastEditRef.current()
+    if (lastEditRef.current) void lastEditRef.current(false)
   }, [])
   function replaceItem(idx: number, mode: 'same_node' | 'same_module' | 'ai_variant', tier?: string) {
     if (!opened) return
@@ -778,7 +822,27 @@ export function useStudio({
       setDraftStage(next)
     },
     id,
-    select,
+    select: (next: number) => {
+      if (next === id) return
+      if (teacher && opened && opened.student_id !== next) {
+        ++current.current
+        open(undefined)
+        show(undefined)
+        onClearPreview?.()
+      }
+      setSentCount(0)
+      setCreateError('')
+      select(next)
+      setSelectedNodeIds([])
+    },
+    recipient,
+    weakPractice,
+    pointQuery,
+    practiceIssue,
+    chooseWeakPoints,
+    refreshPoints: () => refreshPoints((n) => n + 1),
+    planMatches,
+    canCreate,
     cid,
     setClass,
     count,

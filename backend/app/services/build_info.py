@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 PRODUCT_NAME = "理析学情"
-PRODUCT_VERSION = "1.1.0"
+PRODUCT_VERSION = "1.1.1"
 SCHEMA_VERSION = 2
 
 DEFAULT_FEATURES: dict[str, bool] = {

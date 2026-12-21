@@ -59,6 +59,8 @@ from app.services.variants import (
     plan,
 )
 from app.services.diagnosis.engine import recompute_student_mastery
+from app.services.diagnosis.mastery import confirmed_submission_clause
+from app.services.diagnosis.practice import practice_points
 from app.seeds.knowledge_graph import SUBJECT_LABELS
 
 router = APIRouter(prefix="/api/v1")
@@ -91,6 +93,7 @@ class Blueprint(BaseModel):
     book: int = Field(default=6, ge=1, le=6)
     node_id: int | None = None
     node_ids: list[int] | None = None
+    weak_practice: bool = False
     choice: bool = False
     total: int | None = Field(default=None, ge=1, le=200)
     blueprint: str | None = None
@@ -304,6 +307,74 @@ def paper_details(b, bp, slots):
     return title, default_total
 
 
+@router.get("/students/{student_id}/practice-points")
+def get_practice_points(
+    student_id: int,
+    subject: SubjectType,
+    user=Depends(get_current_user),
+    tid: int | None = tenant_header,
+    db: Session = Depends(get_db),
+):
+    st, role = assert_student_access(db, user, student_id, tid, subject, write=True)
+    if role != "teacher":
+        raise HTTPException(403, "仅任课教师可查看专项出题建议")
+    return practice_points(db, st, subject)
+
+
+def _personal_student_plan_inputs(
+    db: Session,
+    student: Student,
+    b: Blueprint,
+    bp: dict | None,
+    pool: list,
+    fallback_weights: dict[int, int],
+) -> tuple[list, dict[int, int], list[dict]]:
+    """Build per-student weak-point pool & weights for class 'personal' mode without cross-student bleed."""
+    pool_ids = {n.id for n in pool}
+    weak_all = practice_points(db, student, b.subject)
+    weak_in_pool = [p for p in weak_all if p["knowledge_node_id"] in pool_ids]
+    s_weights = {n.id: int(fallback_weights.get(n.id, 0)) for n in pool}
+    for idx, wp in enumerate(weak_in_pool):
+        nid = wp["knowledge_node_id"]
+        s_weights[nid] = 1000 + (len(weak_in_pool) - idx) * 50 + int(100 - wp["mastery_score"])
+    # When no fixed node scope or rigid exam blueprint is forced, focus each student's personal paper on their own weak points.
+    if weak_in_pool and not bp and not (b.node_ids or b.node_id):
+        weak_ids = [wp["knowledge_node_id"] for wp in weak_in_pool[: max(1, min(b.count, len(weak_in_pool)))]]
+        weak_set = set(weak_ids)
+        focused_pool = [n for n in pool if n.id in weak_set]
+        if focused_pool:
+            return focused_pool, s_weights, weak_in_pool
+    return pool, s_weights, weak_in_pool
+
+
+def _summarize_plan_nodes(slot_rows: list[dict]) -> list[dict]:
+    order: list[int] = []
+    meta: dict[int, dict] = {}
+    for sl in slot_rows:
+        nid = int(sl["node_id"])
+        if nid not in meta:
+            order.append(nid)
+            meta[nid] = {"node_id": nid, "code": sl["code"], "name": sl["name"], "count": 0}
+        meta[nid]["count"] += 1
+    return [meta[nid] for nid in order]
+
+
+def _practice_weights(db: Session, b: Blueprint, students: list[Student], pool: list) -> dict[int, int]:
+    if b.mode != "single" or not b.student_id or len(students) != 1 or b.blueprint:
+        raise HTTPException(422, "薄弱点专项请指定一名学生并使用非蓝图题型")
+    if not (b.node_ids or b.node_id) or b.count < len(pool):
+        raise HTTPException(422, "请选择薄弱点，题量至少与所选薄弱点数量相同")
+    if b.planned_slots and (
+        len(b.planned_slots) != b.count or {s.node_id for s in b.planned_slots} != {n.id for n in pool}
+    ):
+        raise HTTPException(422, "专项计划与题量或薄弱点不一致，请重新规划")
+    points = practice_points(db, students[0], b.subject)
+    weights = {p["knowledge_node_id"]: len(points) - idx for idx, p in enumerate(points)}
+    if any(n.id not in weights for n in pool):
+        raise HTTPException(409, "学生的薄弱点已变化，请刷新学情后重新选择")
+    return weights
+
+
 def filter_pool(db, stage: str, subject: str, b: Blueprint):
     """Filter authorized knowledge nodes by textbook range (book_from..book) and optional node_ids/node_id."""
     if b.book_from > b.book:
@@ -327,6 +398,8 @@ def filter_pool(db, stage: str, subject: str, b: Blueprint):
         pool = [n for n in pool if n.id == b.node_id]
     if not pool:
         raise HTTPException(422, "当前进度内暂无该知识点母题")
+    if b.planned_slots and not {slot.node_id for slot in b.planned_slots}.issubset({n.id for n in pool}):
+        raise HTTPException(422, "命题计划超出所选知识点或教材范围，请重新规划")
     pool.sort(key=node_progression_key)
     return pool, full_catalog
 
@@ -601,6 +674,8 @@ def build_items(
             .options(joinedload(QuestionRecord.knowledge_links), joinedload(QuestionRecord.evidence))
             .filter(
                 ExamSubmission.student_id.in_(student_ids),
+                ExamSubmission.tenant_id == Exam.tenant_id,
+                confirmed_submission_clause(),
                 Exam.subject == b.subject,
                 QuestionRecord.is_correct.is_(False),
             )
@@ -624,7 +699,7 @@ def build_items(
             if ai_budget <= 0:
                 break
             nd = node_by_id.get(it["node"])
-            if not nd or it.get("sub_questions") or it.get("question_kind") == "multi_choice":
+            if not nd or it.get("sub_questions") or it.get("question_kind") == "multi_choice" or it.get("kind") == "multi_blank":
                 continue
             is_ch = bool(it.get("choices"))
             is_es = it.get("kind") == "manual"
@@ -654,10 +729,12 @@ def build_items(
                     it["key"] = ai_var["key"]
                 if ai_var.get("rubric"):
                     it["rubric"] = ai_var["rubric"]
-                if ai_var.get("figure_svg"):
-                    it["figure_svg"] = ai_var["figure_svg"]
-                    it["figure_caption"] = ai_var.get("figure_caption", "")
+                it["figure_svg"] = ai_var.get("figure_svg") or ""
+                it["figure_caption"] = ai_var.get("figure_caption") or ""
             ai_budget -= 1
+    if b.weak_practice:
+        if len(generated_items) != b.count or {it["node"] for it in generated_items} != {n.id for n in pool}:
+            raise HTTPException(422, "未能覆盖所选薄弱点，请调整题型或题量")
     return generated_items
 
 
@@ -708,9 +785,31 @@ def plan_paper(
     weights = {
         n.id: round(statistics.mean(s.get(n.id, 0) for s in stats.values())) if stats else 0 for n in pool
     }
+    if b.weak_practice:
+        weights = _practice_weights(db, b, students, pool)
     _, default_total = paper_details(b, bp, slots)
     try:
-        return build_paper_plan(b, bp, slots, pool, stage, b.target, default_total, weights)
+        res = build_paper_plan(b, bp, slots, pool, stage, b.target, default_total, weights)
+        if b.mode == "personal" and students:
+            personal_auto = not (b.node_ids or b.node_id)
+            res["personal_auto"] = personal_auto
+            student_plans = []
+            for s in students:
+                s_pool, s_weights, weak_in_pool = _personal_student_plan_inputs(
+                    db, s, b, bp, pool, stats[s.id]
+                )
+                s_plan = build_paper_plan(b, bp, slots, s_pool, stage, b.target, default_total, s_weights)
+                student_plans.append(
+                    {
+                        "student_id": s.id,
+                        "student_name": s.name,
+                        "weak_count": len(weak_in_pool),
+                        "personalized": bool(weak_in_pool),
+                        "nodes": _summarize_plan_nodes(s_plan["slots"]),
+                    }
+                )
+            res["student_plans"] = student_plans
+        return res
     except ValueError as exc:
         raise HTTPException(422, str(exc))
 
@@ -726,7 +825,8 @@ def create(
     if b.mode == "single" and b.student_id:
         st, role = assert_student_access(db, user, b.student_id, tid, b.subject, write=True)
         if role != "teacher" and (
-            b.count > (3 if role == "student" else 5)
+            b.weak_practice
+            or b.count > (3 if role == "student" else 5)
             or b.total
             or b.choice
             or slots
@@ -747,6 +847,10 @@ def create(
     else:
         raise HTTPException(422, "请选择学生或班级")
     st = students[0]
+    if b.blueprint and (
+        not bp or bp["stage"] not in ("all", st.stage) or bp["subject"] not in ("all", b.subject)
+    ):
+        raise HTTPException(422, "请选择与学段和学科匹配的蓝图")
     pool, full_catalog = filter_pool(db, st.stage, b.subject, b)
     stats = defaultdict(dict)
     for snap in db.query(StudentMasterySnapshot).filter(
@@ -758,6 +862,9 @@ def create(
         n.id: round(statistics.mean(s.get(n.id, 0) for s in stats.values())) if stats else 0 for n in pool
     }
     title, default_total = paper_details(b, bp, slots)
+    if b.weak_practice:
+        weights = _practice_weights(db, b, students, pool)
+        title = f"{SUBJECT_LABELS[b.subject]}专项练习 · {pool[0].name}" + (f"等{len(pool)}项" if len(pool) > 1 else "")
     if b.planned_slots:
         default_total = sum(int(sl.points or (12 if sl.slot_kind == "essay" else 5)) for sl in b.planned_slots)
     exam = Exam(
@@ -781,9 +888,14 @@ def create(
             loss = statistics.mean(stats[s.id].values()) if stats[s.id] else 35
             target = 45 if loss <= 20 else 80 if loss >= 45 else 65
         if target not in cache or b.mode == "personal":
+            if b.mode == "personal" and not b.planned_slots:
+                s_pool, s_weights, _ = _personal_student_plan_inputs(db, s, b, bp, pool, stats[s.id])
+            else:
+                s_pool = pool
+                s_weights = stats[s.id] if b.mode == "personal" else weights
             generated_items = build_items(
-                db, b, bp, slots, pool, st.stage, target, default_total,
-                stats[s.id] if b.mode == "personal" else weights,
+                db, b, bp, slots, s_pool, st.stage, target, default_total,
+                s_weights,
                 allow_ai=role == "teacher",
                 student_ids=[s.id] if b.mode in ("single", "personal") else [x.id for x in students],
                 full_catalog=full_catalog,
@@ -855,17 +967,6 @@ def preview_page(
 ):
     p, sid = _preview_access(db, user, tid, pid, kind)
     return preview_render.png(p, sid, kind, layout, page_no, scale, revision)
-
-
-@router.get("/papers/{pid}")
-def get_paper_detail(
-    pid: int,
-    user=Depends(get_current_user),
-    tid: int | None = tenant_header,
-    db: Session = Depends(get_db),
-):
-    p, role = access(db, user, tid, pid)
-    return summary(p, role)
 
 
 @router.get("/papers/{pid}/presentation")

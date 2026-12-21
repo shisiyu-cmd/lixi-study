@@ -2,6 +2,7 @@ import { ArrowUpDown, RefreshCw, Sparkles, X } from 'lucide-react'
 import { Button, Hint, Input, SegmentedControl, Select, Switch, TierBadge } from '../../components/ui'
 
 import type { useStudio } from './useStudio'
+import { WeakPointPicker } from './WeakPointPicker'
 export function PracticeSettings(model: ReturnType<typeof useStudio>) {
   const {
     teacher,
@@ -94,14 +95,12 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
             <Select
               aria-label="学生"
               value={id}
-              onChange={(e) => {
-                select(+e.target.value)
-                pick(0)
-              }}
+              disabled={busy}
+              onChange={(e) => select(+e.target.value)}
             >
               {students.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.name} · {s.grade_label}
+                  {s.name} · {s.grade_label} · {s.sid}
                 </option>
               ))}
             </Select>
@@ -147,7 +146,8 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
           </Select>
         </div>
       )}{' '}
-      <div className="grid gap-3 grid-cols-[minmax(0,1fr)]">
+      {teacher && single && <WeakPointPicker model={model} />}
+      {!model.weakPractice && <div className="grid gap-3 grid-cols-[minmax(0,1fr)]">
         {teacher ? (
           <>
             <div className="grid grid-cols-2 gap-2">
@@ -279,7 +279,7 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
             </label>
           </>
         )}
-      </div>
+      </div>}
       {selected && <p className="rounded-lg bg-slate-50 text-sm text-slate-700 p-3.5">{selected.rule}</p>}
 {teacher&&<h3 className="studio-group">03　难度与变式</h3>}
       {mode === 'tiers' ? (
@@ -363,7 +363,11 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
             <div>
               <h3 className="studio-group !mt-0 !mb-0">04　出题前考点规划</h3>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                已按低年级→高年级与基础→压轴锁定每题考点，可直接微调后生成
+                {mode === 'personal' && !planDirty && !selectedNodeIds.length
+                  ? '整班「每人一卷」将按每位学生各自的薄弱知识点独立规划（不共用固定题位）'
+                  : mode === 'personal'
+                    ? '当前已切换为教师统一指定考点；点「重新规划」可恢复按各生薄弱点独立规划'
+                    : '已按低年级→高年级与基础→压轴锁定每题考点，可直接微调后生成'}
               </p>
             </div>
             <div className="flex items-center gap-1.5">
@@ -392,7 +396,44 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
             </p>
           )}
 
-          {planData?.slots?.length ? (
+          {mode === 'personal' && !planDirty && !selectedNodeIds.length && planData?.student_plans?.length ? (
+            <div
+              className="max-h-64 overflow-y-auto space-y-1.5 pr-0.5"
+              aria-label="每人一卷各生考点覆盖摘要"
+            >
+              {planData.student_plans.map((sp) => (
+                <div
+                  key={sp.student_id}
+                  className="rounded-xl border border-teal-200/80 bg-teal-50/40 px-2.5 py-2 space-y-1 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900">{sp.student_name}</span>
+                    <span
+                      className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
+                        sp.personalized
+                          ? 'bg-teal-100 text-teal-900'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {sp.personalized ? `薄弱点精准规划（${sp.weak_count} 项）` : '暂无薄弱记录 · 范围综合'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {sp.nodes.map((nd) => (
+                      <span
+                        key={nd.node_id}
+                        className="inline-flex items-center gap-1 rounded-full bg-white border border-slate-200/90 px-2 py-0.5 text-[11px] text-slate-700"
+                      >
+                        <span className="font-mono text-teal-700">{nd.code}</span>
+                        <span className="max-w-[100px] truncate">{nd.name}</span>
+                        <span className="text-slate-400">×{nd.count}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : planData?.slots?.length ? (
             <div
               className="max-h-64 overflow-y-auto space-y-1.5 pr-0.5"
               aria-label="出题前逐题考点细目"
@@ -427,7 +468,7 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
                     disabled={busy}
                     onChange={(e) => updatePlanSlotNode(idx, +e.target.value)}
                   >
-                    {(catalog || []).map((k) => (
+                    {(catalog || []).filter((k) => !selectedNodeIds.length || selectedNodeIds.includes(k.id)).map((k) => (
                       <option key={k.id} value={k.id}>
                         [{k.book_title || `第${k.book}册`}] {k.code} · {k.name}
                       </option>
@@ -443,11 +484,18 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
       )}
 
 <div className={teacher?'studio-submit ui-glass-bar':'grid'}>
+      {teacher && single && model.recipient && (
+        <p className="text-center text-xs text-slate-700">
+          派发给 <strong>{model.recipient.name}</strong> · {model.recipient.sid}
+          {model.weakPractice && ` · 限定 ${selectedNodeIds.length} 个薄弱点`}
+        </p>
+      )}
       {model.createError && <p className="text-sm text-rose-700" role="alert">{model.createError}</p>}
       <Button
         variant="primary"
         disabled={
           busy ||
+          !model.canCreate ||
           !catalog?.length ||
           Boolean(!teacher && node && !selected) ||
           (teacher && paperFormat === 'exam_mix' && !model.blueprint) ||
@@ -457,7 +505,9 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
         loading={busy}
         onClick={create}
       >
-        {busy ? '处理中…' : student ? '生成 3 道自测题' : `${draft ? '生成试卷' : '生成并派发'}（共 ${effectiveCount} 题）`}
+        {busy ? '处理中…' : student ? '生成 3 道自测题'
+          : model.weakPractice ? `生成并派发专项练习（${effectiveCount} 题）`
+          : `${draft ? '生成试卷' : '生成并派发'}（共 ${effectiveCount} 题）`}
       </Button>
       {catalog && !catalog.length && <Hint>当前进度暂无模板</Hint>}
       {!teacher && node > 0 && catalog && !selected && <Hint>该知识点不在当前教材范围内，请重新选择练习内容。</Hint>}

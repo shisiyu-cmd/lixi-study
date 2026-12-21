@@ -1,4 +1,4 @@
-# 理析学情（LixiStudy · v1.1.0）
+# 理析学情（LixiStudy · v1.1.1）
 
 面向个人家教和学校班级的初高中数理化生全功能三端学情诊断、教材知识图谱、智能出卷与 Windows 桌面工作台。后端采用 FastAPI + SQLAlchemy（单机 SQLite 与生产级 PostgreSQL 16/pgvector + Redis 编排），前端采用 React + TypeScript + Vite + Tailwind，并同步提供 Windows WebView2 原生桌面端与微信小程序端。
 

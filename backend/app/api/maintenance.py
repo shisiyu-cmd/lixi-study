@@ -68,6 +68,12 @@ def _backups_dir() -> Path:
     return d
 
 
+def _tenant_backups_dir(tenant_id: int) -> Path:
+    d = _backups_dir() / f"tenant-{int(tenant_id)}"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def _sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as fh:
@@ -76,28 +82,160 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _dir_stats(root: Path) -> tuple[int, int]:
-    if not root.is_dir():
-        return 0, 0
-    count = 0
-    size = 0
-    for f in root.rglob("*"):
-        if not f.is_file():
+def _safe_upload_rel(raw_url: str, upload_root: Path) -> Path | None:
+    rel_str = str(raw_url or "").strip().removeprefix("/uploads/").lstrip("/\\")
+    if not rel_str or ".." in Path(rel_str).parts:
+        return None
+    root_resolved = upload_root.resolve()
+    candidate = (root_resolved / rel_str).resolve()
+    try:
+        rel = candidate.relative_to(root_resolved)
+    except ValueError:
+        return None
+    if candidate.name in _SENSITIVE_FILENAMES:
+        return None
+    if any(part in _EXCLUDED_DIR_NAMES for part in rel.parts):
+        return None
+    if not candidate.is_file():
+        return None
+    return rel
+
+
+def _tenant_upload_rels_from_sqlite(conn: sqlite3.Connection, tenant_id: int, upload_root: Path) -> list[Path]:
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    if "exam_submissions" not in tables:
+        return []
+    rels: dict[str, Path] = {}
+    for (raw_json,) in conn.execute(
+        "SELECT raw_images FROM exam_submissions WHERE tenant_id = ?", (int(tenant_id),)
+    ).fetchall():
+        if not raw_json:
             continue
-        if f.name in _SENSITIVE_FILENAMES:
-            continue
-        if any(part in _EXCLUDED_DIR_NAMES for part in f.relative_to(root).parts):
-            continue
-        count += 1
         try:
-            size += f.stat().st_size
-        except OSError:
-            pass
-    return count, size
+            imgs = json.loads(raw_json) if isinstance(raw_json, str) else raw_json
+        except Exception:
+            continue
+        if not isinstance(imgs, list):
+            continue
+        for item in imgs:
+            rel = _safe_upload_rel(str(item), upload_root)
+            if rel is not None:
+                rels[rel.as_posix()] = rel
+    return [rels[k] for k in sorted(rels)]
 
 
-def _list_verified_backups() -> list[dict[str, Any]]:
-    bdir = _backups_dir()
+def _tenant_upload_stats(db: Session, tenant_id: int, upload_root: Path) -> tuple[int, int]:
+    if not upload_root.is_dir():
+        return 0, 0
+    rows = db.execute(
+        text("SELECT raw_images FROM exam_submissions WHERE tenant_id = :tid"),
+        {"tid": int(tenant_id)},
+    ).fetchall()
+    seen: set[str] = set()
+    total = 0
+    for (raw_val,) in rows:
+        if not raw_val:
+            continue
+        try:
+            imgs = json.loads(raw_val) if isinstance(raw_val, str) else raw_val
+        except Exception:
+            continue
+        if not isinstance(imgs, list):
+            continue
+        for item in imgs:
+            rel = _safe_upload_rel(str(item), upload_root)
+            if rel is None:
+                continue
+            key = rel.as_posix()
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                total += (upload_root / rel).stat().st_size
+            except OSError:
+                pass
+    return len(seen), total
+
+
+def _prune_backup_db_to_tenant(conn: sqlite3.Connection, tenant_id: int) -> None:
+    """Strictly remove all rows belonging to other tenants so a tenant backup contains zero cross-tenant data."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    if "tenants" not in tables:
+        return
+
+    tid = int(tenant_id)
+    conn.execute("PRAGMA foreign_keys = OFF")
+
+    def _delete(tbl: str, where_sql: str, params: tuple = ()) -> None:
+        if tbl in tables:
+            conn.execute(f"DELETE FROM {tbl} WHERE {where_sql}", params)
+
+    # 1. Direct tenant-owned tables
+    for tbl in (
+        "audit_logs",
+        "desktop_tasks",
+        "workspace_checkpoints",
+        "workspace_states",
+        "exam_parse_cache",
+        "free_exam_master_cache",
+        "teacher_question_bank",
+        "teaching_assignments",
+        "tenant_quotas",
+        "tenant_settings",
+        "student_mastery_snapshots",
+        "exam_submissions",
+        "exams",
+        "students",
+        "classrooms",
+        "tenant_memberships",
+    ):
+        _delete(tbl, "tenant_id != ?", (tid,))
+    _delete("tenants", "id != ?", (tid,))
+
+    # 2. Child tables scoped via retained classrooms, students, exams, submissions, and questions
+    _delete("class_join_requests", "classroom_id NOT IN (SELECT id FROM classrooms)")
+    _delete(
+        "cross_tenant_shares",
+        "source_id NOT IN (SELECT id FROM students) OR target_id NOT IN (SELECT id FROM students)",
+    )
+    _delete("enrollments", "student_id NOT IN (SELECT id FROM students)")
+    _delete("student_parent_links", "student_id NOT IN (SELECT id FROM students)")
+    _delete("exam_publications", "exam_id NOT IN (SELECT id FROM exams)")
+    _delete("teacher_paper_drafts", "exam_id NOT IN (SELECT id FROM exams)")
+    _delete(
+        "generated_papers",
+        "exam_id NOT IN (SELECT id FROM exams) OR student_id NOT IN (SELECT id FROM students)",
+    )
+    _delete("question_records", "submission_id NOT IN (SELECT id FROM exam_submissions)")
+    _delete("mistake_retries", "question_id NOT IN (SELECT id FROM question_records)")
+    _delete("mistake_review_queue", "question_id NOT IN (SELECT id FROM question_records)")
+    _delete("question_knowledge_links", "question_record_id NOT IN (SELECT id FROM question_records)")
+    _delete("rubric_hit_logs", "question_id NOT IN (SELECT id FROM question_records)")
+    _delete("score_appeals", "question_id NOT IN (SELECT id FROM question_records)")
+    _delete("student_identities", "sid NOT IN (SELECT sid FROM enrollments)")
+
+    # 3. Retain ONLY user accounts referenced by this tenant's memberships, guardians, or enrolled students
+    user_sources: list[str] = []
+    if "tenant_memberships" in tables:
+        user_sources.append("SELECT user_id FROM tenant_memberships WHERE user_id IS NOT NULL")
+    if "student_parent_links" in tables:
+        user_sources.append("SELECT parent_user_id FROM student_parent_links WHERE parent_user_id IS NOT NULL")
+    if "student_identities" in tables:
+        user_sources.append("SELECT user_id FROM student_identities WHERE user_id IS NOT NULL")
+    if user_sources:
+        keep_users_sql = " UNION ".join(user_sources)
+        _delete("users", f"id NOT IN ({keep_users_sql})")
+        _delete("teacher_profiles", f"user_id NOT IN ({keep_users_sql})")
+        _delete("account_closures", f"user_id NOT IN ({keep_users_sql})")
+        _delete("learning_events", f"actor NOT IN ({keep_users_sql})")
+
+    conn.commit()
+    # Compact & scrub deleted pages from other tenants out of the physical SQLite file.
+    conn.execute("VACUUM")
+
+
+def _list_verified_backups(tenant_id: int) -> list[dict[str, Any]]:
+    bdir = _tenant_backups_dir(tenant_id)
     out: list[dict[str, Any]] = []
     for entry in sorted(bdir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
         if entry.is_dir() and entry.name.startswith("full-backup-"):
@@ -106,10 +244,13 @@ def _list_verified_backups() -> list[dict[str, Any]]:
                 continue
             try:
                 m = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if m.get("tenant_id") is not None and int(m["tenant_id"]) != int(tenant_id):
+                    continue
                 out.append(
                     {
                         "backup_id": entry.name,
-                        "kind": "full_bundle",
+                        "kind": "tenant_bundle",
+                        "tenant_id": int(tenant_id),
                         "created_at": m.get("created_at"),
                         "product_version": m.get("product_version"),
                         "schema_version": m.get("schema_version"),
@@ -122,22 +263,6 @@ def _list_verified_backups() -> list[dict[str, Any]]:
                 )
             except Exception:
                 continue
-        elif entry.is_file() and entry.suffix == ".db" and entry.name.startswith("study_diag_"):
-            st = entry.stat()
-            out.append(
-                {
-                    "backup_id": entry.name,
-                    "kind": "db_snapshot",
-                    "created_at": datetime.fromtimestamp(st.st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    "product_version": "",
-                    "schema_version": None,
-                    "db_bytes": st.st_size,
-                    "upload_count": 0,
-                    "upload_bytes": 0,
-                    "verified": True,
-                    "excludes_secrets": True,
-                }
-            )
     return out[:25]
 
 
@@ -146,13 +271,13 @@ def get_storage_info(
     ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
     db: Session = Depends(get_db),
 ):
-    owner(ctx)
+    tenant, _ = owner(ctx)
     settings = get_settings()
     db_path = _resolve_sqlite_path()
     upload_path = settings.upload_path
     data_root = _resolve_data_root()
     db_bytes = db_path.stat().st_size if db_path and db_path.is_file() else 0
-    upload_count, upload_bytes = _dir_stats(upload_path)
+    upload_count, upload_bytes = _tenant_upload_stats(db, tenant.id, upload_path)
     try:
         disk = shutil.disk_usage(data_root)
         free_bytes = disk.free
@@ -160,7 +285,7 @@ def get_storage_info(
     except OSError:
         free_bytes = 0
         total_disk_bytes = 0
-    backups = _list_verified_backups()
+    backups = _list_verified_backups(tenant.id)
     return {
         "build": get_build_info(),
         "data_location_label": "本机受控数据目录" if os.environ.get("LIXI_DESKTOP_MODE") == "1" else "服务端工作目录",
@@ -172,14 +297,14 @@ def get_storage_info(
         "backup_count": len(backups),
         "latest_backup": backups[0] if backups else None,
         "backups": backups,
-        "scope_notice": "完整备份包含本机数据库与原卷附件，严格排除 .env、会话密钥、识别凭据与浏览器缓存。",
+        "scope_notice": f"按当前教学空间（{tenant.name}）独立备份数据库与本空间原卷附件，不包含其他教学空间数据，严格排除 .env、会话密钥、识别凭据与浏览器缓存。",
     }
 
 
 @router.get("/system/backups")
 def list_backups(ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant)):
-    owner(ctx)
-    return {"backups": _list_verified_backups()}
+    tenant, _ = owner(ctx)
+    return {"backups": _list_verified_backups(tenant.id)}
 
 
 @router.post("/system/backups")
@@ -187,7 +312,7 @@ def create_full_backup(
     ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
     db: Session = Depends(get_db),
 ):
-    """Create an atomic, checksummed full backup (SQLite online snapshot + uploads, excluding all secrets)."""
+    """Create an atomic, checksummed, tenant-isolated backup (SQLite snapshot + tenant uploads, zero cross-tenant data or secrets)."""
     tenant, member = owner(ctx)
     db_path = _resolve_sqlite_path()
     if not db_path or not db_path.is_file():
@@ -195,10 +320,10 @@ def create_full_backup(
 
     settings = get_settings()
     upload_root = settings.upload_path
-    bdir = _backups_dir()
+    bdir = _tenant_backups_dir(tenant.id)
 
-    # Check disk headroom (need at least 2x current DB + uploads + 20MB buffer)
-    _, upload_bytes = _dir_stats(upload_root)
+    # Check disk headroom (need at least 2x current DB + tenant uploads + 20MB buffer)
+    _, upload_bytes = _tenant_upload_stats(db, tenant.id, upload_root)
     needed = (db_path.stat().st_size + upload_bytes) * 2 + 20 * 1024 * 1024
     try:
         if shutil.disk_usage(bdir).free < needed:
@@ -213,31 +338,29 @@ def create_full_backup(
     staging.mkdir(parents=True, exist_ok=False)
 
     try:
-        # Flush SQLite WAL & create consistent online backup
+        # Flush SQLite WAL, snapshot online, prune strictly to tenant.id, and VACUUM away foreign-tenant pages
         db.commit()
         target_db = staging / "study_diag.db"
         with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as src_conn:
             with closing(sqlite3.connect(target_db)) as dst_conn:
                 src_conn.backup(dst_conn)
+                _prune_backup_db_to_tenant(dst_conn, tenant.id)
                 chk = dst_conn.execute("PRAGMA integrity_check").fetchone()
                 if chk != ("ok",):
                     raise RuntimeError("SQLite integrity check failed")
+                tenant_upload_rels = _tenant_upload_rels_from_sqlite(dst_conn, tenant.id, upload_root)
         db_sha = _sha256_file(target_db)
         db_size = target_db.stat().st_size
 
-        # Copy uploads strictly excluding sensitive files / caches
+        # Copy ONLY uploads referenced by this tenant's exam submissions (never other tenants' files or secrets)
         uploads_dst = staging / "uploads"
         uploads_dst.mkdir(parents=True, exist_ok=True)
         upload_manifest: list[dict[str, Any]] = []
         total_up_bytes = 0
         if upload_root.is_dir():
-            for src_file in sorted(upload_root.rglob("*")):
+            for rel in tenant_upload_rels:
+                src_file = upload_root / rel
                 if not src_file.is_file():
-                    continue
-                if src_file.name in _SENSITIVE_FILENAMES:
-                    continue
-                rel = src_file.relative_to(upload_root)
-                if any(part in _EXCLUDED_DIR_NAMES for part in rel.parts):
                     continue
                 dst_file = uploads_dst / rel
                 dst_file.parent.mkdir(parents=True, exist_ok=True)
@@ -254,7 +377,9 @@ def create_full_backup(
 
         build = get_build_info()
         manifest = {
-            "format_version": 1,
+            "format_version": 2,
+            "scope": "tenant",
+            "tenant_id": int(tenant.id),
             "backup_id": backup_id,
             "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "product_version": build["product_version"],
@@ -287,7 +412,7 @@ def create_full_backup(
             action="system.backup.create",
             target_type="backup",
             target_id=backup_id,
-            detail={"db_bytes": db_size, "upload_count": len(upload_manifest)},
+            detail={"db_bytes": db_size, "upload_count": len(upload_manifest), "tenant_scoped": True},
         )
     )
     db.commit()
@@ -295,7 +420,8 @@ def create_full_backup(
         "ok": True,
         "backup": {
             "backup_id": backup_id,
-            "kind": "full_bundle",
+            "kind": "tenant_bundle",
+            "tenant_id": int(tenant.id),
             "created_at": manifest["created_at"],
             "product_version": manifest["product_version"],
             "schema_version": manifest["schema_version"],
@@ -314,10 +440,10 @@ def verify_backup_isolated(
     ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
 ):
     """Dry-run restore verification inside an isolated temp folder without touching live data."""
-    owner(ctx)
+    tenant, _ = owner(ctx)
     if "/" in backup_id or "\\" in backup_id or ".." in backup_id:
         raise HTTPException(400, "备份标识无效")
-    target = _backups_dir() / backup_id
+    target = _tenant_backups_dir(tenant.id) / backup_id
     if not target.exists():
         raise HTTPException(404, "未找到该备份")
 
@@ -330,6 +456,8 @@ def verify_backup_isolated(
         tmp_path = Path(tmp)
         if target.is_dir() and (target / "manifest.json").is_file():
             manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+            if manifest.get("tenant_id") is not None and int(manifest["tenant_id"]) != int(tenant.id):
+                raise HTTPException(404, "未找到该备份")
             schema_version = manifest.get("schema_version")
             src_db = target / str(manifest.get("db_file") or "study_diag.db")
             if not src_db.is_file():
@@ -346,6 +474,17 @@ def verify_backup_isolated(
                             db_ok = chk == ("ok",)
                             if not db_ok:
                                 issues.append("数据库完整性检查未通过")
+                            else:
+                                tbls = {
+                                    r[0]
+                                    for r in conn.execute(
+                                        "SELECT name FROM sqlite_master WHERE type='table'"
+                                    ).fetchall()
+                                }
+                                if "tenants" in tbls:
+                                    t_ids = [r[0] for r in conn.execute("SELECT id FROM tenants").fetchall()]
+                                    if any(int(x) != int(tenant.id) for x in t_ids):
+                                        issues.append("数据库快照包含其他教学空间记录")
                     except Exception:
                         issues.append("无法以 SQLite 打开数据库快照")
 
@@ -362,17 +501,6 @@ def verify_backup_isolated(
                     issues.append(f"附件校验损坏：{rel}")
                     continue
                 checked_files += 1
-        elif target.is_file() and target.suffix == ".db":
-            iso_db = tmp_path / "study_diag.db"
-            shutil.copy2(target, iso_db)
-            try:
-                with closing(sqlite3.connect(iso_db)) as conn:
-                    chk = conn.execute("PRAGMA integrity_check").fetchone()
-                    db_ok = chk == ("ok",)
-                    if not db_ok:
-                        issues.append("数据库完整性检查未通过")
-            except Exception:
-                issues.append("无法以 SQLite 打开数据库快照")
         else:
             issues.append("不支持的备份格式")
 
@@ -403,18 +531,19 @@ def get_redacted_diagnostics(
         pass
 
     counts: dict[str, int] = {}
-    for tbl in (
-        "students",
-        "exams",
-        "exam_submissions",
-        "generated_papers",
-        "teacher_paper_drafts",
-        "knowledge_nodes",
-        "desktop_tasks",
-        "workspace_checkpoints",
-    ):
+    tenant_count_queries = {
+        "students": "SELECT COUNT(*) FROM students WHERE tenant_id = :tid",
+        "exams": "SELECT COUNT(*) FROM exams WHERE tenant_id = :tid",
+        "exam_submissions": "SELECT COUNT(*) FROM exam_submissions WHERE tenant_id = :tid",
+        "generated_papers": "SELECT COUNT(*) FROM generated_papers gp JOIN exams e ON e.id = gp.exam_id WHERE e.tenant_id = :tid",
+        "teacher_paper_drafts": "SELECT COUNT(*) FROM teacher_paper_drafts d JOIN exams e ON e.id = d.exam_id WHERE e.tenant_id = :tid",
+        "knowledge_nodes": "SELECT COUNT(*) FROM knowledge_nodes",
+        "desktop_tasks": "SELECT COUNT(*) FROM desktop_tasks WHERE tenant_id = :tid",
+        "workspace_checkpoints": "SELECT COUNT(*) FROM workspace_checkpoints WHERE tenant_id = :tid",
+    }
+    for tbl, sql in tenant_count_queries.items():
         try:
-            c = db.execute(text(f"SELECT COUNT(*) FROM {tbl}")).scalar()
+            c = db.execute(text(sql), {"tid": int(tenant.id)}).scalar()
             counts[tbl] = int(c or 0)
         except Exception:
             counts[tbl] = -1
