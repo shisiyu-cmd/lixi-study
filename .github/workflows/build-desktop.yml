@@ -106,6 +106,6 @@ jobs:
             gh release upload "$TAG" "$DMG" "$SHA" --clobber
           else
             gh release create "$TAG" "$DMG" "$SHA" \
-              --title "理析学情 $TAG（macOS 桌面版）" \
+              --title "理析学情 ${TAG}（macOS 桌面版）" \
               --notes-file desktop-macos/README.md
           fi
