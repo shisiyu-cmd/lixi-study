@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowDown, ArrowUp, Expand, Monitor, PanelRight, Redo2, RefreshCw, Shrink, Sparkles, Trash2, Undo2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, Expand, Monitor, PanelLeftClose, PanelLeftOpen, PanelRight, Redo2, RefreshCw, Shrink, Sparkles, Trash2, Undo2 } from 'lucide-react'
 import { ExportMenu } from '../features/exam-studio/ExportMenu'
 import { layoutOptions, paperSpec, type Layout, type Kind } from '../features/exam-studio/paperSpecs'
 import { bookTitleOf, type KP, type Paper, type PaperItem, type PaperViewportState } from '../features/exam-studio/models'
@@ -81,6 +81,24 @@ export function ExamPaperPreview(props: Props) {
   const [showInspector, setShowInspector] = useState<boolean>(
     () => typeof window !== 'undefined' && window.innerWidth >= 1360 && Boolean(editable),
   )
+  const [showThumbRail, setShowThumbRail] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('lixi_preview_rail_collapsed') !== '1'
+    } catch {
+      return true
+    }
+  })
+  const toggleThumbRail = () => {
+    setShowThumbRail((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem('lixi_preview_rail_collapsed', next ? '0' : '1')
+      } catch {
+        // ignore storage errors
+      }
+      return next
+    })
+  }
   const [draftPts, setDraftPts] = useState<number>(Number(paper.items[selectedIndex]?.points ?? 5))
   const [draftTier, setDraftTier] = useState<string>(String(paper.items[selectedIndex]?.tier || 'medium'))
   const [newNodeId, setNewNodeId] = useState<number | ''>('')
@@ -260,13 +278,32 @@ export function ExamPaperPreview(props: Props) {
           </div>
         </div>
         {viewMode !== 'spec' && (
-          <div>
-            <SegmentedControl<Layout>
-              label="纸张规格"
-              value={layout}
-              change={chooseLayout}
-              options={layoutOptions}
-            />
+          <div className="stage-toolbar-sub">
+            <div className="stage-toolbar-sub-left">
+              <Button
+                variant={showThumbRail ? 'ghost' : 'glass'}
+                size="sm"
+                type="button"
+                className="stage-toolbar-rail-btn"
+                aria-expanded={showThumbRail}
+                aria-label={showThumbRail ? '收起页栏' : '展开页栏'}
+                title={showThumbRail ? '收起页面预览侧栏' : '展开页面预览侧栏'}
+                onClick={toggleThumbRail}
+              >
+                {showThumbRail ? (
+                  <PanelLeftClose size={14} />
+                ) : (
+                  <PanelLeftOpen size={14} className="text-teal-700" />
+                )}
+                <span>{showThumbRail ? '收起页栏' : '展开页栏'}</span>
+              </Button>
+              <SegmentedControl<Layout>
+                label="纸张规格"
+                value={layout}
+                change={chooseLayout}
+                options={layoutOptions}
+              />
+            </div>
             <span className="stage-format">
               {spec.name} 配套（{spec.dimensions}
               {spec.wide ? ' 对折' : ''}）
@@ -414,6 +451,8 @@ export function ExamPaperPreview(props: Props) {
           onPageChange={setPageIndex}
           initialZoom={zoom}
           onZoomChange={setZoom}
+          showRail={showThumbRail}
+          onToggleRail={toggleThumbRail}
         />
       ) : (
         <>
@@ -444,6 +483,8 @@ export function ExamPaperPreview(props: Props) {
                 onPageChange={setPageIndex}
                 initialZoom={zoom}
                 onZoomChange={setZoom}
+                showRail={showThumbRail}
+                onToggleRail={toggleThumbRail}
               />
             </div>
 

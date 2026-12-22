@@ -19,6 +19,8 @@ type PageProps = Props & {
   onPageChange?: (page: number) => void
   initialZoom?: 'page' | 'width' | number
   onZoomChange?: (zoom: 'page' | 'width' | number) => void
+  showRail?: boolean
+  onToggleRail?: () => void
 }
 
 export function PaperPageView(props: PageProps) {
@@ -34,6 +36,8 @@ export function PaperPageView(props: PageProps) {
     onPageChange,
     initialZoom,
     onZoomChange,
+    showRail,
+    onToggleRail,
   } = props
   const { width, height, columnWidth, bodyWidth, columnHeight, top, left, gap, wide, name } =
     paperSpec(layout)
@@ -96,6 +100,8 @@ export function PaperPageView(props: PageProps) {
         onPageChange={onPageChange}
         initialZoom={initialZoom}
         onZoomChange={onZoomChange}
+        showRail={showRail}
+        onToggleRail={onToggleRail}
         renderPage={(n, mini) => {
           const label = face(n, wide)
           return (

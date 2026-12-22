@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronLeft, ChevronRight, Minus, PanelLeft, Plus } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Minus, PanelLeftClose, PanelLeftOpen, Plus } from 'lucide-react'
 import { face, paperSpec, type Layout } from '../../features/exam-studio/paperSpecs'
 import './stage.css'
 
@@ -11,6 +11,8 @@ interface Props {
   onPageChange?: (pageIndex: number) => void
   initialZoom?: 'page' | 'width' | number
   onZoomChange?: (zoom: 'page' | 'width' | number) => void
+  showRail?: boolean
+  onToggleRail?: () => void
   renderPage: (index: number, mini: boolean, active: boolean) => ReactNode
 }
 
@@ -22,12 +24,19 @@ export function SlideStage({
   onPageChange,
   initialZoom = 'page',
   onZoomChange,
+  showRail: controlledRail,
+  onToggleRail,
   renderPage,
 }: Props) {
   const { width, height, name, wide } = paperSpec(layout)
   const [current, select] = useState(initialPage)
   const [continuous, tile] = useState(false)
-  const [rail, showRail] = useState(true)
+  const [internalRail, setInternalRail] = useState(true)
+  const rail = controlledRail ?? internalRail
+  const toggleRail = () => {
+    if (onToggleRail) onToggleRail()
+    else setInternalRail((v) => !v)
+  }
   const [zoom, setZoomRaw] = useState<'page' | 'width' | number>(initialZoom)
   const setZoom = (next: 'page' | 'width' | number) => {
     setZoomRaw(next)
@@ -81,7 +90,7 @@ export function SlideStage({
   }
   useLayoutEffect(() => {
     position(active)
-  }, [continuous, scale, count])
+  }, [continuous, zoom, count])
   function go(n: number) {
     const i = Math.max(0, Math.min(n, count - 1))
     turn(i > active ? 1 : -1)
@@ -138,8 +147,28 @@ export function SlideStage({
 
   return (
     <div className="sheet-stage" data-rail={rail}>
-      {rail && (
-        <div className="stage-strip no-print" aria-label="页面缩略图" ref={strip}>
+      <div
+        className="stage-strip no-print"
+        aria-label="页面缩略图"
+        aria-hidden={!rail || undefined}
+        inert={!rail || undefined}
+      >
+        <div className="stage-strip-head">
+          <span className="stage-strip-title">
+            页面预览
+            <small>{count}</small>
+          </span>
+          <button
+            type="button"
+            className="stage-strip-collapse"
+            aria-label="收起页面预览栏"
+            title="收起页面预览栏"
+            onClick={toggleRail}
+          >
+            <PanelLeftClose size={15} />
+          </button>
+        </div>
+        <div className="stage-strip-list" ref={strip}>
           {labels.map((label, i) => (
             <div key={i} className="stage-thumb">
               <button
@@ -156,7 +185,7 @@ export function SlideStage({
             </div>
           ))}
         </div>
-      )}
+      </div>
       <div
         className="stage-desk"
         ref={desk}
@@ -181,10 +210,11 @@ export function SlideStage({
           <button
             type="button"
             aria-label={rail ? '隐藏缩略图' : '显示缩略图'}
+            title={rail ? '收起页面预览栏' : '展开页面预览栏'}
             aria-pressed={rail}
-            onClick={() => showRail(!rail)}
+            onClick={toggleRail}
           >
-            <PanelLeft size={16} />
+            {rail ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
           </button>
           <button type="button" aria-label="上一面" disabled={!active} onClick={() => go(active - 1)}>
             <ChevronLeft size={16} />

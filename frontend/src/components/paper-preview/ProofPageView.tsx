@@ -88,6 +88,8 @@ interface Props {
   onPageChange?: (page: number) => void
   initialZoom?: 'page' | 'width' | number
   onZoomChange?: (zoom: 'page' | 'width' | number) => void
+  showRail?: boolean
+  onToggleRail?: () => void
 }
 
 export function ProofPageView({
@@ -100,6 +102,8 @@ export function ProofPageView({
   onPageChange,
   initialZoom,
   onZoomChange,
+  showRail,
+  onToggleRail,
 }: Props) {
   const [result, loaded] = useState<{ paper: Paper; meta: Meta }>()
   const [error, fail] = useState('')
@@ -156,6 +160,8 @@ export function ProofPageView({
         onPageChange={onPageChange}
         initialZoom={initialZoom}
         onZoomChange={onZoomChange}
+        showRail={showRail}
+        onToggleRail={onToggleRail}
         renderPage={(index, mini, active) => {
           const url =
             root +
