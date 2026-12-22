@@ -87,6 +87,10 @@ class Review(Base):
     question_id: Mapped[int] = mapped_column(ForeignKey("question_records.id"), primary_key=True)
     step: Mapped[int] = mapped_column(default=0)
     due: Mapped[date | None]
+    stability: Mapped[float | None] = mapped_column(default=None)
+    difficulty: Mapped[float | None] = mapped_column(default=None)
+    last_reviewed: Mapped[date | None] = mapped_column(default=None)
+    lapses: Mapped[int] = mapped_column(default=0)
 
 
 class Paper(Base):

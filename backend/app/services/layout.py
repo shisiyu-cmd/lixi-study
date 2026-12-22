@@ -111,36 +111,108 @@ def _merge_bands(bands: list[tuple[int, int]], max_gap: int) -> list[tuple[int, 
     return merged
 
 
-def detect_question_regions_bgr(img_bgr: np.ndarray, max_blocks: int = 24) -> list[dict[str, Any]]:
-    """Segment a single-column exam page into ordered question bands via ink projection profiles.
+def _binarize_exam_page(gray: np.ndarray) -> np.ndarray:
+    """Illumination-robust ink binarization via coarse-scale background normalization + Otsu/adaptive union."""
+    h, w = gray.shape[:2]
+    blur = cv2.GaussianBlur(gray, (3, 3), 0)
+    # Estimate smooth paper illumination at 1/6 scale with large closing so shadows vanish while big figures/blocks survive
+    scale_div = 6 if min(h, w) >= 360 else 2
+    sh, sw = max(24, h // scale_div), max(24, w // scale_div)
+    small = cv2.resize(blur, (sw, sh), interpolation=cv2.INTER_AREA)
+    bg_k = max(15, (min(sh, sw) // 5) | 1)
+    small_bg = cv2.morphologyEx(small, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (bg_k, bg_k)))
+    small_bg = cv2.GaussianBlur(small_bg, (bg_k | 1, bg_k | 1), 0)
+    bg = cv2.resize(small_bg, (w, h), interpolation=cv2.INTER_LINEAR)
+    norm = cv2.divide(blur, np.maximum(bg, 1), scale=255)
+    # Combine global Otsu on normalized white paper with local adaptive threshold for faint strokes
+    _, otsu = cv2.threshold(norm, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    block = max(25, (min(h, w) // 28) | 1)
+    adaptive = cv2.adaptiveThreshold(
+        norm, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, block, 15
+    )
+    dark_mask = (norm < 222).astype(np.uint8) * 255
+    return cv2.bitwise_and(cv2.bitwise_or(otsu, adaptive), dark_mask)
 
-    Returns normalized boxes [x1, y1, x2, y2] (0..1000) sorted top-to-bottom. Works purely on CPU
-    and is Unicode-path safe when called through ``detect_question_regions_file``.
+
+def _detect_two_column_gutter(core: np.ndarray) -> int | None:
     """
-    if img_bgr is None or img_bgr.size == 0:
-        return []
-    h, w = img_bgr.shape[:2]
-    if h < 60 or w < 60:
-        return []
-    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY) if img_bgr.ndim == 3 else img_bgr
-    gray = cv2.GaussianBlur(gray, (3, 3), 0)
-    # Otsu inverse binarization: dark ink -> 255, paper background -> 0
-    _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-
-    # Remove page borders / scanner edge shadows
-    mx, my = int(w * 0.012), int(h * 0.012)
-    core = binary[my : h - my, mx : w - mx]
-    if core.size == 0:
-        return []
+    Detect a clear central vertical gutter on A3/A4 two-column exam scans.
+    Returns column split x-coordinate inside `core`, or None for single-column layouts.
+    Tolerates a thin 1-4px vertical dashed fold line running down the center of the gutter.
+    """
     ch, cw = core.shape[:2]
-    row_ink = (core > 0).sum(axis=1).astype(np.float32)
-    # Smooth row profile to suppress scan noise speckles
+    if cw < 320 or ch < 200:
+        return None
+    # Inspect main body region (skip top cover banner / bottom page footer)
+    y_top, y_bot = int(ch * 0.14), int(ch * 0.92)
+    body = core[y_top:y_bot, :]
+    bh = body.shape[0]
+    if bh < 100:
+        return None
+
+    col_ink = (body > 0).sum(axis=0).astype(np.float32)
+    # Search central zone 36%..64% for a low-ink gutter valley
+    z_lo, z_hi = int(cw * 0.36), int(cw * 0.64)
+    # A column is "empty" if <= 1.2% of body height has ink
+    empty = col_ink <= max(2.0, bh * 0.012)
+    # Bridge up to 4px of a thin vertical dashed center fold line when flanked by empty pixels
+    bridged = empty.copy()
+    for x in range(max(2, z_lo), min(cw - 2, z_hi)):
+        if not bridged[x] and col_ink[x] <= bh * 0.18:
+            left_empty = np.any(empty[max(0, x - 4) : x])
+            right_empty = np.any(empty[x + 1 : min(cw, x + 5)])
+            if left_empty and right_empty:
+                bridged[x] = True
+
+    best_span: tuple[int, int] | None = None
+    cur_start: int | None = None
+    for x in range(z_lo, z_hi):
+        if bridged[x] and cur_start is None:
+            cur_start = x
+        elif not bridged[x] and cur_start is not None:
+            if best_span is None or (x - cur_start) > (best_span[1] - best_span[0]):
+                best_span = (cur_start, x)
+            cur_start = None
+    if cur_start is not None:
+        if best_span is None or (z_hi - cur_start) > (best_span[1] - best_span[0]):
+            best_span = (cur_start, z_hi)
+
+    min_gutter_w = max(8, int(cw * 0.018))
+    if not best_span or (best_span[1] - best_span[0]) < min_gutter_w:
+        return None
+
+    split_x = (best_span[0] + best_span[1]) // 2
+    # Confirm BOTH left and right halves carry substantial real content
+    left_active = int((col_ink[: best_span[0]] > max(2.0, bh * 0.015)).sum())
+    right_active = int((col_ink[best_span[1] :] > max(2.0, bh * 0.015)).sum())
+    left_ink = float(col_ink[: best_span[0]].sum())
+    right_ink = float(col_ink[best_span[1] :].sum())
+    if left_active < cw * 0.10 or right_active < cw * 0.10:
+        return None
+    if min(left_ink, right_ink) <= 0 or max(left_ink, right_ink) / min(left_ink, right_ink) > 6.0:
+        return None
+    return split_x
+
+
+def _segment_column_bands(
+    col_core: np.ndarray,
+    *,
+    x_offset: int,
+    y_offset: int,
+    full_w: int,
+    full_h: int,
+    max_blocks: int,
+    column_no: int,
+) -> list[dict[str, Any]]:
+    ch, cw = col_core.shape[:2]
+    if ch < 30 or cw < 30:
+        return []
+    row_ink = (col_core > 0).sum(axis=1).astype(np.float32)
     k = max(3, int(ch * 0.004) | 1)
     smooth = cv2.blur(row_ink.reshape(-1, 1), (1, k)).reshape(-1)
     row_thr = max(2.0, cw * 0.008)
     active = smooth > row_thr
 
-    # Close row gaps inside one question (sub-lines / formula spacing / option rows)
     close_gap = max(4, int(ch * 0.022))
     bands: list[tuple[int, int]] = []
     start: int | None = None
@@ -155,14 +227,10 @@ def detect_question_regions_bgr(img_bgr: np.ndarray, max_blocks: int = 24) -> li
     if not bands:
         return []
 
-    # First merge lines separated by small in-question gaps, then split/trim oversize bands
     merged = _merge_bands(bands, close_gap)
     min_h = max(10, int(ch * 0.018))
-    # If too many bands, merge closest adjacent gaps until <= max_blocks
     while len(merged) > max_blocks:
-        gaps = []
-        for i in range(len(merged) - 1):
-            gaps.append((merged[i + 1][0] - merged[i][1], i))
+        gaps = [(merged[i + 1][0] - merged[i][1], i) for i in range(len(merged) - 1)]
         if not gaps:
             break
         _, merge_idx = min(gaps)
@@ -170,12 +238,10 @@ def detect_question_regions_bgr(img_bgr: np.ndarray, max_blocks: int = 24) -> li
         merged.pop(merge_idx + 1)
 
     regions: list[dict[str, Any]] = []
-    line_count_hint = max(1, int(ch * 0.022 / max(1, k)))
     for y1, y2 in merged:
         if y2 - y1 < min_h:
             continue
-        # Fine-tune top/bottom against local ink rows
-        sub = core[y1:y2, :]
+        sub = col_core[y1:y2, :]
         col_ink = (sub > 0).sum(axis=0)
         col_thr = max(2, int((y2 - y1) * 0.012))
         xs = np.where(col_ink > col_thr)[0]
@@ -183,32 +249,89 @@ def detect_question_regions_bgr(img_bgr: np.ndarray, max_blocks: int = 24) -> li
             continue
         x1 = int(xs[0])
         x2 = int(xs[-1]) + 1
-        # Pad slightly so handwriting / annotations at edges remain inside the box
-        pad_x = int(w * 0.014)
-        pad_y = int(h * 0.010)
-        gx1 = max(0, mx + x1 - pad_x)
-        gy1 = max(0, my + y1 - pad_y)
-        gx2 = min(w, mx + x2 + pad_x)
-        gy2 = min(h, my + y2 + pad_y)
+        pad_x = int(full_w * 0.012)
+        pad_y = int(full_h * 0.010)
+        gx1 = max(x_offset, x_offset + x1 - pad_x)
+        gy1 = max(0, y_offset + y1 - pad_y)
+        gx2 = min(x_offset + cw + pad_x, full_w, x_offset + x2 + pad_x)
+        gy2 = min(full_h, y_offset + y2 + pad_y)
         if gx2 <= gx1 or gy2 <= gy1:
             continue
         box = [
-            int(round(gx1 * 1000 / w)),
-            int(round(gy1 * 1000 / h)),
-            int(round(gx2 * 1000 / w)),
-            int(round(gy2 * 1000 / h)),
+            int(round(gx1 * 1000 / full_w)),
+            int(round(gy1 * 1000 / full_h)),
+            int(round(gx2 * 1000 / full_w)),
+            int(round(gy2 * 1000 / full_h)),
         ]
         regions.append(
             {
                 "box": box,
-                "order": len(regions) + 1,
-                "height_ratio": round((gy2 - gy1) / h, 3),
-                "width_ratio": round((gx2 - gx1) / w, 3),
+                "column": column_no,
+                "height_ratio": round((gy2 - gy1) / full_h, 3),
+                "width_ratio": round((gx2 - gx1) / full_w, 3),
                 "ink_density": round(float(np.mean(sub > 0)), 3),
                 "line_hint": max(1, round((gy2 - gy1) / max(1, ch * 0.022))),
             }
         )
     return regions[:max_blocks]
+
+
+def detect_question_regions_bgr(img_bgr: np.ndarray, max_blocks: int = 24) -> list[dict[str, Any]]:
+    """
+    Segment single-column OR two-column (A3/A4 double-column) exam pages into ordered question bands.
+    Uses illumination-normalized adaptive binarization + automatic central gutter detection so
+    uneven phone lighting and two-column papers segment in exact reading order (left col -> right col).
+    """
+    if img_bgr is None or img_bgr.size == 0:
+        return []
+    h, w = img_bgr.shape[:2]
+    if h < 60 or w < 60:
+        return []
+    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY) if img_bgr.ndim == 3 else img_bgr
+    binary = _binarize_exam_page(gray)
+
+    # Remove page borders / scanner edge shadows
+    mx, my = int(w * 0.012), int(h * 0.012)
+    core = binary[my : h - my, mx : w - mx]
+    if core.size == 0:
+        return []
+
+    split_x = _detect_two_column_gutter(core)
+    if split_x is not None:
+        per_col = max(1, (max_blocks + 1) // 2)
+        left_regions = _segment_column_bands(
+            core[:, :split_x],
+            x_offset=mx,
+            y_offset=my,
+            full_w=w,
+            full_h=h,
+            max_blocks=per_col,
+            column_no=1,
+        )
+        right_regions = _segment_column_bands(
+            core[:, split_x:],
+            x_offset=mx + split_x,
+            y_offset=my,
+            full_w=w,
+            full_h=h,
+            max_blocks=max(1, max_blocks - len(left_regions)),
+            column_no=2,
+        )
+        regions = (left_regions + right_regions)[:max_blocks]
+    else:
+        regions = _segment_column_bands(
+            core,
+            x_offset=mx,
+            y_offset=my,
+            full_w=w,
+            full_h=h,
+            max_blocks=max_blocks,
+            column_no=1,
+        )
+
+    for idx, reg in enumerate(regions, start=1):
+        reg["order"] = idx
+    return regions
 
 
 def detect_question_regions_file(path: Path, max_blocks: int = 24) -> list[dict[str, Any]]:

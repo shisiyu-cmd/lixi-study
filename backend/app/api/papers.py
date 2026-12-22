@@ -1900,17 +1900,20 @@ def grade(db, p, user, answers, confidence=None, image=None, *, role="student", 
         human = item.get("kind") == "manual"
         points = item.get("points", round(scores[i + 1] - scores[i], 2))
         if human:
-            ok, error, earned = False, "等待老师按步骤评分", 0.0
+            ok, error, err_type, earned = False, "等待老师按步骤评分", "待阅卷", 0.0
             grade_detail = None
         else:
-            grade_result = evaluate_score(item, answer, max_points=points)
+            grade_result = evaluate_score(item, answer, max_points=points, subject=p.exam.subject)
             ok, error = grade_result["correct"], grade_result.get("error")
+            err_type = grade_result.get("error_type")
             earned = grade_result["score"]
             grade_detail = grade_result.get("details")
         stem = item["stem"] + (f"（单位 {item['unit']}）" if item.get("kind") and item["unit"] else "")
         sub_text = " ".join(
             f"{s.get('label', '')} {s.get('prompt', '')}".strip() for s in (item.get("sub_questions") or [])
         )
+        base_expl = explanation(item)
+        diag_note = f"【自动判分诊断】{error}　" if (not human and not ok and error) else ""
         qr = QuestionRecord(
             submission_id=sub.id,
             order_index=i + 1,
@@ -1923,8 +1926,8 @@ def grade(db, p, user, answers, confidence=None, image=None, *, role="student", 
             max_score=points,
             obtained_score=round(float(earned), 2),
             is_correct=ok,
-            error_type="待阅卷" if human else error,
-            ai_analysis=explanation(item),
+            error_type=None if ok else err_type,
+            ai_analysis=diag_note + base_expl,
             confidence=0 if human else confidence[i] if confidence else 1,
         )
         qr.knowledge_links.append(QuestionKnowledgeLink(knowledge_node_id=item["node"]))
@@ -1947,9 +1950,15 @@ def grade(db, p, user, answers, confidence=None, image=None, *, role="student", 
                 ],
             )
         if image:
-            y = omr.centers(i)[0][1]
+            total_items = len(p.items)
+            pts = omr.centers(i, total=total_items)
+            y = pts[0][1]
+            x1_px = max(40, pts[0][0] - 90) if total_items > 20 else 80
+            x2_px = min(omr.W - 40, pts[-1][0] + 45) if total_items > 20 else 850
             qr.evidence = Evidence(
-                page=1, box=[80, int((y - 27) * 1000 / omr.H), 850, int((y + 27) * 1000 / omr.H)], hits=[]
+                page=1,
+                box=[int(x1_px * 1000 / omr.W), int((y - 27) * 1000 / omr.H), int(x2_px * 1000 / omr.W), int((y + 27) * 1000 / omr.H)],
+                hits=[],
             )
         db.add(qr)
         sub.total_obtained += qr.obtained_score
@@ -1994,15 +2003,21 @@ def batch(
 
     def stream():
         with ThreadPoolExecutor(max_workers=4) as pool, Session(bind, autoflush=False) as db:
-            jobs = {pool.submit(omr.scan, raw): name for name, raw in data}
+            jobs = {pool.submit(omr.scan_aligned, raw): name for name, raw in data}
             for job in as_completed(jobs):
                 try:
-                    token, answers, conf, img = job.result()
+                    token, aligned, img = job.result()
                     p = db.query(Paper).filter_by(token=token).first()
                     if not p or not all(i["choices"] for i in p.items) or p.exam.tenant_id != tenant_id:
                         raise ValueError("卷号不匹配")
                     access(db, user, tenant_id, p.id, True)
                     n = len(p.items)
+                    multi_indices = {
+                        idx
+                        for idx, it in enumerate(p.items)
+                        if it.get("question_kind") == "multi_choice" or len(str(it.get("key") or "").strip()) > 1
+                    }
+                    answers, conf = omr.read_bubbles(aligned, total=n, multi_choice_indices=multi_indices)
                     sub = grade(db, p, user, answers[:n], conf[:n], img)
                     msg = f"{sub.student_name} · {sub.total_obtained}/{sub.total_max} · " + (
                         "待复核" if sub.status == "review_needed" else "已批改"

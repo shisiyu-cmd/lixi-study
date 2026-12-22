@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
+import re
 import shutil
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -91,10 +93,14 @@ def _store_submission(db, sub, parsed, node_code_to_id):
         db.flush()
         if q.rubric or q.box or q.red_score is not None:
             db.add(Evidence(question_id=qr.id, hits=q.rubric, page=q.page, box=q.box, red_score=q.red_score))
-        for code in q.knowledge_codes:
-            node_id = node_code_to_id.get(code)
-            if node_id:
-                db.add(QuestionKnowledgeLink(question_record_id=qr.id, knowledge_node_id=node_id, weight=1.0))
+        valid_nids = [node_code_to_id[c] for c in q.knowledge_codes if c in node_code_to_id]
+        link_weights = (
+            [1.0] if len(valid_nids) == 1
+            else [0.7, 0.3] if len(valid_nids) == 2
+            else [0.6] + [round(0.4 / max(1, len(valid_nids) - 1), 3)] * (len(valid_nids) - 1)
+        )
+        for node_id, lw in zip(valid_nids, link_weights):
+            db.add(QuestionKnowledgeLink(question_record_id=qr.id, knowledge_node_id=node_id, weight=lw))
     db.flush()
     recompute_student_mastery(db, sub.student, sub.exam.subject, commit=False)
     db.commit()
@@ -309,11 +315,13 @@ def batch_free_photo_upload(
         .all()
     )
     node_code_to_id = {n.code: n.id for n in kg_nodes}
-    # Only an identical master upload can be reused across requests.
+    # Preserve image fingerprint so distinct exams with the same title/date never cross-contaminate,
+    # while students within the same batch reuse the master via fuzzy stem similarity matching.
     fingerprint = hashlib.sha256(file_payloads[0][3] or b"").hexdigest()
+    norm_title = re.sub(r"\s+", "", title.strip()).lower()
     cache_key = hashlib.sha256(json.dumps([
-        tenant_id, demo_mode, stage, subject, parsed_date.isoformat(), title.strip(),
-        total_score, model or settings.VISION_MODEL, fingerprint,
+        tenant_id, demo_mode, stage, subject, parsed_date.isoformat(), norm_title,
+        round(float(total_score), 1), model or settings.VISION_MODEL, fingerprint,
     ]).encode()).hexdigest()[:32]
     bind = db.get_bind()
 
@@ -363,11 +371,18 @@ def batch_free_photo_upload(
         _check_result(parsed, demo_mode)
         used = False
         if cached_master:
-            master_by_no = {str(m["question_no"]): m for m in cached_master}
+            def _norm_stem(s: str) -> str:
+                return re.sub(r"[\s$\\{}，。,.、；;:：()（）\[\]]+", "", str(s or "")).lower()
+
+            master_by_no = {str(m["question_no"]).strip(): m for m in cached_master}
             for q in parsed.questions:
-                m = master_by_no.get(str(q.question_no))
-                if (m and q.stem_latex and m["stem_latex"] == q.stem_latex
-                        and m["max_score"] == q.max_score and m["knowledge_codes"]):
+                m = master_by_no.get(str(q.question_no).strip())
+                if not (m and m.get("knowledge_codes")):
+                    continue
+                s_cur, s_mas = _norm_stem(q.stem_latex), _norm_stem(m.get("stem_latex", ""))
+                sim = difflib.SequenceMatcher(None, s_cur, s_mas).ratio() if (s_cur and s_mas) else 0.0
+                score_close = abs(float(m.get("max_score", 0)) - float(q.max_score)) <= 1.0
+                if sim >= 0.72 and score_close:
                     q.knowledge_codes = m["knowledge_codes"]
                     used = True
         return rel_urls, parsed, used
@@ -560,6 +575,7 @@ async def grade_essay_step_photo(
                 )
             return {
                 "provider": f"vlm-rubric:{resolved_model}",
+                "auto_graded": True,
                 "student_steps_summary": str(parsed.get("student_steps_summary", "已读取手写步骤")),
                 "hits": clean_hits,
                 "earned_score": round(earned, 1),
@@ -569,24 +585,24 @@ async def grade_essay_step_photo(
         except Exception:
             pass
 
-    # Deterministic offline/dev fallback (preserves rubric structure for self-checking)
+    # Honest offline/fallback mode: preserve rubric structure for self-checking without fabricating fake scores
     fallback_hits = [
         {
             "name": r.get("name", f"步骤{i+1}"),
             "points": float(r.get("points", 2)),
-            "status": "hit" if i == 0 else "partial",
-            "evidence": "已保存手写解题过程，请结合下方参考解析对照关键列式（配置视觉模型后可自动逐行核对）",
+            "status": "pending",
+            "evidence": "未连接视觉评分模型，请对照参考解析逐条自查该采分点",
         }
         for i, r in enumerate(rubric)
     ]
-    earned = round(sum(h["points"] * (1.0 if h["status"] == "hit" else 0.5) for h in fallback_hits), 1)
     return {
         "provider": "local-rubric-selfcheck",
-        "student_steps_summary": "手写过程照片已上传留存，进入采分点对照模式。",
+        "auto_graded": False,
+        "student_steps_summary": "手写过程照片已留存，当前未启用视觉自动阅卷，进入人工自查对照模式。",
         "hits": fallback_hits,
-        "earned_score": earned,
+        "earned_score": None,
         "max_score": round(max_pts, 1),
-        "coaching_tip": "先核对是否完整写出物理/数学主方程及单位换算，再比对最终数值。",
+        "coaching_tip": "请逐条核对主方程、代入数据与单位换算；配置视觉模型后可自动逐行判定采分点。",
     }
 
 

@@ -248,6 +248,9 @@ class WeakKnowledgeItem(BaseModel):
     top_error_type: str | None = None
     bkt_mastery: float | None = None
     bkt_confidence: float | None = None
+    effective_mastery: float | None = None
+    mastery_status: str | None = None
+    conquered: bool = False
 
 
 class ModuleMasteryItem(BaseModel):

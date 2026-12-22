@@ -9,9 +9,10 @@ Verifies VLM / teacher / OMR outputs before results enter official mastery snaps
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
-from app.services.grading import formula_equal, reaction
+from app.services.grading import _norm_choice_letters, formula_equal, reaction
 from app.services.variants import equal
 
 
@@ -32,12 +33,68 @@ def _rubric_sum(hits: list[dict] | None) -> float | None:
     return round(total, 2) if valid > 0 else None
 
 
-def _answers_equivalent(a: str, b: str) -> bool:
+def _extract_choice_answer(text: str) -> str:
+    """Extract student's chosen A-D letters from natural prose like '学生选B，正确答案为C' or 'AB'."""
+    s = (text or "").strip()
+    if not s:
+        return ""
+    # Focus on the student's portion before any '正确/标准/参考' commentary
+    student_part = re.split(r"(?:正确|标准|参考|应选|答案应为)", s, maxsplit=1)[0]
+    m = re.search(r"(?:选|填|答|写|为|是)\s*([A-Da-d](?:[\s,，、和与]*[A-Da-d])*)", student_part)
+    if m:
+        return _norm_choice_letters(m.group(1))
+    norm = _norm_choice_letters(student_part)
+    if norm and all(c in "ABCD" for c in norm) and len(norm) <= 4:
+        return norm
+    return ""
+
+
+def _extract_fill_answer(text: str) -> str:
+    """Extract concise fill-in value from VLM summary prose like '学生填 12 m/s（正确）'."""
+    s = (text or "").strip()
+    if not s:
+        return ""
+    student_part = re.split(r"(?:正确|标准|参考|应为)", s, maxsplit=1)[0].strip()
+    student_part = re.sub(r"^(?:学生|作答|手写|答案|结果|填|写|答)[:：\s]*", "", student_part)
+    student_part = re.sub(r"[（(](?:正确|错误|对|错|漏单位|部分正确)[）)]\s*$", "", student_part).strip()
+    student_part = student_part.strip("，,。.;；")
+    return student_part or s
+
+
+def _answers_equivalent(a: str, b: str, question_type: str = "fill") -> bool:
     sa, sb = (a or "").strip(), (b or "").strip()
     if not sa or not sb:
         return True
     if sa.lower() == sb.lower():
         return True
+
+    # Smart extraction when comparing VLM natural-language summary vs full-block OCR text
+    if question_type == "choice":
+        ca = _extract_choice_answer(sa)
+        cb = _extract_choice_answer(sb)
+        if ca and cb:
+            return ca == cb
+        # If OCR returned a full question dump (stem + options A. B. C. D.), don't false-flag prose summary
+        if len(sb) > 36 or "\n" in sb:
+            return True
+    else:
+        fa = _extract_fill_answer(sa)
+        fb = _extract_fill_answer(sb)
+        # If local OCR returned a multi-line full question block (stem + handwriting), verify extracted VLM answer appears in OCR
+        if (len(sb) > 40 or "\n" in sb) and fa and len(fa) <= 24:
+            if fa.lower() in sb.lower():
+                return True
+            # Also check any trailing arithmetic result (e.g. '12+3=15' -> '15') inside OCR lines
+            rhs_hits = re.findall(r"=\s*([^\s,，。;；\n]{1,24})", sb)
+            if any(equal(fa, rhs) or fa.lower() == rhs.lower() for rhs in rhs_hits):
+                return True
+            # Full-question OCR with prose VLM description (not a short answer) shouldn't cause false positives
+            if len(sa) > 28:
+                return True
+        sa, sb = fa, fb
+        if sa.lower() == sb.lower():
+            return True
+
     try:
         if equal(sa, sb) or formula_equal(sa, sb):
             return True
@@ -94,7 +151,11 @@ def audit_question_record(
         )
 
     # Fold 3: Fill-in dual-channel check (Local OCR + SymPy vs VLM)
-    if local_ocr_answer and question_type in ("fill", "choice") and not _answers_equivalent(vlm_answer, local_ocr_answer):
+    if (
+        local_ocr_answer
+        and question_type in ("fill", "choice")
+        and not _answers_equivalent(vlm_answer, local_ocr_answer, question_type=question_type)
+    ):
         flags.append(
             {
                 "code": "dual_channel_mismatch",

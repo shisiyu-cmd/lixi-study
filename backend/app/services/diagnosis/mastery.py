@@ -56,6 +56,7 @@ def recompute_student_mastery(
             ExamSubmission.tenant_id == student.tenant_id,
             ExamSubmission.student_id == student.id,
             Exam.subject == subject,
+            Exam.stage == student.stage,
             _countable_submission_clause(),
         )
         .all()
@@ -80,6 +81,27 @@ def recompute_student_mastery(
     return updated
 
 
+def _effective_link_weights(links: list[QuestionKnowledgeLink], subject: str) -> list[tuple[QuestionKnowledgeLink, float]]:
+    """Normalize multi-node attribution so composite questions don't double-count secondary nodes."""
+    relevant = [lnk for lnk in links if lnk.knowledge_node and lnk.knowledge_node.subject == subject]
+    if not relevant:
+        return []
+    if len(relevant) == 1:
+        return [(relevant[0], float(relevant[0].weight or 1.0))]
+    # If legacy uniform weights (all ~1.0), assign primary/secondary attribution (0.7/0.3 or 0.6/0.25/0.15)
+    raw_weights = [float(lnk.weight or 1.0) for lnk in relevant]
+    if all(abs(w - 1.0) < 1e-6 for w in raw_weights):
+        ordered = sorted(relevant, key=lambda lnk: lnk.id or 0)
+        if len(ordered) == 2:
+            split = (0.7, 0.3)
+        else:
+            rest = round(0.4 / max(1, len(ordered) - 1), 3)
+            split = (0.6,) + (rest,) * (len(ordered) - 1)
+        return list(zip(ordered, split))
+    total_w = sum(raw_weights) or 1.0
+    return [(lnk, w / total_w) for lnk, w in zip(relevant, raw_weights)]
+
+
 def _calculate_snapshots(student, subject, submissions, existing, db=None):
     today = date.today()
     # node_id -> accumulators
@@ -96,6 +118,8 @@ def _calculate_snapshots(student, subject, submissions, existing, db=None):
     )
 
     for sub in submissions:
+        if sub.exam and sub.exam.stage != student.stage:
+            continue
         days_ago = max(0, (today - sub.exam.exam_date).days)
         # Exponential recency weight: half-life = 45 days
         time_weight = 0.5 ** (days_ago / 45.0)
@@ -103,12 +127,12 @@ def _calculate_snapshots(student, subject, submissions, existing, db=None):
         for q in sub.questions:
             if q.max_score <= 0:
                 continue
-            for link in q.knowledge_links:
+            for link, attr_weight in _effective_link_weights(list(q.knowledge_links or []), subject):
                 node = link.knowledge_node
-                if not node or node.subject != subject:
+                if not node or node.subject != subject or node.stage != student.stage:
                     continue
                 diff_weight = 0.8 + 0.08 * node.difficulty
-                w = time_weight * diff_weight * link.weight
+                w = time_weight * diff_weight * attr_weight
                 acc = stats[node.id]
                 acc["node"] = node
                 acc["weighted_earned"] += q.obtained_score * w
@@ -118,7 +142,8 @@ def _calculate_snapshots(student, subject, submissions, existing, db=None):
                 acc["attempt_count"] += 1
                 if q.is_correct:
                     acc["correct_count"] += 1
-                elif q.error_type:
+                elif q.error_type and attr_weight >= 0.45:
+                    # Only attribute error_type to primary node(s) so composite questions don't pollute secondary nodes
                     acc["errors"][q.error_type] += 1
 
     # Remove stale snapshots no longer backed by any questions

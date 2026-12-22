@@ -17,6 +17,13 @@ _KNOWLEDGE_CARD_MIGRATIONS = {
 
 _REVISION_TABLES = ("generated_papers", "teacher_paper_drafts")
 
+_REVIEW_QUEUE_MIGRATIONS = {
+    "stability": "REAL",
+    "difficulty": "REAL",
+    "last_reviewed": "DATE",
+    "lapses": "INTEGER NOT NULL DEFAULT 0",
+}
+
 
 def ensure_schema_migrations(bind) -> None:
     """Lightweight additive migration for existing local SQLite DBs (create_all never alters tables)."""
@@ -35,6 +42,13 @@ def ensure_schema_migrations(bind) -> None:
             if "revision" not in cols:
                 with bind.begin() as conn:
                     conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN revision INTEGER NOT NULL DEFAULT 1"))
+    if "mistake_review_queue" in tables:
+        existing_r = {c["name"] for c in inspector.get_columns("mistake_review_queue")}
+        missing_r = {k: v for k, v in _REVIEW_QUEUE_MIGRATIONS.items() if k not in existing_r}
+        if missing_r:
+            with bind.begin() as conn:
+                for name, ddl in missing_r.items():
+                    conn.execute(text(f"ALTER TABLE mistake_review_queue ADD COLUMN {name} {ddl}"))
 
 
 def _build_engine(database_url: str):

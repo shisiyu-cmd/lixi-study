@@ -332,7 +332,9 @@ export function StudentTaskCenter(
                           <div className="flex items-center justify-between font-semibold text-slate-800">
                             <span>步骤核对结果：{stepChecks[i].student_steps_summary}</span>
                             <span className="text-teal-700">
-                              预估 {stepChecks[i].earned_score} / {stepChecks[i].max_score} 分
+                              {stepChecks[i].auto_graded === false || stepChecks[i].earned_score == null
+                                ? `待人工自查（满分 ${stepChecks[i].max_score} 分）`
+                                : `预估 ${stepChecks[i].earned_score} / ${stepChecks[i].max_score} 分`}
                             </span>
                           </div>
                           <div className="space-y-1">
@@ -345,14 +347,18 @@ export function StudentTaskCenter(
                                         ? 'text-emerald-700 font-bold mr-1'
                                         : h.status === 'partial'
                                           ? 'text-indigo-700 font-bold mr-1'
-                                          : 'text-rose-700 font-bold mr-1'
+                                          : h.status === 'pending'
+                                            ? 'text-slate-600 font-bold mr-1'
+                                            : 'text-rose-700 font-bold mr-1'
                                     }
                                   >
                                     {h.status === 'hit'
                                       ? '✓ 命中'
                                       : h.status === 'partial'
                                         ? '△ 部分'
-                                        : '✗ 遗漏'}
+                                        : h.status === 'pending'
+                                          ? '○ 待自查'
+                                          : '✗ 遗漏'}
                                   </span>
                                   {h.name}（{h.points}分）—{' '}
                                   <span className="text-slate-500">{h.evidence}</span>

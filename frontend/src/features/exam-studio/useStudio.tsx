@@ -85,11 +85,12 @@ export function useStudio({
         {
           busy?: boolean
           error?: string
-          earned_score?: number
+          auto_graded?: boolean
+          earned_score?: number | null
           max_score?: number
           student_steps_summary?: string
           coaching_tip?: string
-          hits?: { name: string; points: number; status: 'hit' | 'partial' | 'miss'; evidence: string }[]
+          hits?: { name: string; points: number; status: 'hit' | 'partial' | 'miss' | 'pending'; evidence: string }[]
         }
       >
     >({})

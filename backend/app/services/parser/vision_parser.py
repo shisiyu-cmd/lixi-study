@@ -404,27 +404,56 @@ def score_evidence(q, maximum):
 
 
 def sympy_verify_arithmetic(text: str) -> bool | None:
-    """SymPy dual-channel sanity check for simple arithmetic equations found in local OCR output."""
+    """Safe zero-sympify dual-channel arithmetic sanity check for equations found in local OCR output."""
     if not text:
         return None
-    try:
-        import sympy as sp
-    except Exception:
-        return None
-    for match in re.finditer(r"([0-9\.\(\)\+\-\*/\^\s]{3,}=[0-9\.\(\)\+\-\*/\^\s]{1,})", text):
+    from app.services.variants import equal
+
+    for match in re.finditer(
+        r"([0-9\.\(\)\+\-\*/\^×·÷−\\frac\{\}\\sqrt√π\s]{2,}=[0-9\.\(\)\+\-\*/\^×·÷−\\frac\{\}\\sqrt√π\s]{1,})",
+        text,
+    ):
         expr = match.group(1).strip()
         if "=" not in expr or not any(ch.isdigit() for ch in expr):
             continue
         lhs, rhs = expr.split("=", 1)
+        lhs, rhs = lhs.strip(), rhs.strip()
+        if not lhs or not rhs:
+            continue
         try:
-            left = sp.sympify(lhs.replace("^", "**"), locals={})
-            right = sp.sympify(rhs.replace("^", "**"), locals={})
-            if left.free_symbols or right.free_symbols:
-                continue
-            return bool(sp.simplify(left - right) == 0)
+            from app.services.variants import value
+
+            value(lhs)
+            value(rhs)
+            return bool(equal(lhs, rhs))
         except Exception:
             continue
     return None
+
+
+def _select_relevant_nodes(
+    knowledge_nodes: list[KnowledgeNode],
+    context_text: str = "",
+    limit: int = 120,
+) -> list[KnowledgeNode]:
+    """Include all subject+stage nodes up to `limit` (no silent 80-node truncation); rank by relevance if larger."""
+    if len(knowledge_nodes) <= limit:
+        return knowledge_nodes
+    ctx = (context_text or "").lower()
+    if not ctx:
+        return knowledge_nodes[:limit]
+
+    def _score(n: KnowledgeNode) -> tuple[int, str]:
+        hits = 0
+        for token in (n.name, n.module, getattr(n, "chapter", "") or ""):
+            t = str(token or "").lower()
+            if t and t in ctx:
+                hits += 3
+            elif t:
+                hits += sum(1 for ch in set(t) if len(ch.strip()) == 1 and ch in ctx and ord(ch) > 127) // 3
+        return (-hits, n.code)
+
+    return sorted(knowledge_nodes, key=_score)[:limit]
 
 
 def _crop_region_data_url(path: Path, box: list[int] | None) -> str:
@@ -463,7 +492,8 @@ def _build_two_stage_block_prompt(
     stage_cn = STAGE_LABELS.get(stage, stage)
     subject_cn = SUBJECT_LABELS.get(subject, subject)
     error_types = SUBJECT_ERROR_TYPES.get(subject, ["概念理解偏差", "计算失误"])
-    kg_lines = "\n".join(f"- {n.code}: [{n.module}] {n.name}" for n in knowledge_nodes[:80])
+    selected_nodes = _select_relevant_nodes(knowledge_nodes, f"{exam_title} {local_ocr_text or ''}", limit=120)
+    kg_lines = "\n".join(f"- {n.code}: [{n.module}] {n.name}" for n in selected_nodes)
     err_lines = "、".join(error_types)
     ocr_note = (
         f"本地 OCR Sidecar 参考文本（provider={ocr_provider or 'local'}）：\n{local_ocr_text[:1200]}\n"
@@ -509,12 +539,16 @@ def _raw_question_to_parsed(
     codes = [c for c in (q.get("knowledge_codes") or []) if c in valid_codes]
     max_s = float(q.get("max_score", 5.0) or 5.0)
     hits, obt_s, conf, red = score_evidence(q, max_s)
-    if not hits and not q.get("rubric") and isinstance(q.get("obtained_score"), (int, float)):
-        raw_obt = float(q.get("obtained_score"))
-        raw_red = q.get("red_score")
-        red = float(raw_red) if isinstance(raw_red, (int, float)) and 0 <= raw_red <= max_s else None
-        obt_s = max(0.0, min(max_s, raw_obt))
-        conf = float(q.get("confidence", 0.0) or 0.0)
+    if not hits and not q.get("rubric"):
+        raw_conf = float(q.get("confidence") or 0.0)
+        if red is not None:
+            # Real graded paper with teacher red-pen mark but no printed rubric
+            obt_s = round(float(red), 2)
+            conf = min(raw_conf or 0.82, 0.85)
+        elif isinstance(q.get("obtained_score"), (int, float)):
+            # Unmarked student paper pre-graded by VLM -> preserve score, cap confidence for teacher review
+            obt_s = max(0.0, min(max_s, float(q.get("obtained_score"))))
+            conf = min(raw_conf or 0.72, 0.78)
 
     def _parse_box(raw_b: Any) -> list[int] | None:
         if isinstance(raw_b, list) and len(raw_b) == 4:
@@ -789,6 +823,14 @@ def parse_exam_images(
 
             max_s = float(q.get("max_score", 5.0) or 5.0)
             hits, obt_s, conf, red = score_evidence(q, max_s)
+            if not hits and not q.get("rubric"):
+                raw_conf = float(q.get("confidence") or 0.0)
+                if red is not None:
+                    obt_s = round(float(red), 2)
+                    conf = min(raw_conf or 0.82, 0.85)
+                elif isinstance(q.get("obtained_score"), (int, float)):
+                    obt_s = max(0.0, min(max_s, float(q.get("obtained_score"))))
+                    conf = min(raw_conf or 0.72, 0.78)
             page = q.get("page")
             if isinstance(page, float) and page.is_integer():
                 page = int(page)

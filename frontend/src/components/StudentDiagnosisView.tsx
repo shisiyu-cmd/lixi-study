@@ -246,7 +246,7 @@ export function StudentDiagnosisView({
                     )}
                   </div>
                   <span className="text-[11px] text-teal-700/80 font-mono">
-                    BKT+IRT-2PL · θ={report.cognitive_summary.irt_theta}
+                    BKT+{report.cognitive_summary.irt_model || 'IRT-3PL'} · θ={report.cognitive_summary.irt_theta}
                   </span>
                 </div>
               )}

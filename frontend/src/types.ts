@@ -230,6 +230,9 @@ export interface StudentDiagnosisReport {
     top_error_type?: string | null
     bkt_mastery?: number | null
     bkt_confidence?: number | null
+    effective_mastery?: number | null
+    mastery_status?: string | null
+    conquered?: boolean
   }[]
   strong_points: {
     knowledge_node_id: number
@@ -245,6 +248,9 @@ export interface StudentDiagnosisReport {
     top_error_type?: string | null
     bkt_mastery?: number | null
     bkt_confidence?: number | null
+    effective_mastery?: number | null
+    mastery_status?: string | null
+    conquered?: boolean
   }[]
   error_type_distribution: Record<string, number>
   root_causes: {
@@ -295,6 +301,7 @@ export interface StudentDiagnosisReport {
   evidence: { exam: string; number: string; lost: number; tip: string; error: string; nodes: string[] }[]
   cognitive_summary?: {
     irt_theta: number
+    irt_model?: string
     ability_score: number
     predicted_score_rate: number
     ability_level: string

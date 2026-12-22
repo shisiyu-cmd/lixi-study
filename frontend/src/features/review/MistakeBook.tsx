@@ -288,17 +288,30 @@ export function MistakeBook({
                         </Button>
                       )}
                       {role === 'student' && !q.retry && q.ready && (
-                        <Button
-                          variant="secondary"
-                          onClick={() =>
-                            action('/questions/' + q.id + '/practice')
-                              .then(() => refresh(version + 1))
-                              .catch((e) => fail(e.message))
-                          }
-                        >
-                          <CheckCircle2 size={15} />
-                          已复习
-                        </Button>
+                        <div className="inline-flex flex-wrap items-center gap-1.5" role="group" aria-label="FSRS 复习掌握度反馈">
+                          {(
+                            [
+                              ['again', '没记住', 'ghost'],
+                              ['hard', '有点难', 'ghost'],
+                              ['good', '已掌握', 'secondary'],
+                              ['easy', '很熟练', 'ghost'],
+                            ] as const
+                          ).map(([rating, label, variant]) => (
+                            <Button
+                              key={rating}
+                              size="sm"
+                              variant={variant}
+                              onClick={() =>
+                                action('/questions/' + q.id + '/practice', { rating })
+                                  .then(() => refresh(version + 1))
+                                  .catch((e) => fail(e.message))
+                              }
+                            >
+                              {rating === 'good' && <CheckCircle2 size={14} />}
+                              {label}
+                            </Button>
+                          ))}
+                        </div>
                       )}
                     </div>
                   </div>

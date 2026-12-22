@@ -1,4 +1,5 @@
 from collections import Counter, defaultdict
+from datetime import date
 
 from sqlalchemy.orm import Session, joinedload, selectinload
 
@@ -21,6 +22,7 @@ from app.schemas.schemas import (
 )
 from app.seeds.knowledge_graph import SUBJECT_LABELS
 from app.services.diagnosis.cognitive import (
+    bayesian_effective_mastery,
     bkt_mastery_probability,
     estimate_irt_2pl_theta,
     estimate_potential_gain,
@@ -54,6 +56,7 @@ def build_student_diagnosis_report(
             ExamSubmission.tenant_id == student.tenant_id,
             ExamSubmission.student_id == student.id,
             Exam.subject == subject,
+            Exam.stage == student.stage,
             _countable_submission_clause(),
         )
         .order_by(Exam.exam_date.asc(), ExamSubmission.created_at.asc())
@@ -79,10 +82,18 @@ def build_student_diagnosis_report(
         round(sum(t.score_rate for t in score_trend) / len(score_trend), 1) if score_trend else 0.0
     )
 
-    # Collect chronological observations per node for BKT & IRT-2PL cognitive ability modeling
-    node_obs: dict[int, list[tuple[bool, float, bool]]] = defaultdict(list)
-    irt_responses: list[tuple[float, int, bool]] = []
+    # Collect chronological observations per node for BKT & Time-Weighted IRT-3PL cognitive modeling
+    today = date.today()
+    node_obs: dict[int, list[tuple[bool, float, bool, int, int]]] = defaultdict(list)
+    node_attempts_seq: dict[int, list[bool]] = defaultdict(list)
+    node_variant_seq: dict[int, list[bool]] = defaultdict(list)
+    irt_responses: list[tuple[float, int, bool, int]] = []
     for sub in submissions:
+        days_ago = max(0, (today - sub.exam.exam_date).days)
+        is_variant_practice = (
+            sub.exam.source_mode in ("single", "class", "personal", "tiers")
+            and sub.status == "confirmed"
+        )
         for q in sub.questions:
             if q.max_score <= 0:
                 continue
@@ -90,23 +101,38 @@ def build_student_diagnosis_report(
             is_ch = q.question_type == "choice"
             linked_diffs = []
             for lnk in q.knowledge_links:
-                if lnk.knowledge_node and lnk.knowledge_node.subject == subject:
-                    node_obs[lnk.knowledge_node_id].append((bool(q.is_correct), ratio, is_ch))
+                if lnk.knowledge_node and lnk.knowledge_node.subject == subject and lnk.knowledge_node.stage == student.stage:
+                    nid = lnk.knowledge_node_id
+                    node_obs[nid].append((bool(q.is_correct), ratio, is_ch, sub.id, days_ago))
+                    node_attempts_seq[nid].append(bool(q.is_correct))
+                    if is_variant_practice:
+                        node_variant_seq[nid].append(bool(q.is_correct))
+                    elif not q.is_correct:
+                        node_variant_seq[nid].clear()
                     linked_diffs.append(lnk.knowledge_node.difficulty)
             avg_diff = round(sum(linked_diffs) / len(linked_diffs)) if linked_diffs else 3
-            irt_responses.append((ratio, avg_diff, is_ch))
+            irt_responses.append((ratio, avg_diff, is_ch, days_ago))
+
+    conquered_nodes = {
+        nid
+        for nid, seq in node_variant_seq.items()
+        if seq[-2:] == [True, True] and node_attempts_seq.get(nid, [False])[-1]
+    }
 
     # Aggregate module mastery, weak/strong lists, and error distribution
     module_acc: dict[str, dict] = defaultdict(lambda: {"sum": 0.0, "count": 0, "attempts": 0, "weak": 0})
     error_counter: Counter = Counter()
     all_items: list[WeakKnowledgeItem] = []
     mastery_by_node_id: dict[int, float] = {}
+    eff_mastery_by_node_id: dict[int, float] = {}
+    errors_by_node_id: dict[int, dict[str, int]] = {}
 
     for snap in snapshots:
         node = snap.knowledge_node
         if not node:
             continue
         mastery_by_node_id[node.id] = snap.mastery_score
+        errors_by_node_id[node.id] = dict(snap.error_type_counts or {})
         top_err = None
         if snap.error_type_counts:
             for k, v in snap.error_type_counts.items():
@@ -118,7 +144,29 @@ def build_student_diagnosis_report(
             if snap.total_score_possible > 0
             else 0.0
         )
-        bkt_p, bkt_conf = bkt_mastery_probability(node_obs.get(node.id, []), difficulty=node.difficulty)
+        obs_list = node_obs.get(node.id, [])
+        bkt_p, bkt_conf = bkt_mastery_probability(obs_list, difficulty=node.difficulty)
+        choice_only = bool(obs_list) and all(o[2] for o in obs_list)
+        eff_m = bayesian_effective_mastery(
+            snap.mastery_score,
+            snap.attempt_count,
+            bkt_p if obs_list else None,
+            difficulty=node.difficulty,
+            choice_only=choice_only,
+        )
+        eff_mastery_by_node_id[node.id] = eff_m
+        is_conquered = node.id in conquered_nodes
+        if is_conquered:
+            m_status = "已攻克"
+        elif snap.attempt_count <= 1 and bkt_conf < 50.0:
+            m_status = "样本待确认"
+        elif snap.mastery_score < 75.0:
+            m_status = "薄弱优先"
+        elif eff_m >= 80.0:
+            m_status = "优势保持"
+        else:
+            m_status = "稳步掌握"
+
         item = WeakKnowledgeItem(
             knowledge_node_id=node.id,
             code=node.code,
@@ -131,8 +179,11 @@ def build_student_diagnosis_report(
             correct_count=snap.correct_count,
             score_rate=score_rate,
             top_error_type=top_err,
-            bkt_mastery=bkt_p if node_obs.get(node.id) else None,
-            bkt_confidence=bkt_conf if node_obs.get(node.id) else None,
+            bkt_mastery=bkt_p if obs_list else None,
+            bkt_confidence=bkt_conf if obs_list else None,
+            effective_mastery=eff_m,
+            mastery_status=m_status,
+            conquered=is_conquered,
         )
         all_items.append(item)
         m = module_acc[node.module]
@@ -155,24 +206,56 @@ def build_student_diagnosis_report(
     ]
     module_mastery.sort(key=lambda x: x.mastery_score)
 
-    weak_points = sorted([i for i in all_items if i.mastery_score < 75.0], key=lambda x: x.mastery_score)
-    strong_points = sorted([i for i in all_items if i.mastery_score >= 80.0], key=lambda x: -x.mastery_score)
+    # Sort weak points using Bayesian effective_mastery + conquered awareness (prevents 1-item fluke from overriding chronic gaps)
+    weak_points = sorted(
+        [i for i in all_items if i.mastery_score < 75.0],
+        key=lambda x: (
+            x.conquered,
+            x.effective_mastery if x.effective_mastery is not None else x.mastery_score,
+            x.mastery_score,
+            -x.attempt_count,
+        ),
+    )
+    # Sort strong points by Bayesian effective_mastery so verified multi-attempt mastery outranks a single lucky guess
+    strong_points = sorted(
+        [i for i in all_items if i.mastery_score >= 80.0],
+        key=lambda x: (
+            -(x.effective_mastery if x.effective_mastery is not None else x.mastery_score),
+            -x.attempt_count,
+            -x.mastery_score,
+        ),
+    )
 
-    # Prerequisite root-cause backtracking (up to 2 hops)
+    # Prerequisite root-cause backtracking (up to 3 hops, skipping pure careless/habit errors)
+    _HABIT_ERR_HINTS = ("计算", "符号", "审题", "单位", "书写", "规范", "粗心", "格式", "精度", "近似")
     edges = db.query(KnowledgeEdge).filter(KnowledgeEdge.relation_type == "prerequisite").all()
     prereqs_of: dict[int, list[int]] = defaultdict(list)
     for e in edges:
         prereqs_of[e.target_node_id].append(e.source_node_id)
 
-    all_nodes_map = {n.id: n for n in db.query(KnowledgeNode).filter(KnowledgeNode.subject == subject).all()}
+    all_nodes_map = {
+        n.id: n
+        for n in db.query(KnowledgeNode)
+        .filter(KnowledgeNode.subject == subject, KnowledgeNode.stage == student.stage)
+        .all()
+    }
+    card_freq_map = {
+        c.node_id: float(c.exam_frequency or 0.75)
+        for c in db.query(KnowledgeCard).filter(KnowledgeCard.node_id.in_(list(all_nodes_map.keys()) or [-1])).all()
+    }
 
     root_causes: list[PrerequisiteRootCause] = []
     seen_pairs: set[tuple[int, int]] = set()
 
-    for wp in weak_points[:5]:
-        if wp.mastery_score >= 70.0:
+    for wp in weak_points[:6]:
+        if wp.mastery_score >= 70.0 or wp.conquered:
             continue
-        # BFS up to depth 2
+        node_errs = errors_by_node_id.get(wp.knowledge_node_id) or {}
+        # If every recorded miss on this node was purely a careless/habit error (e.g. sign/unit slip),
+        # don't falsely diagnose a missing conceptual prerequisite.
+        if node_errs and all(any(h in err_k for h in _HABIT_ERR_HINTS) for err_k in node_errs):
+            continue
+        # BFS up to depth 3
         queue = [(pid, 1) for pid in prereqs_of.get(wp.knowledge_node_id, [])]
         visited = {wp.knowledge_node_id}
         while queue:
@@ -184,8 +267,11 @@ def build_student_diagnosis_report(
             if not p_node:
                 continue
             p_mastery = mastery_by_node_id.get(pid)
+            p_eff = eff_mastery_by_node_id.get(pid)
             # Flag if prerequisite is confirmed weak (<75) OR directly adjacent and untested
-            if (p_mastery is not None and p_mastery < 75.0) or (p_mastery is None and depth == 1):
+            if (p_mastery is not None and p_mastery < 75.0 and pid not in conquered_nodes) or (
+                p_mastery is None and depth == 1
+            ):
                 pair = (wp.knowledge_node_id, pid)
                 if pair not in seen_pairs:
                     seen_pairs.add(pair)
@@ -211,12 +297,18 @@ def build_student_diagnosis_report(
                             suggestion=suggestion,
                         )
                     )
-            if depth < 2:
+            if depth < 3:
                 for grand_pid in prereqs_of.get(pid, []):
                     queue.append((grand_pid, depth + 1))
 
-    # Prioritize confirmed weak prerequisites first
-    root_causes.sort(key=lambda r: (r.root_mastery is None, r.root_mastery or 999.0))
+    # Prioritize confirmed weak prerequisites first, then lowest effective mastery & highest exam frequency
+    root_causes.sort(
+        key=lambda r: (
+            r.root_mastery is None,
+            eff_mastery_by_node_id.get(r.root_node_id, r.root_mastery or 999.0),
+            -card_freq_map.get(r.root_node_id, 0.75),
+        )
+    )
     root_causes = root_causes[:6]
 
     # Generate actionable study advice
@@ -260,13 +352,28 @@ def build_student_diagnosis_report(
     missed_rubric_steps: list[str] = []
 
     def _classify_stem_dimension(q: QuestionRecord) -> str:
-        text = f"{q.stem_latex or ''} {q.figure_desc or ''} {' '.join(l.knowledge_node.name for l in q.knowledge_links if l.knowledge_node)}"
-        err = q.error_type or ""
-        if any(k in text for k in ("新定义", "科技情境", "开放性", "结构不良", "实验创新", "跨学科", "可分数列", "再生制动", "电催化", "基因编辑", "生态修复", "若从下列", "任选一个")):
+        # Classify strictly by question-intrinsic attributes (NEVER by error_type) to avoid survivor/label bias!
+        node_names = " ".join(
+            f"{l.knowledge_node.module} {l.knowledge_node.name}"
+            for l in (q.knowledge_links or [])
+            if l.knowledge_node
+        )
+        text = f"{q.stem_latex or ''} {q.figure_desc or ''} {node_names}"
+        if any(
+            k in text
+            for k in (
+                "新定义", "科技情境", "开放性", "结构不良", "实验创新", "跨学科",
+                "可分数列", "再生制动", "电催化", "基因编辑", "生态修复", "若从下列", "任选一个", "请写出一个满足",
+            )
+        ):
             return "情境创新"
-        if q.question_type == "experiment" or q.figure_desc or any(k in text for k in ("实验", "图像", "曲线", "系谱", "电路", "探究", "装置")):
+        if (
+            q.question_type == "experiment"
+            or bool(q.figure_desc)
+            or any(k in text for k in ("实验", "图像", "曲线", "系谱", "电路", "探究", "装置", "游标卡尺", "打点计时器"))
+        ):
             return "实验图像"
-        if any(k in err for k in ("概念", "条件", "性质", "审题", "误判")) or (q.question_type == "choice" and not any(k in text for k in ("求", "计算", "解得"))):
+        if q.question_type == "choice" and not any(k in (q.stem_latex or "") for k in ("求", "计算", "解得", "等于多少", "大小为")):
             return "概念理解"
         if q.question_type == "fill" or any(k in text for k in ("模型", "公式", "定律", "守恒", "方程", "临界", "平衡")):
             return "模型公式"
@@ -302,17 +409,19 @@ def build_student_diagnosis_report(
         )
         prev_rate = rate
 
+    hard_transfer_ratios: list[float] = []
     for sub in reversed(submissions):
         for question in sub.questions:
             ratio = question.obtained_score / max(question.max_score, 0.1)
             dim = _classify_stem_dimension(question)
             dimensions[dim].append(ratio)
-            # Also track high-difficulty multi-step synthesis as innovation transfer proxy if no explicit innovation tag yet
-            if dim != "情境创新" and any(l.knowledge_node and l.knowledge_node.difficulty >= 4 for l in (question.knowledge_links or [])):
-                dimensions["情境创新"].append(ratio)
+            if dim != "情境创新" and any(
+                l.knowledge_node and l.knowledge_node.difficulty >= 4 for l in (question.knowledge_links or [])
+            ):
+                hard_transfer_ratios.append(ratio)
             if not question.is_correct:
                 lost = round(question.max_score - question.obtained_score, 2)
-                if question.error_type and any(k in question.error_type for k in ("计算", "审题", "单位", "漏", "符号", "书写", "规范", "粗心")):
+                if question.error_type and any(k in question.error_type for k in ("计算", "审题", "单位", "漏", "符号", "书写", "规范", "粗心", "格式", "精度")):
                     habit_errors[question.error_type] += 1
                     habit_lost_pts += lost
                 ev_hits = question.evidence.hits if question.evidence and question.evidence.hits else []
@@ -329,6 +438,10 @@ def build_student_diagnosis_report(
                         nodes=[l.knowledge_node.name for l in question.knowledge_links if l.knowledge_node],
                     )
                 )
+
+    # Only fall back to high-difficulty synthesis proxy when the student has zero explicit innovation questions
+    if not dimensions["情境创新"] and hard_transfer_ratios:
+        dimensions["情境创新"] = hard_transfer_ratios
 
     abilities_out = {k: round(sum(v) * 100 / len(v), 1) for k, v in dimensions.items() if v}
 
@@ -482,7 +595,7 @@ def build_student_diagnosis_report(
             if not any(wp.name in x for x in intervention_order):
                 intervention_order.append(f"主攻突破：{wp.name} ({wp.mastery_score:.0f}%)")
         teacher_nar = {
-            "headline": f"IRT-2PL 能力值 {cognitive_summary.get('ability_score', 50)} 分（{cognitive_summary.get('ability_level', '中等')}），预计攻克 Top3 薄弱点可提分 +{cognitive_summary.get('potential_gain', 0)} 分。",
+            "headline": f"IRT-3PL 能力值 {cognitive_summary.get('ability_score', 50)} 分（{cognitive_summary.get('ability_level', '中等')}），预计攻克 Top3 薄弱点可提分 +{cognitive_summary.get('potential_gain', 0)} 分。",
             "intervention_order": intervention_order,
             "teaching_focus": (
                 f"课堂/1对1优先讲评「{top_wp.name}」，结合学生高频错因「{top_wp.top_error_type or '综合应用'}」安排分层变式巩固。"

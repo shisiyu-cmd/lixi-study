@@ -27,7 +27,7 @@ from app.api.deps import (
 from app.api.roster import add_student, guardians
 from app.api.common import _build_user_profile, _serialize_submission
 from app.services.diagnosis.mastery import recompute_student_mastery, _is_countable_submission
-from app.services.fsrs import estimate_mistake_fsrs
+from app.services.fsrs import Rating, estimate_mistake_fsrs, schedule_mistake_review
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import create_access_token, hash_password, verify_password
@@ -440,6 +440,10 @@ def mistakes(
                 due=due,
                 node_difficulty=diff_by_qid.get(q.id, 3),
                 retry_failures=fail_counts.get(q.id, 0),
+                stored_stability=record.stability if record else None,
+                stored_difficulty=record.difficulty if record else None,
+                last_reviewed=record.last_reviewed if record else None,
+                lapses=record.lapses if record else 0,
             )
             items.append(
                 dict(
@@ -462,8 +466,17 @@ def mistakes(
     return sorted(items, key=lambda i: (i["due"] or date.max, i["retrievability"]))
 
 
+class PracticeFeedback(BaseModel):
+    rating: Rating = "good"
+
+
 @router.post("/questions/{qid}/practice")
-def reviewed(qid: int, user=Depends(get_current_user), db: Session = Depends(get_db)):
+def reviewed(
+    qid: int,
+    payload: PracticeFeedback | None = None,
+    user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     q = own_question(db, user, qid)
     record = db.get(Review, qid)
     if not record:
@@ -473,15 +486,30 @@ def reviewed(qid: int, user=Depends(get_current_user), db: Session = Depends(get
         raise HTTPException(409, "该题今天无需复习")
     node_diff = max((lnk.knowledge_node.difficulty for lnk in q.knowledge_links if lnk.knowledge_node), default=3)
     fails = db.query(RetryLog).filter_by(question_id=qid, correct=False).count()
+    rating: Rating = payload.rating if payload else "good"
     fsrs = estimate_mistake_fsrs(
         step=record.step,
         exam_date=q.submission.exam.exam_date,
         due=record.due,
         node_difficulty=node_diff,
         retry_failures=fails,
+        stored_stability=record.stability,
+        stored_difficulty=record.difficulty,
+        last_reviewed=record.last_reviewed,
+        lapses=record.lapses or 0,
     )
-    record.step += 1
-    record.due = date.today() + timedelta(days=fsrs.next_interval_days) if record.step < 4 else None
+    upd = schedule_mistake_review(
+        fsrs,
+        rating=rating,
+        step=record.step,
+        lapses=record.lapses or 0,
+    )
+    record.step = upd.next_step
+    record.stability = upd.stability_days
+    record.difficulty = upd.difficulty
+    record.lapses = upd.next_lapses
+    record.last_reviewed = date.today()
+    record.due = upd.next_due
     db.commit()
     return record.due
 

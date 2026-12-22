@@ -185,10 +185,14 @@ def upload_and_parse_exam(
             db.flush()
             if q.rubric or q.box or q.red_score is not None:
                 db.add(Evidence(question_id=qr.id, hits=q.rubric, box=q.box, page=q.page, red_score=q.red_score))
-            for code in q.knowledge_codes:
-                node = node_by_code.get(code)
-                if node:
-                    db.add(QuestionKnowledgeLink(question_record_id=qr.id, knowledge_node_id=node.id, weight=1.0))
+            valid_link_nodes = [node_by_code[c] for c in q.knowledge_codes if c in node_by_code]
+            link_weights = (
+                [1.0] if len(valid_link_nodes) == 1
+                else [0.7, 0.3] if len(valid_link_nodes) == 2
+                else [0.6] + [round(0.4 / max(1, len(valid_link_nodes) - 1), 3)] * (len(valid_link_nodes) - 1)
+            )
+            for node, lw in zip(valid_link_nodes, link_weights):
+                db.add(QuestionKnowledgeLink(question_record_id=qr.id, knowledge_node_id=node.id, weight=lw))
 
         db.commit()
     except Exception:
@@ -392,10 +396,16 @@ def review_submission(
             qr.teacher_verified = True
             confirmed_ids.append(qr.id)
 
-        # Replace knowledge links
+        # Replace knowledge links (preserving ordered primary/secondary weights)
         db.query(QuestionKnowledgeLink).filter(QuestionKnowledgeLink.question_record_id == qr.id).delete()
-        for nid in set(item.knowledge_node_ids):
-            db.add(QuestionKnowledgeLink(question_record_id=qr.id, knowledge_node_id=nid, weight=1.0))
+        ordered_nids = list(dict.fromkeys(item.knowledge_node_ids))
+        rev_weights = (
+            [1.0] if len(ordered_nids) == 1
+            else [0.7, 0.3] if len(ordered_nids) == 2
+            else [0.6] + [round(0.4 / max(1, len(ordered_nids) - 1), 3)] * (len(ordered_nids) - 1)
+        )
+        for nid, lw in zip(ordered_nids, rev_weights):
+            db.add(QuestionKnowledgeLink(question_record_id=qr.id, knowledge_node_id=nid, weight=lw))
 
     sub.total_obtained = round(sum(q.obtained_score for q in sub.questions), 2)
     sub.total_max = round(sum(q.max_score for q in sub.questions), 2)

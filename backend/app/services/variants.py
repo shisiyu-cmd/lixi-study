@@ -293,32 +293,194 @@ def _scale_sub_questions(subs: list[dict], target_points: int | None) -> list[di
     return subs
 
 
+_UNIT_CN_MAP = (
+    ("米/秒²", "m/s^2"),
+    ("米/秒^2", "m/s^2"),
+    ("米/秒", "m/s"),
+    ("千米/时", "km/h"),
+    ("千米/小时", "km/h"),
+    ("公里/小时", "km/h"),
+    ("克/立方厘米", "g/cm^3"),
+    ("千克/立方米", "kg/m^3"),
+    ("摩尔/升", "mol/L"),
+    ("千焦/摩尔", "kJ/mol"),
+    ("焦/千克", "J/kg"),
+    ("立方厘米", "cm^3"),
+    ("立方米", "m^3"),
+    ("平方厘米", "cm^2"),
+    ("平方米", "m^2"),
+    ("毫秒", "ms"),
+    ("毫升", "mL"),
+    ("毫米", "mm"),
+    ("厘米", "cm"),
+    ("分米", "dm"),
+    ("千米", "km"),
+    ("千克", "kg"),
+    ("毫克", "mg"),
+    ("分钟", "min"),
+    ("小时", "h"),
+    ("千帕", "kPa"),
+    ("千瓦", "kW"),
+    ("千焦", "kJ"),
+    ("千欧", "kohm"),
+    ("兆欧", "Mohm"),
+    ("毫安", "mA"),
+    ("毫伏", "mV"),
+    ("微法", "uF"),
+    ("微米", "um"),
+    ("纳米", "nm"),
+    ("米", "m"),
+    ("秒", "s"),
+    ("克", "g"),
+    ("牛", "N"),
+    ("焦", "J"),
+    ("瓦", "W"),
+    ("伏", "V"),
+    ("安", "A"),
+    ("欧", "ohm"),
+    ("帕", "Pa"),
+    ("升", "L"),
+    ("度", "degree"),
+)
+
+_UNIT_EXPR_RE = re.compile(
+    r"^(?P<num>.+?)\s*(?P<unit>(?:[A-Za-zΩμ℃°]+(?:[·*/][A-Za-zΩμ℃°]+)*(?:\^?-?[1-3])?)+)$"
+)
+
+
+def _normalize_unit_str(raw_unit: str) -> str:
+    u = (raw_unit or "").strip()
+    if not u:
+        return ""
+    u = (
+        u.replace("²", "^2")
+        .replace("³", "^3")
+        .replace("⁻¹", "^-1")
+        .replace("⁻²", "^-2")
+        .replace("⁻³", "^-3")
+        .replace("−", "-")
+        .replace("·", "*")
+        .replace("⋅", "*")
+        .replace("×", "*")
+    )
+    for cn, en in _UNIT_CN_MAP:
+        if cn in u:
+            u = u.replace(cn, en)
+    u = (
+        u.replace("kΩ", "kohm")
+        .replace("MΩ", "Mohm")
+        .replace("Ω", "ohm")
+        .replace("μ", "u")
+        .replace("℃", "degC")
+        .replace("°C", "degC")
+        .replace("°", "degree")
+    )
+    # Normalize negative exponents like m*s^-1 -> m/s, mol*L^-1 -> mol/L
+    u = re.sub(r"\*([A-Za-z]+)\^-1\b", r"/\1", u)
+    u = re.sub(r"\*([A-Za-z]+)\^-([23])\b", r"/\1^\2", u)
+    return u.strip()
+
+
+def _split_value_and_unit(raw: str) -> tuple[str, str]:
+    text = (raw or "").strip()
+    if not text:
+        return "", ""
+    # Normalize Unicode superscript exponents on unit tails before regex matching (e.g. m/s², mol·L⁻¹)
+    probe = (
+        text.replace("²", "^2")
+        .replace("³", "^3")
+        .replace("⁻¹", "^-1")
+        .replace("⁻²", "^-2")
+        .replace("⁻³", "^-3")
+    )
+    # Replace Chinese unit suffixes before regex matching
+    for cn, en in _UNIT_CN_MAP:
+        if probe.endswith(cn):
+            head = probe[: -len(cn)].strip()
+            if head:
+                return head, en
+    # Handle trailing Ω / ℃ / ° directly
+    for sym, en in (("kΩ", "kohm"), ("MΩ", "Mohm"), ("Ω", "ohm"), ("℃", "degC"), ("°C", "degC"), ("°", "degree")):
+        if probe.endswith(sym):
+            head = probe[: -len(sym)].strip()
+            if head:
+                return head, en
+    m = _UNIT_EXPR_RE.fullmatch(probe)
+    if not m:
+        return text, ""
+    num_part, unit_part = m.group("num").strip(), m.group("unit").strip()
+    # Guard against matching scientific notation 'e'/'E' or 'pi' or 'sqrt' as a unit
+    low_u = unit_part.lower()
+    if low_u in ("pi", "sqrt", "e") or re.fullmatch(r"e[+-]?\d+", low_u):
+        return text, ""
+    if num_part.endswith(("e", "E")) and re.fullmatch(r"[+-]?\d+", unit_part):
+        return text, ""
+    return num_part, unit_part
+
+
+def _expand_latex_frac_and_sqrt(s: str) -> str:
+    # Iteratively expand nested \frac{a}{b} and \sqrt{a} safely (max 6 passes)
+    for _ in range(6):
+        prev = s
+        s = re.sub(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", r"((\1)/(\2))", s)
+        s = re.sub(r"\\sqrt\{([^{}]+)\}", r"sqrt(\1)", s)
+        if s == prev:
+            break
+    # Handle Unicode √3, √(2+1), √12.5
+    s = re.sub(r"√\(([^()]+)\)", r"sqrt(\1)", s)
+    s = re.sub(r"√(\d+(?:\.\d+)?)", r"sqrt(\1)", s)
+    return s
+
+
 def value(s):
     # No eval/sympify on input. Limit expression size, nesting, and powers.
-    if len(s) > 80:
+    raw = ("" if s is None else str(s)).strip()
+    if not raw or len(raw) > 100:
         raise ValueError
-    s = s.strip().replace("^", "**").replace("×", "*").replace("÷", "/").replace("−", "-")
-    s = re.sub(r"\\sqrt\{(\d+)\}", r"sqrt(\1)", s)
-    s = re.sub(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", r"(\1)/(\2)", s)
-    if not re.fullmatch(r"(?:sqrt|[0-9.+*/() -])+", s):
+    raw = raw.strip("$").strip()
+    raw = raw.replace(r"\left", "").replace(r"\right", "")
+    raw = raw.replace(r"\times", "*").replace(r"\cdot", "*").replace(r"\div", "/")
+    raw = raw.replace(r"\pi", "pi").replace("π", "pi")
+    raw = raw.replace("²", "^2").replace("³", "^3")
+    raw = raw.replace("⁻¹", "^(-1)").replace("⁻²", "^(-2)").replace("⁻³", "^(-3)")
+    raw = raw.replace("×", "*").replace("·", "*").replace("⋅", "*").replace("÷", "/").replace("−", "-").replace("–", "-")
+    # Normalize LaTeX brace exponents like 10^{-6} -> 10**(-6)
+    raw = re.sub(r"\^\{([^{}]+)\}", r"**(\1)", raw)
+    raw = raw.replace("^", "**")
+    raw = _expand_latex_frac_and_sqrt(raw)
+    # Normalize scientific notation like 1.5e-3 or 2E+4 -> (1.5*10**(-3))
+    raw = re.sub(
+        r"(?<![A-Za-z_])(\d+(?:\.\d+)?)[eE]([+-]?\d+)",
+        r"(\1*10**(\2))",
+        raw,
+    )
+    # Insert implicit multiplication: 2sqrt(3) -> 2*sqrt(3), 3pi -> 3*pi, 2(3) -> 2*(3), )( -> )*(
+    raw = re.sub(r"(?<=[0-9)])(?=(?:sqrt|pi|\())", "*", raw)
+    raw = re.sub(r"(?<=pi)(?=[0-9(])", "*", raw)
+    if not re.fullmatch(r"(?:sqrt|pi|[0-9.+*/() -])+", raw):
         raise ValueError
-    tree = ast.parse(s, mode="eval")
-    if len(list(ast.walk(tree))) > 32:
+    tree = ast.parse(raw, mode="eval")
+    if len(list(ast.walk(tree))) > 48:
         raise ValueError
 
     def visit(n):
-        if isinstance(n, ast.Constant) and type(n.value) in (float, int) and abs(n.value) < 1e12:
+        if isinstance(n, ast.Constant) and type(n.value) in (float, int) and abs(n.value) < 1e15:
             return sp.Rational(str(n.value))
-        if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.USub):
-            return -visit(n.operand)
+        if isinstance(n, ast.Name) and n.id == "pi":
+            return sp.pi
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.USub, ast.UAdd)):
+            v = visit(n.operand)
+            return -v if isinstance(n.op, ast.USub) else v
         if (
             isinstance(n, ast.Call)
             and isinstance(n.func, ast.Name)
             and n.func.id == "sqrt"
             and len(n.args) == 1
         ):
-            if isinstance(n.args[0], ast.Constant):
-                return sp.sqrt(visit(n.args[0]))
+            arg = visit(n.args[0])
+            if arg.is_real and float(arg.evalf()) >= 0:
+                return sp.sqrt(arg)
+            raise ValueError
         if isinstance(n, ast.BinOp):
             a, b = visit(n.left), visit(n.right)
             if isinstance(n.op, ast.Add):
@@ -331,11 +493,15 @@ def value(s):
                 return a / b
             if (
                 isinstance(n.op, ast.Pow)
-                and isinstance(n.right, ast.Constant)
                 and b.is_Integer
-                and 0 <= b <= 6
+                and -12 <= int(b) <= 12
                 and not any(isinstance(nested, ast.Pow) for nested in ast.walk(n.left))
             ):
+                if a == 0 and int(b) <= 0:
+                    raise ValueError
+                # Guard huge base^exponent blowups
+                if int(b) > 6 and abs(float(a.evalf())) > 100:
+                    raise ValueError
                 return a**b
         raise ValueError
 
@@ -347,14 +513,58 @@ def units():
     return pint.UnitRegistry()
 
 
-def equal(answer, expected, unit=""):
+def _unit_conversion_factor(supplied_unit: str, target_unit: str) -> sp.Rational:
+    su = _normalize_unit_str(supplied_unit)
+    tu = _normalize_unit_str(target_unit)
+    if not su or not tu or su == tu:
+        return sp.Integer(1)
+    # Special-case offset units like degC (same scale if identical)
+    if su == "degC" and tu == "degC":
+        return sp.Integer(1)
+    q = units().Quantity(1, su).to(tu)
+    # Use exact rational approximation (e.g., 1 km/h -> 5/18 m/s) so exact symbolic checks stay exact
+    return sp.nsimplify(float(q.magnitude), tolerance=1e-9, rational=True)
+
+
+def _parse_answer_with_unit(raw: str, target_unit: str = "") -> tuple[sp.Expr, str, sp.Rational]:
+    """Parse numeric string with optional trailing unit, converting to target_unit when present."""
+    num_part, supplied = _split_value_and_unit(raw)
+    tu = _normalize_unit_str(target_unit)
+    if supplied:
+        su = _normalize_unit_str(supplied)
+        if tu:
+            factor = _unit_conversion_factor(su, tu)
+            return value(num_part), su, factor
+        # No explicit target_unit: check if unit is valid pint unit, else parse whole string
+        try:
+            units().Unit(su)
+            return value(num_part), su, sp.Integer(1)
+        except Exception:
+            pass
+    return value(raw), "", sp.Integer(1)
+
+
+def equal(answer, expected, unit="", rel_tol: float = 0.0, abs_tol: float = 0.0):
     try:
-        m = re.fullmatch(r"(.+?)([a-zA-Z]+(?:[/*][a-zA-Z]+)?(?:\^[23])?)", answer.strip())
-        factor = 1
-        if m and unit:
-            answer, supplied = m.groups()
-            factor = sp.Rational(str(units().Quantity(1, supplied).to(unit).magnitude))
-        return bool(sp.simplify(value(answer) * factor - value(str(expected))) == 0)
+        ans_str = ("" if answer is None else str(answer)).strip()
+        exp_str = ("" if expected is None else str(expected)).strip()
+        if not ans_str or not exp_str:
+            return False
+        exp_num_part, exp_inline_unit = _split_value_and_unit(exp_str)
+        effective_unit = _normalize_unit_str(unit) or _normalize_unit_str(exp_inline_unit)
+        exp_val = value(exp_num_part) if exp_inline_unit and not unit else value(exp_str)
+        ans_val, supplied_unit, factor = _parse_answer_with_unit(ans_str, effective_unit)
+        # If expected had an explicit inline unit and student gave a different unit without target unit
+        if exp_inline_unit and not unit and supplied_unit:
+            factor = _unit_conversion_factor(supplied_unit, effective_unit)
+        diff = sp.simplify(ans_val * factor - exp_val)
+        if diff == 0:
+            return True
+        if rel_tol > 0 or abs_tol > 0:
+            a_f = float((ans_val * factor).evalf())
+            e_f = float(exp_val.evalf())
+            return abs(a_f - e_f) <= max(abs_tol, rel_tol * abs(e_f))
+        return False
     except (
         SyntaxError,
         ValueError,
@@ -365,6 +575,65 @@ def equal(answer, expected, unit=""):
         KeyError,
     ):
         return False
+
+
+def diagnose_numeric_error(answer: str, expected, unit: str = "") -> tuple[str, str]:
+    """Classify WHY a numeric answer missed so diagnostics get actionable STEM error types."""
+    ans_str = ("" if answer is None else str(answer)).strip()
+    exp_str = ("" if expected is None else str(expected)).strip()
+    if not ans_str:
+        return "未作答/时间不足", "未作答"
+    exp_num_part, exp_inline_unit = _split_value_and_unit(exp_str)
+    effective_unit = _normalize_unit_str(unit) or _normalize_unit_str(exp_inline_unit)
+    try:
+        exp_val = value(exp_num_part) if exp_inline_unit and not unit else value(exp_str)
+    except Exception:
+        return "计算失误", "答案不符"
+
+    # Check if student wrote an incompatible unit with a valid numeric part
+    num_part, supplied = _split_value_and_unit(ans_str)
+    if supplied and effective_unit:
+        num_valid = False
+        num_val = None
+        try:
+            num_val = value(num_part)
+            num_valid = True
+        except Exception:
+            num_valid = False
+        if num_valid:
+            try:
+                _unit_conversion_factor(supplied, effective_unit)
+            except Exception:
+                try:
+                    if num_val is not None and sp.simplify(num_val - exp_val) == 0:
+                        return "单位换算疏漏", f"数值正确但单位「{supplied}」与要求单位「{unit or effective_unit}」量纲不匹配"
+                except Exception:
+                    pass
+                return "单位换算疏漏", f"单位「{supplied}」格式或量纲有误（应为 {unit or effective_unit}）"
+
+    try:
+        ans_val, _su, factor = _parse_answer_with_unit(ans_str, effective_unit)
+        a_f = float((ans_val * factor).evalf())
+        e_f = float(exp_val.evalf())
+    except Exception:
+        return "作答格式不规范", "书写格式无法解析（请填写规范数字、分数或科学计数法）"
+
+    if e_f != 0 and abs(a_f + e_f) <= max(1e-6, 1e-4 * abs(e_f)):
+        return "符号错误", "正负号相反，请检查方向约定与符号变形"
+
+    if e_f != 0 and a_f != 0:
+        ratio = abs(a_f / e_f)
+        # Order of magnitude or common unit-factor errors (10^k, 3.6, 60, 1000)
+        for mult in (10, 100, 1000, 1e4, 1e5, 1e6, 3.6, 60, 3600):
+            if abs(ratio - mult) / mult < 1e-3 or abs(ratio - 1.0 / mult) * mult < 1e-3:
+                return "单位换算疏漏", "结果相差常见数量级或单位换算倍率，请核对单位换算"
+        for factor_k in (2.0, 0.5, float(sp.pi.evalf()), 1.0 / float(sp.pi.evalf())):
+            if abs(ratio - factor_k) / factor_k < 1e-3:
+                return "公式系数遗漏", "结果与标准值相差 2 倍或 π 倍，请核查公式系数（如 1/2、2π）"
+        if abs(a_f - e_f) <= 0.03 * abs(e_f):
+            return "精度/近似处理偏差", "结果接近标准值，请检查近似位数或保留精确分数/根式"
+
+    return "计算失误", "数值结果与标准答案不符"
 
 
 # Book order is local to each stage and subject. a,b are positive integers.

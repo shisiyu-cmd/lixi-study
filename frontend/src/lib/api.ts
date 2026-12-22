@@ -425,9 +425,10 @@ export const api = {
     fd.append('file', file)
     return request<{
       provider: string
+      auto_graded?: boolean
       student_steps_summary: string
-      hits: { name: string; points: number; status: 'hit' | 'partial' | 'miss'; evidence: string }[]
-      earned_score: number
+      hits: { name: string; points: number; status: 'hit' | 'partial' | 'miss' | 'pending'; evidence: string }[]
+      earned_score: number | null
       max_score: number
       coaching_tip: string
     }>(`/api/v1/papers/${pid}/grade-step-photo`, { method: 'POST', body: fd })

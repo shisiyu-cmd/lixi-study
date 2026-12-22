@@ -16,7 +16,12 @@ W, H = 1240, 1754
 CORNERS = [(70, 70), (1170, 70), (1170, 1684), (70, 1684)]
 
 
-def centers(i):
+def centers(i, total: int = 20):
+    if total > 20:
+        col = i // 20
+        row = i % 20
+        base_x = 195 if col == 0 else 710
+        return [(base_x + 92 * j, 460 + 55 * row) for j in range(4)]
     return [(325 + 185 * j, 460 + 55 * i) for j in range(4)]
 
 
@@ -31,13 +36,27 @@ def card(paper, sid):
     draw.text((150, 155), f"SID   {sid}", font=font, fill=0)
     draw.text((150, 225), f"PAPER    {paper.id}", font=font, fill=0)
     draw.text((150, 295), "NAME    ___________________", font=font, fill=0)
-    for j, (x, _) in enumerate(centers(0)):
-        draw.text((x, 385), "ABCD"[j], font=font, fill=0, anchor="mm")
-    for i in range(len(paper.items)):
-        y = centers(i)[0][1]
-        draw.text((160, y), str(i + 1), font=font, fill=0, anchor="mm")
-        for x, _ in centers(i):
-            draw.ellipse((x - 19, y - 19, x + 19, y + 19), outline=0, width=3)
+    total = len(paper.items)
+    if total > 20:
+        for col in range(2):
+            for j, (x, _) in enumerate(centers(col * 20, total=total)):
+                draw.text((x, 385), "ABCD"[j], font=font, fill=0, anchor="mm")
+        for i in range(min(total, 40)):
+            col = i // 20
+            pts = centers(i, total=total)
+            y = pts[0][1]
+            label_x = 120 if col == 0 else 635
+            draw.text((label_x, y), str(i + 1), font=font, fill=0, anchor="mm")
+            for x, _ in pts:
+                draw.ellipse((x - 17, y - 17, x + 17, y + 17), outline=0, width=3)
+    else:
+        for j, (x, _) in enumerate(centers(0, total=total)):
+            draw.text((x, 385), "ABCD"[j], font=font, fill=0, anchor="mm")
+        for i in range(total):
+            y = centers(i, total=total)[0][1]
+            draw.text((160, y), str(i + 1), font=font, fill=0, anchor="mm")
+            for x, _ in centers(i, total=total):
+                draw.ellipse((x - 19, y - 19, x + 19, y + 19), outline=0, width=3)
     return img
 
 
@@ -57,11 +76,7 @@ def _decode_qr_robust(crop: np.ndarray) -> str:
     return ""
 
 
-def scan(data):
-    """
-    Perspective-align A4 OMR sheet and detect bubble marks using local row-adaptive contrast
-    thresholding so real phone photos under dim/uneven lighting scan reliably.
-    """
+def _align_and_decode_token(data: bytes) -> tuple[str, np.ndarray]:
     img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
     if img is None:
         raise ValueError("无效图片")
@@ -88,21 +103,36 @@ def scan(data):
     token = _decode_qr_robust(crop)
     if not token:
         raise ValueError("二维码模糊，请将纸张竖向正放")
+    return token, aligned
 
-    # Local row-adaptive thresholding + OMRChecker-inspired global bimodal largest-gap clustering
-    bg_x_strips = [(220, 275), (400, 445), (585, 630), (770, 815), (955, 1020)]
+
+def read_bubbles(
+    aligned: np.ndarray,
+    *,
+    total: int = 20,
+    multi_choice_indices: set[int] | None = None,
+) -> tuple[list[str], list[float]]:
+    """Read OMR bubbles from a perspective-aligned sheet, supporting up to 40 items and multi-choice questions."""
+    n = max(1, min(40, int(total)))
+    multi_set = multi_choice_indices or set()
+    two_col = n > 20
+    bg_x_strips_1col = [(220, 275), (400, 445), (585, 630), (770, 815), (955, 1020)]
+    bg_x_strips_2col = {
+        0: [(145, 168), (520, 565)],
+        1: [(565, 600), (1035, 1090)],
+    }
+    patch_r = 9 if two_col else 10
     row_densities: list[list[float]] = []
-    for i in range(20):
-        row_centers = centers(i)
+    for i in range(n):
+        row_centers = centers(i, total=n)
         cy = row_centers[0][1]
-        bg_samples = np.concatenate(
-            [aligned[cy - 12 : cy + 12, x0:x1].ravel() for x0, x1 in bg_x_strips]
-        )
+        strips = bg_x_strips_2col[i // 20] if two_col else bg_x_strips_1col
+        bg_samples = np.concatenate([aligned[cy - 12 : cy + 12, x0:x1].ravel() for x0, x1 in strips])
         bg_level = float(np.percentile(bg_samples, 75))
         ink_cutoff = min(bg_level * 0.72, bg_level - 26.0)
         density = []
         for x, y in row_centers:
-            patch = aligned[y - 10 : y + 10, x - 10 : x + 10]
+            patch = aligned[y - patch_r : y + patch_r, x - patch_r : x + patch_r]
             density.append(float(np.mean(patch < ink_cutoff)))
         row_densities.append(density)
 
@@ -120,12 +150,30 @@ def scan(data):
             hit_thresh = max(0.28, min(0.50, best_mid))
 
     answers, confidence = [], []
-    for density in row_densities:
+    for idx, density in enumerate(row_densities):
         hit = [j for j, v in enumerate(density) if v > hit_thresh]
-        ambiguous = len(hit) > 1 or any(0.15 <= v <= hit_thresh for v in density)
+        has_mid_gray = any(0.15 <= v <= hit_thresh for v in density)
+        is_multi = idx in multi_set
+        ambiguous = has_mid_gray or (not is_multi and len(hit) > 1) or (is_multi and len(hit) == 0)
         answers.append("".join("ABCD"[j] for j in hit))
         confidence.append(0.45 if ambiguous else 0.99)
+    return answers, confidence
+
+
+def scan(data, *, total: int = 20, multi_choice_indices: set[int] | None = None):
+    """
+    Perspective-align A4 OMR sheet and detect bubble marks using local row-adaptive contrast
+    thresholding so real phone photos under dim/uneven lighting scan reliably.
+    """
+    token, aligned = _align_and_decode_token(data)
+    answers, confidence = read_bubbles(aligned, total=total, multi_choice_indices=multi_choice_indices)
     return token, answers, confidence, cv2.imencode(".jpg", aligned)[1].tobytes()
+
+
+def scan_aligned(data):
+    """Align sheet and decode QR token once so callers can look up paper item count & multi-choice indices."""
+    token, aligned = _align_and_decode_token(data)
+    return token, aligned, cv2.imencode(".jpg", aligned)[1].tobytes()
 
 
 def question_title(i, item, *, show_tier: bool = False):
