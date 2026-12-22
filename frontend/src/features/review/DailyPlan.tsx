@@ -63,7 +63,7 @@ export function DailyPlan({
       <div className="flex flex-wrap items-center gap-2.5 justify-between">
         <h2>{goal ? '今日计划 · 20 分钟' : '阶段进展'}</h2>
         <Hint>
-          到期 {data.due} 题　已攻克 {data.passed.length} 项
+          到期 {data.due} 题　近期连对 {data.passed.length} 项
         </Hint>
       </div>
       {goal && (
@@ -122,7 +122,7 @@ export function DailyPlan({
         </details>
       )}
       {!!data.passed.length && (
-        <p className="achievement text-teal-700">已攻克　{data.passed.map((k) => k.name).join('、')}</p>
+        <p className="achievement text-teal-700">{data.passed.map((k) => k.name + '（' + k.state + '）').join('、')}</p>
       )}
     </Card>
   )

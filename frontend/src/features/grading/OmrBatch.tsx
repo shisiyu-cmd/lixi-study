@@ -74,9 +74,9 @@ export function OmrBatch({ changed }: { changed: () => void }) {
           按题复核
         </Button>
       </div>
-      <Hint>选择出卷中心生成的单选答题卡照片，竖向正放，保留二维码和四角黑块。每次最多 100 张。</Hint>
+      <Hint>上传出卷中心生成的 OMR 识别卡照片。每张支持 1 至 40 道四选项单选或多选题。竖向正放，保留二维码和四角黑块。每次最多 100 张。</Hint>
       <FileDrop
-        label="上传单选答题卡"
+        label="上传 OMR 识别卡"
         accept="image/png,image/jpeg,image/webp"
         choose={upload}
         disabled={busy || reviewLoading}

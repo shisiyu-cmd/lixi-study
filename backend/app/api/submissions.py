@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Uploa
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, joinedload
 
-from app.api.common import _parse_or_error, _serialize_submission, question_totals, reserve_vision, validate_upload_content
+from app.api.common import _parse_or_error, _serialize_submission, question_totals, require_complete_scan, reserve_vision, validate_upload_content
 from app.api.deps import allowed, assert_student_access, get_active_teacher_tenant, get_current_user, readable_submission
 from app.core.config import get_settings
 from app.core.database import get_db
@@ -30,7 +30,7 @@ from app.models.learning import Evidence, Event, Share
 from app.schemas.schemas import SubmissionListItem, SubmissionOut, SubmissionReviewRequest
 from app.services.audit import record_audit
 from app.services.diagnosis.engine import recompute_student_mastery
-from app.services.parser.vision_parser import preprocess_uploaded_files
+from app.services.parser.vision_parser import PageLimitError, preprocess_uploaded_files
 
 router = APIRouter(prefix="/api/v1")
 
@@ -101,6 +101,8 @@ def upload_and_parse_exam(
         if saved_raw_paths:
             try:
                 processed_images = preprocess_uploaded_files(saved_raw_paths, proc_dir)
+            except PageLimitError as exc:
+                raise HTTPException(422, str(exc)) from exc
             except Exception:
                 raise HTTPException(422, "试卷文件损坏或格式不符")
         if not demo_mode and not processed_images:
@@ -130,9 +132,7 @@ def upload_and_parse_exam(
             model_override=tenant.vision_model if tenant else None,
             force_demo=demo_mode,
         )
-
-        if not demo_mode and parsed.parser_provider.startswith("demo"):
-            raise HTTPException(502, "识别失败，未写入模拟成绩")
+        require_complete_scan(parsed, demo_mode)
 
         exam = Exam(
             tenant_id=student.tenant_id,
@@ -185,7 +185,7 @@ def upload_and_parse_exam(
             db.flush()
             if q.rubric or q.box or q.red_score is not None:
                 db.add(Evidence(question_id=qr.id, hits=q.rubric, box=q.box, page=q.page, red_score=q.red_score))
-            valid_link_nodes = [node_by_code[c] for c in q.knowledge_codes if c in node_by_code]
+            valid_link_nodes = [node_by_code[c] for c in dict.fromkeys(q.knowledge_codes) if c in node_by_code]
             link_weights = (
                 [1.0] if len(valid_link_nodes) == 1
                 else [0.7, 0.3] if len(valid_link_nodes) == 2

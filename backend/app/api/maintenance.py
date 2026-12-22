@@ -157,6 +157,40 @@ def _tenant_upload_stats(db: Session, tenant_id: int, upload_root: Path) -> tupl
     return len(seen), total
 
 
+def _unscoped_events(conn: sqlite3.Connection, tenant_id: int):
+    """Actors can teach or care for children in several spaces. Check each event's target."""
+    students = {r[0] for r in conn.execute("SELECT id FROM students WHERE tenant_id=?", (tenant_id,))}
+    questions = {r[0] for r in conn.execute(
+        "SELECT q.id FROM question_records q JOIN exam_submissions s ON s.id=q.submission_id WHERE s.tenant_id=?",
+        (tenant_id,),
+    )}
+    for rowid, kind, raw in conn.execute("SELECT id, kind, data FROM learning_events"):
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            data = None
+        if isinstance(data, dict) and data.get("tenant", tenant_id) == tenant_id:
+            if kind in ("enrollment", "claim") and type(data.get("student")) is int and data["student"] in students:
+                continue
+            if kind == "review" and type(data.get("question")) is int and data["question"] in questions:
+                continue
+            if kind == "handoff" and data.get("tenant") == tenant_id:
+                continue
+        # Global identity merges and unknown event types cannot establish local ownership.
+        yield rowid
+
+
+def _snapshot_issues(conn: sqlite3.Connection, tenant_id: int) -> list[str]:
+    issues = []
+    if conn.execute("PRAGMA foreign_key_check").fetchone():
+        issues.append("数据库快照存在失效外键引用")
+    if conn.execute("SELECT id FROM tenants").fetchall() != [(tenant_id,)]:
+        issues.append("数据库快照教学空间不匹配")
+    if next(_unscoped_events(conn, tenant_id), None) is not None:
+        issues.append("数据库快照存在无法确认教学空间的事件")
+    return issues
+
+
 def _prune_backup_db_to_tenant(conn: sqlite3.Connection, tenant_id: int) -> None:
     """Strictly remove all rows belonging to other tenants so a tenant backup contains zero cross-tenant data."""
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
@@ -214,20 +248,27 @@ def _prune_backup_db_to_tenant(conn: sqlite3.Connection, tenant_id: int) -> None
     _delete("score_appeals", "question_id NOT IN (SELECT id FROM question_records)")
     _delete("student_identities", "sid NOT IN (SELECT sid FROM enrollments)")
 
-    # 3. Retain ONLY user accounts referenced by this tenant's memberships, guardians, or enrolled students
-    user_sources: list[str] = []
-    if "tenant_memberships" in tables:
-        user_sources.append("SELECT user_id FROM tenant_memberships WHERE user_id IS NOT NULL")
-    if "student_parent_links" in tables:
-        user_sources.append("SELECT parent_user_id FROM student_parent_links WHERE parent_user_id IS NOT NULL")
-    if "student_identities" in tables:
-        user_sources.append("SELECT user_id FROM student_identities WHERE user_id IS NOT NULL")
-    if user_sources:
-        keep_users_sql = " UNION ".join(user_sources)
-        _delete("users", f"id NOT IN ({keep_users_sql})")
-        _delete("teacher_profiles", f"user_id NOT IN ({keep_users_sql})")
-        _delete("account_closures", f"user_id NOT IN ({keep_users_sql})")
-        _delete("learning_events", f"actor NOT IN ({keep_users_sql})")
+    foreign_events = list(_unscoped_events(conn, tid))
+    conn.executemany("DELETE FROM learning_events WHERE id = ?", [(i,) for i in foreign_events])
+
+    # Only follow account references in retained records. Pending applications
+    # have an applicant before a guardian link exists. Do not pull in other
+    # profiles or closure requests merely because a user applied to a class.
+    user_sources = []
+    for table in tables - {"account_closures", "teacher_profiles", "learning_events"}:
+        if not table.isidentifier():
+            continue
+        for fk in conn.execute(f'PRAGMA foreign_key_list("{table}")'):
+            col = fk[3]
+            if fk[2] == "users" and col.isidentifier():
+                user_sources.append(f'SELECT "{col}" FROM "{table}" WHERE "{col}" IS NOT NULL')
+    if not user_sources:
+        raise ValueError("缺少教学空间账号关联")
+    keep = " UNION ".join(user_sources)
+    _delete("users", f"id NOT IN ({keep})")
+    _delete("teacher_profiles", "user_id NOT IN (SELECT user_id FROM tenant_memberships)")
+    _delete("account_closures", "user_id NOT IN (SELECT id FROM users)")
+    _delete("learning_events", "actor NOT IN (SELECT id FROM users)")
 
     conn.commit()
     # Compact & scrub deleted pages from other tenants out of the physical SQLite file.
@@ -348,6 +389,8 @@ def create_full_backup(
                 chk = dst_conn.execute("PRAGMA integrity_check").fetchone()
                 if chk != ("ok",):
                     raise RuntimeError("SQLite integrity check failed")
+                if _snapshot_issues(dst_conn, tenant.id):
+                    raise RuntimeError("备份关联或教学空间校验失败")
                 tenant_upload_rels = _tenant_upload_rels_from_sqlite(dst_conn, tenant.id, upload_root)
         db_sha = _sha256_file(target_db)
         db_size = target_db.stat().st_size
@@ -475,16 +518,9 @@ def verify_backup_isolated(
                             if not db_ok:
                                 issues.append("数据库完整性检查未通过")
                             else:
-                                tbls = {
-                                    r[0]
-                                    for r in conn.execute(
-                                        "SELECT name FROM sqlite_master WHERE type='table'"
-                                    ).fetchall()
-                                }
-                                if "tenants" in tbls:
-                                    t_ids = [r[0] for r in conn.execute("SELECT id FROM tenants").fetchall()]
-                                    if any(int(x) != int(tenant.id) for x in t_ids):
-                                        issues.append("数据库快照包含其他教学空间记录")
+                                scope_issues = _snapshot_issues(conn, tenant.id)
+                                issues.extend(scope_issues)
+                                db_ok = not scope_issues
                     except Exception:
                         issues.append("无法以 SQLite 打开数据库快照")
 

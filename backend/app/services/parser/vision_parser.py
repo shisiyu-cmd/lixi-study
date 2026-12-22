@@ -45,6 +45,12 @@ class ParsedExamResult:
     parser_provider: str
     questions: list[ParsedQuestion]
     needs_review: bool
+    failed_blocks: list[str] = field(default_factory=list)
+
+
+class PageLimitError(ValueError):
+    def __init__(self):
+        super().__init__("每份试卷最多识别 6 页，未写入成绩，请拆分后重新上传")
 
 
 def preprocess_uploaded_files(file_paths: list[Path], output_dir: Path) -> list[Path]:
@@ -56,15 +62,21 @@ def preprocess_uploaded_files(file_paths: list[Path], output_dir: Path) -> list[
         suffix = src.suffix.lower()
         if suffix == ".pdf":
             pdf = pdfium.PdfDocument(str(src))
-            for page_i in range(min(len(pdf), 6)):  # Cap at 6 pages per submission in MVP
-                page = pdf[page_i]
-                pil_img = page.render(scale=2.0).to_pil().convert("RGB")
-                pil_img.thumbnail((2000, 2000))
-                out_path = output_dir / f"page_{idx}_{page_i + 1}.jpg"
-                pil_img.save(out_path, format="JPEG", quality=88)
-                processed.append(out_path)
-            pdf.close()
+            try:
+                if len(processed) + len(pdf) > 6:
+                    raise PageLimitError()
+                for page_i in range(len(pdf)):
+                    page = pdf[page_i]
+                    pil_img = page.render(scale=2.0).to_pil().convert("RGB")
+                    pil_img.thumbnail((2000, 2000))
+                    out_path = output_dir / f"page_{idx}_{page_i + 1}.jpg"
+                    pil_img.save(out_path, format="JPEG", quality=88)
+                    processed.append(out_path)
+            finally:
+                pdf.close()
         else:
+            if len(processed) >= 6:
+                raise PageLimitError()
             with Image.open(src) as img:
                 img = ImageOps.exif_transpose(img).convert("RGB")
                 img.thumbnail((2000, 2000))
@@ -536,7 +548,7 @@ def _raw_question_to_parsed(
     fallback_box: list[int] | None,
     local_ocr_ans: str | None,
 ) -> ParsedQuestion:
-    codes = [c for c in (q.get("knowledge_codes") or []) if c in valid_codes]
+    codes = list(dict.fromkeys(c for c in (q.get("knowledge_codes") or []) if c in valid_codes))
     max_s = float(q.get("max_score", 5.0) or 5.0)
     hits, obt_s, conf, red = score_evidence(q, max_s)
     if not hits and not q.get("rubric"):
@@ -621,7 +633,7 @@ def _parse_exam_two_stage(
     valid_codes = {n.code for n in knowledge_nodes}
     max_blocks = max(1, int(getattr(settings, "TWO_STAGE_MAX_BLOCKS_PER_PAGE", 16) or 16))
     jobs: list[dict[str, Any]] = []
-    for page_idx, path in enumerate(image_paths[:6], start=1):
+    for page_idx, path in enumerate(image_paths, start=1):
         try:
             blocks = detect_question_regions_file(path, max_blocks=max_blocks)
         except Exception:
@@ -692,8 +704,10 @@ def _parse_exam_two_stage(
             q = data.get("question")
             if q is None and ("stem_latex" in data or "question_no" in data):
                 q = data
-            if not isinstance(q, dict):
-                return job, None, None
+            if "question" in data and q is None:
+                return job, None, None  # explicit non-question region
+            if not isinstance(q, dict) or not q:
+                return job, None, "题目数据不完整"
             return job, q, None
         except Exception as exc:  # keep other blocks alive
             return job, None, f"{type(exc).__name__}: {exc}"
@@ -707,8 +721,12 @@ def _parse_exam_two_stage(
     outcomes.sort(key=lambda item: (item[0]["page"], item[0]["order"], item[0]["block_index"]))
 
     parsed: list[ParsedQuestion] = []
-    for job, raw_q, _err in outcomes:
+    failures: list[str] = []
+    for job, raw_q, err in outcomes:
+        ref = f"第{job['page']}页第{job['order']}块（坐标 {job['box']}）"
         if not raw_q:
+            if err:
+                failures.append(ref)
             continue
         try:
             pq = _raw_question_to_parsed(
@@ -721,22 +739,26 @@ def _parse_exam_two_stage(
             )
             parsed.append(pq)
         except Exception:
-            continue
-    if not parsed:
+            failures.append(ref)
+    if not parsed and not failures:
         return None
     sum_obt = round(sum(q.obtained_score for q in parsed), 2)
     sum_max = round(sum(q.max_score for q in parsed), 2)
     total_max = sum_max or expected_total_score
-    needs_review = any(q.confidence < 0.8 for q in parsed)
+    needs_review = bool(failures) or any(q.confidence < 0.8 for q in parsed)
     ocr_used = any(job.get("local_text") for job in jobs)
     summary = (
         f"已完成《{exam_title}》两段式精细解析：版面切块 {len(jobs)} 个，识别有效题目 {len(parsed)} 道"
         f"（得分 {sum_obt:.1f}/{sum_max:.1f}）。"
         + ("客观/短填空已结合本地 OCR 与 SymPy 双通道交叉核验。" if ocr_used else "建议对低置信度题目快速复核。")
     )
+    if failures:
+        summary = f"识别未完成，{'、'.join(failures)}未能解析。请核对原图后重试。"
+        total_max = expected_total_score
     return ParsedExamResult(
+        failed_blocks=failures,
         total_obtained=sum_obt,
-        total_max=sum_max,
+        total_max=total_max,
         summary=summary,
         parser_provider=f"vlm-two-stage:{model}" + ("+local-ocr" if ocr_used else ""),
         questions=parsed,
@@ -768,6 +790,8 @@ def parse_exam_images(
         model_override=model_override,
     )
 
+    if len(image_paths) > 6:
+        raise PageLimitError()
     if force_demo or not api_key or not image_paths:
         return _build_demo_parse_result(
             stage=stage,
@@ -800,7 +824,7 @@ def parse_exam_images(
 
         prompt = _build_prompt(stage, subject, knowledge_nodes, exam_title, expected_total_score)
         content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
-        for img_path in image_paths[:4]:
+        for img_path in image_paths:
             content.append(
                 {
                     "type": "image_url",
@@ -819,7 +843,7 @@ def parse_exam_images(
 
         parsed_questions: list[ParsedQuestion] = []
         for idx, q in enumerate(data.get("questions", []), start=1):
-            codes = [c for c in q.get("knowledge_codes", []) if c in valid_codes]
+            codes = list(dict.fromkeys(c for c in (q.get("knowledge_codes") or []) if c in valid_codes))
 
             max_s = float(q.get("max_score", 5.0) or 5.0)
             hits, obt_s, conf, red = score_evidence(q, max_s)

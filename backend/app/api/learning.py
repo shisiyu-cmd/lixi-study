@@ -466,27 +466,10 @@ def mistakes(
     return sorted(items, key=lambda i: (i["due"] or date.max, i["retrievability"]))
 
 
-class PracticeFeedback(BaseModel):
-    rating: Rating = "good"
-
-
-@router.post("/questions/{qid}/practice")
-def reviewed(
-    qid: int,
-    payload: PracticeFeedback | None = None,
-    user=Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    q = own_question(db, user, qid)
-    record = db.get(Review, qid)
-    if not record:
-        record = Review(question_id=qid, step=0, due=q.submission.exam.exam_date + timedelta(days=1))
-        db.add(record)
-    if q.is_correct or not record.due or record.due > date.today():
-        raise HTTPException(409, "该题今天无需复习")
+def schedule_question_review(db: Session, q: QuestionRecord, record: Review, rating: Rating) -> None:
+    """Apply one review to the caller's transaction, whether graded or self-rated."""
     node_diff = max((lnk.knowledge_node.difficulty for lnk in q.knowledge_links if lnk.knowledge_node), default=3)
-    fails = db.query(RetryLog).filter_by(question_id=qid, correct=False).count()
-    rating: Rating = payload.rating if payload else "good"
+    fails = db.query(RetryLog).filter_by(question_id=q.id, correct=False).count()
     fsrs = estimate_mistake_fsrs(
         step=record.step,
         exam_date=q.submission.exam.exam_date,
@@ -510,6 +493,27 @@ def reviewed(
     record.lapses = upd.next_lapses
     record.last_reviewed = date.today()
     record.due = upd.next_due
+
+
+class PracticeFeedback(BaseModel):
+    rating: Rating = "good"
+
+
+@router.post("/questions/{qid}/practice")
+def reviewed(
+    qid: int,
+    payload: PracticeFeedback | None = None,
+    user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    q = own_question(db, user, qid)
+    record = db.get(Review, qid)
+    if not record:
+        record = Review(question_id=qid, step=0, due=q.submission.exam.exam_date + timedelta(days=1))
+        db.add(record)
+    if q.is_correct or not record.due or record.due > date.today():
+        raise HTTPException(409, "该题今天无需复习")
+    schedule_question_review(db, q, record, payload.rating if payload else "good")
     db.commit()
     return record.due
 

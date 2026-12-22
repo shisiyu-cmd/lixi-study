@@ -42,6 +42,7 @@ export function RetryBox({ id, changed }: { id: number; changed: () => void }) {
           重做判分
         </Button>
       </div>
+      <p className="text-xs text-slate-500">到期答对按“已掌握”排期，提前答对不延后复习。答错按“没记住”重新安排。</p>
       {msg && <Notice message={msg} />}
     </form>
   )

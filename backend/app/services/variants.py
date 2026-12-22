@@ -353,11 +353,11 @@ def _normalize_unit_str(raw_unit: str) -> str:
     if not u:
         return ""
     u = (
-        u.replace("²", "^2")
-        .replace("³", "^3")
-        .replace("⁻¹", "^-1")
+        u.replace("⁻¹", "^-1")
         .replace("⁻²", "^-2")
         .replace("⁻³", "^-3")
+        .replace("²", "^2")
+        .replace("³", "^3")
         .replace("−", "-")
         .replace("·", "*")
         .replace("⋅", "*")
@@ -387,11 +387,11 @@ def _split_value_and_unit(raw: str) -> tuple[str, str]:
         return "", ""
     # Normalize Unicode superscript exponents on unit tails before regex matching (e.g. m/s², mol·L⁻¹)
     probe = (
-        text.replace("²", "^2")
-        .replace("³", "^3")
-        .replace("⁻¹", "^-1")
+        text.replace("⁻¹", "^-1")
         .replace("⁻²", "^-2")
         .replace("⁻³", "^-3")
+        .replace("²", "^2")
+        .replace("³", "^3")
     )
     # Replace Chinese unit suffixes before regex matching
     for cn, en in _UNIT_CN_MAP:
@@ -441,8 +441,8 @@ def value(s):
     raw = raw.replace(r"\left", "").replace(r"\right", "")
     raw = raw.replace(r"\times", "*").replace(r"\cdot", "*").replace(r"\div", "/")
     raw = raw.replace(r"\pi", "pi").replace("π", "pi")
-    raw = raw.replace("²", "^2").replace("³", "^3")
     raw = raw.replace("⁻¹", "^(-1)").replace("⁻²", "^(-2)").replace("⁻³", "^(-3)")
+    raw = raw.replace("²", "^2").replace("³", "^3")
     raw = raw.replace("×", "*").replace("·", "*").replace("⋅", "*").replace("÷", "/").replace("−", "-").replace("–", "-")
     # Normalize LaTeX brace exponents like 10^{-6} -> 10**(-6)
     raw = re.sub(r"\^\{([^{}]+)\}", r"**(\1)", raw)
@@ -513,35 +513,24 @@ def units():
     return pint.UnitRegistry()
 
 
-def _unit_conversion_factor(supplied_unit: str, target_unit: str) -> sp.Rational:
-    su = _normalize_unit_str(supplied_unit)
-    tu = _normalize_unit_str(target_unit)
-    if not su or not tu or su == tu:
-        return sp.Integer(1)
-    # Special-case offset units like degC (same scale if identical)
-    if su == "degC" and tu == "degC":
-        return sp.Integer(1)
-    q = units().Quantity(1, su).to(tu)
-    # Use exact rational approximation (e.g., 1 km/h -> 5/18 m/s) so exact symbolic checks stay exact
-    return sp.nsimplify(float(q.magnitude), tolerance=1e-9, rational=True)
-
-
-def _parse_answer_with_unit(raw: str, target_unit: str = "") -> tuple[sp.Expr, str, sp.Rational]:
-    """Parse numeric string with optional trailing unit, converting to target_unit when present."""
-    num_part, supplied = _split_value_and_unit(raw)
-    tu = _normalize_unit_str(target_unit)
-    if supplied:
-        su = _normalize_unit_str(supplied)
-        if tu:
-            factor = _unit_conversion_factor(su, tu)
-            return value(num_part), su, factor
-        # No explicit target_unit: check if unit is valid pint unit, else parse whole string
-        try:
-            units().Unit(su)
-            return value(num_part), su, sp.Integer(1)
-        except Exception:
-            pass
-    return value(raw), "", sp.Integer(1)
+def _value_in_unit(raw: str, target_unit: str = "") -> sp.Expr:
+    """Convert the entire quantity, preserving exact values through affine conversions."""
+    num, supplied = _split_value_and_unit(raw)
+    if not supplied:
+        return value(raw)
+    su, tu = _normalize_unit_str(supplied), _normalize_unit_str(target_unit)
+    if not tu:
+        # A dimensionless answer must not silently discard a physical unit.
+        return value(raw)
+    magnitude = value(num)
+    if su == tu:
+        return magnitude
+    registry = units()
+    zero = registry.Quantity(0, su).to(tu).magnitude
+    one = registry.Quantity(1, su).to(tu).magnitude
+    offset = sp.nsimplify(float(zero), tolerance=1e-9, rational=True)
+    scale = sp.nsimplify(float(one - zero), tolerance=1e-9, rational=True)
+    return magnitude * scale + offset
 
 
 def equal(answer, expected, unit="", rel_tol: float = 0.0, abs_tol: float = 0.0):
@@ -553,15 +542,12 @@ def equal(answer, expected, unit="", rel_tol: float = 0.0, abs_tol: float = 0.0)
         exp_num_part, exp_inline_unit = _split_value_and_unit(exp_str)
         effective_unit = _normalize_unit_str(unit) or _normalize_unit_str(exp_inline_unit)
         exp_val = value(exp_num_part) if exp_inline_unit and not unit else value(exp_str)
-        ans_val, supplied_unit, factor = _parse_answer_with_unit(ans_str, effective_unit)
-        # If expected had an explicit inline unit and student gave a different unit without target unit
-        if exp_inline_unit and not unit and supplied_unit:
-            factor = _unit_conversion_factor(supplied_unit, effective_unit)
-        diff = sp.simplify(ans_val * factor - exp_val)
+        ans_val = _value_in_unit(ans_str, effective_unit)
+        diff = sp.simplify(ans_val - exp_val)
         if diff == 0:
             return True
         if rel_tol > 0 or abs_tol > 0:
-            a_f = float((ans_val * factor).evalf())
+            a_f = float(ans_val.evalf())
             e_f = float(exp_val.evalf())
             return abs(a_f - e_f) <= max(abs_tol, rel_tol * abs(e_f))
         return False
@@ -602,7 +588,7 @@ def diagnose_numeric_error(answer: str, expected, unit: str = "") -> tuple[str, 
             num_valid = False
         if num_valid:
             try:
-                _unit_conversion_factor(supplied, effective_unit)
+                _value_in_unit(ans_str, effective_unit)
             except Exception:
                 try:
                     if num_val is not None and sp.simplify(num_val - exp_val) == 0:
@@ -612,8 +598,8 @@ def diagnose_numeric_error(answer: str, expected, unit: str = "") -> tuple[str, 
                 return "单位换算疏漏", f"单位「{supplied}」格式或量纲有误（应为 {unit or effective_unit}）"
 
     try:
-        ans_val, _su, factor = _parse_answer_with_unit(ans_str, effective_unit)
-        a_f = float((ans_val * factor).evalf())
+        ans_val = _value_in_unit(ans_str, effective_unit)
+        a_f = float(ans_val.evalf())
         e_f = float(exp_val.evalf())
     except Exception:
         return "作答格式不规范", "书写格式无法解析（请填写规范数字、分数或科学计数法）"

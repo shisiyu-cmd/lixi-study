@@ -135,11 +135,14 @@ def test_production_excludes_cached_demo_unlabelled_and_unconfirmed(client, scho
             db.commit()
             report = client.get(url, headers=t).json()
             assert not report["score_trend"] and not report["module_mastery"]
+            plan = client.get(API + f"/students/{st['id']}/plan?subject=physics", headers=t).json()
+            assert not plan["route"] and not plan["weak"] and not plan["passed"] and plan["due"] == 0
             dashboard = client.get(API + "/analytics/dashboard?subject=physics", headers=t).json()
             assert not dashboard["class_weak_points"] and not dashboard["matrix"]
         sub.status = "confirmed"
         db.commit()
     assert len(client.get(url, headers=t).json()["score_trend"]) == 1
+    assert client.get(API + f"/students/{st['id']}/plan?subject=physics", headers=t).json()["weak"]
 
 
 def test_review_hints_are_read_only_and_locked_on_confirmation(client, school, monkeypatch):
@@ -284,3 +287,35 @@ def test_open_bank_subject_rbac(client, school):
     assert client.get(API + "/open-bank/junior/JP-08?variant=1", headers=t).status_code == 403
     assert client.get(API + "/open-bank?stage=senior&subject=math", headers=t).status_code == 200
 
+
+@pytest.mark.parametrize("endpoint", [API + "/submissions/upload", STREAM, BATCH])
+def test_missing_block_prevents_partial_grades(
+    client, school, tmp_path, monkeypatch, endpoint
+):
+    from app.api import submissions
+
+    t, s, *_ = school
+    settings = get_settings()
+    root = tmp_path / "uploads"
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(root))
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    monkeypatch.setattr(settings, "VISION_API_KEY", "mock")
+
+    def incomplete(**kwargs):
+        result = parsed()
+        result.failed_blocks = ["第1页第2块（坐标 [1,2,55,120]）"]
+        return result
+
+    monkeypatch.setattr(grading_stream, "parse_exam_images", incomplete)
+    monkeypatch.setattr(grading_stream, "_parse_or_error", incomplete)
+    monkeypatch.setattr(submissions, "_parse_or_error", incomplete)
+    res = client.post(
+        endpoint, headers=t, data=args(s, endpoint == BATCH), files=[photo()]
+    )
+    if endpoint in (BATCH, STREAM):
+        assert "第1页第2块" in str(events(res)[-1])
+    else:
+        assert res.status_code == 502 and "第1页第2块" in res.text
+    with db_session() as db:
+        assert db.query(Exam).count() == db.query(ExamSubmission).count() == 0
+    assert not any(p.is_file() for p in root.rglob("*"))

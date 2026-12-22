@@ -10,9 +10,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.api.deps import check_subject, get_active_teacher_tenant
+from app.api.deps import allowed as student_scope, check_subject, get_active_teacher_tenant
 from app.core.database import get_db
-from app.models.entities import Tenant, TenantMembership, utcnow
+from app.models.entities import Exam, ExamSubmission, Student, Tenant, TenantMembership, utcnow
 from app.models.learning import DesktopTask, WorkspaceCheckpoint, WorkspaceState
 
 SUBJECTS = ("math", "physics", "chemistry", "biology")
@@ -44,9 +44,7 @@ def _allowed_subjects(db: Session, member: TenantMembership) -> set[str]:
         .filter(Assignment.tenant_id == member.tenant_id, Assignment.teacher_id == member.user_id)
         .all()
     }
-    if assigned:
-        return assigned
-    return set(SUBJECTS)
+    return assigned
 
 
 def _sanitize_tab_entry(raw: dict[str, Any]) -> dict[str, Any] | None:
@@ -164,6 +162,31 @@ class CheckpointPayload(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
+def _review_payload(db, member, subject, payload):
+    """Staged keys are submission:question, never student:question."""
+    if member.role == "owner":
+        return payload
+    staged = payload.get("staged")
+    exam_id = payload.get("exam_id")
+    if not subject or not isinstance(staged, dict) or type(exam_id) is not int:
+        return None
+    visible = {sid for (sid,) in (
+        db.query(ExamSubmission.id)
+        .join(Student, Student.id == ExamSubmission.student_id)
+        .join(Exam, Exam.id == ExamSubmission.exam_id)
+        .filter(student_scope(db, member, subject), ExamSubmission.tenant_id == member.tenant_id,
+                Exam.tenant_id == member.tenant_id, Exam.id == exam_id, Exam.subject == subject)
+    )}
+    visible_ids = {str(i) for i in visible}
+    entries = {k: entry for k, entry in staged.items() if k.partition(":")[0] in visible_ids}
+    if not entries:
+        return None
+    result = {**payload, "staged": entries}
+    if result.get("activeStudentId") not in visible:
+        result.pop("activeStudentId", None)
+    return result
+
+
 @router.get("/workspace/checkpoints")
 def list_checkpoints(
     doc_type: str | None = None,
@@ -185,6 +208,11 @@ def list_checkpoints(
     for r in rows:
         if r.subject and r.subject not in allowed:
             continue
+        payload = r.payload
+        if r.doc_type == "review_draft":
+            payload = _review_payload(db, member, r.subject, payload)
+            if not payload:
+                continue
         out.append(
             {
                 "id": r.id,
@@ -194,7 +222,7 @@ def list_checkpoints(
                 "stage": r.stage,
                 "title": r.title,
                 "base_revision": r.base_revision,
-                "payload": r.payload,
+                "payload": payload,
                 "updated_at": r.updated_at.isoformat() if r.updated_at else None,
             }
         )
@@ -219,6 +247,8 @@ def upsert_checkpoint(
         if body.subject not in SUBJECTS:
             raise HTTPException(422, "学科无效")
         check_subject(db, member, body.subject)
+    if doc_type == "review_draft" and _review_payload(db, member, body.subject, body.payload) != body.payload:
+        raise HTTPException(403, "暂存记录包含当前无权复核的答卷")
     encoded = json.dumps(body.payload, ensure_ascii=False).encode("utf-8")
     if len(encoded) > _MAX_CHECKPOINT_BYTES:
         raise HTTPException(413, "暂存数据超出限制（256 KB）")
@@ -357,6 +387,29 @@ def _recompute_task_counts(t: DesktopTask, explicit_status: str | None = None) -
         t.status = "queued"
 
 
+def task_student_id(item: dict) -> int | None:
+    sid = item.get("student_id")
+    if sid is None:
+        key = str(item.get("key", "")).removeprefix("st-")
+        if key.isascii() and key.isdigit() and len(key) <= 18:
+            sid = int(key)
+    return sid if type(sid) is int and 0 < sid < 2**63 else None
+
+
+def _task_visible(db, member, task, cache=None):
+    # Treat a batch as a unit. A partially redacted list could shift the
+    # positional mapping of uploaded files to students during a retry.
+    if member.role == "owner" or not task.items:
+        return True
+    if not task.subject:
+        return False
+    if cache is None:
+        cache = {}
+    if task.subject not in cache:
+        cache[task.subject] = {sid for (sid,) in db.query(Student.id).filter(student_scope(db, member, task.subject))}
+    return all(task_student_id(it) in cache[task.subject] for it in task.items)
+
+
 def _owned_task(db: Session, task_id: int, ctx: tuple[Tenant, TenantMembership]) -> DesktopTask:
     tenant, member = ctx
     task = (
@@ -372,7 +425,67 @@ def _owned_task(db: Session, task_id: int, ctx: tuple[Tenant, TenantMembership])
         raise HTTPException(404, "任务不存在或无权访问")
     if task.subject:
         check_subject(db, member, task.subject)
+    if not _task_visible(db, member, task):
+        raise HTTPException(403, "任务中有学生已超出当前任教范围")
     return task
+
+
+def claim_batch(db: Session, ctx, task_id: int, student_ids: list[int], subject: str,
+                stage: str, retry: bool, demo: bool) -> Exam | None:
+    """Claim the exact ordered upload list once, before any model call."""
+    task = _owned_task(db, task_id, ctx)
+    if task.task_type != "batch_grading" or task.subject != subject:
+        raise HTTPException(409, "任务或学科不匹配")
+    queued = [row for row in task.items if row["status"] == "queued"]
+    if (not queued or [task_student_id(row) for row in queued] != student_ids
+            or any((row.get("attempts", 0) > 0) != retry for row in queued)
+            or (not retry and len(queued) != len(task.items))):
+        raise HTTPException(409, "批改名单或顺序已变化，请在任务中心刷新")
+    original = None
+    for row in task.items:
+        if row["status"] != "succeeded":
+            continue
+        saved = db.get(ExamSubmission, row["submission_id"]) if row.get("submission_id") else None
+        if (not saved or saved.tenant_id != task.tenant_id or saved.student_id != task_student_id(row)
+                or saved.uploaded_by != task.user_id or saved.exam.created_by != task.user_id
+                or saved.exam.tenant_id != task.tenant_id or saved.exam.source_mode != "free_photo"
+                or saved.exam.subject != subject or saved.exam.stage != stage
+                or (saved.parser_provider or "").lower().startswith("demo") != demo
+                or (original and original.id != saved.exam_id)):
+            raise HTTPException(409, "无法核实原考试，已停止重试")
+        original = saved.exam
+    if original and db.query(ExamSubmission.id).filter(
+        ExamSubmission.exam_id == original.id, ExamSubmission.student_id.in_(student_ids)
+    ).first():
+        raise HTTPException(409, "原考试已有该学生的答卷，请先核对")
+    items = [
+        {**it, "status": "running", "attempts": max(1, it.get("attempts", 0))}
+        if it["status"] == "queued" else it for it in task.items
+    ]
+    changed = db.query(DesktopTask).filter_by(id=task.id, updated_at=task.updated_at).update(
+        {"items": items, "status": "running", "updated_at": utcnow()}, synchronize_session=False
+    )
+    if not changed:
+        raise HTTPException(409, "任务已经变更，请刷新")
+    db.commit()
+    return original
+
+
+def record_batch_result(db: Session, task_id: int, student_id: int | None, *,
+                        submission_id: int | None = None, error: str = ""):
+    """Persist each receipt with its submission, even if the WebView disconnects."""
+    task = db.get(DesktopTask, task_id, populate_existing=True)
+    if task is None:
+        return
+    items = []
+    for row in task.items:
+        if row["status"] == "running" and (student_id is None or task_student_id(row) == student_id):
+            status = "needs_check" if student_id is None else "succeeded" if submission_id else "failed"
+            row = {**row, "status": status, "submission_id": submission_id, "error": error[:240]}
+        items.append(row)
+    if task.items != items:
+        task.items = items
+        _recompute_task_counts(task)
 
 
 @router.get("/tasks")
@@ -392,7 +505,9 @@ def list_tasks(
             raise HTTPException(403, "未获得该学科权限")
         q = q.filter(DesktopTask.subject == subject)
     rows = q.order_by(DesktopTask.updated_at.desc()).limit(40).all()
-    return [_serialize_task(t) for t in rows if not t.subject or t.subject in allowed]
+    cache = {}
+    return [_serialize_task(t) for t in rows
+            if (not t.subject or t.subject in allowed) and _task_visible(db, member, t, cache)]
 
 
 @router.post("/tasks")
@@ -416,7 +531,7 @@ def create_task(
     if existing:
         if existing.user_id != member.user_id:
             raise HTTPException(409, "操作标识已被其他任务占用")
-        return _serialize_task(existing)
+        return _serialize_task(_owned_task(db, existing.id, ctx))
 
     items = [it.model_dump() for it in body.items]
     task = DesktopTask(
@@ -432,6 +547,8 @@ def create_task(
         status="queued",
         items=items,
     )
+    if not _task_visible(db, member, task):
+        raise HTTPException(403, "任务学生不在当前任教范围")
     _recompute_task_counts(task)
     db.add(task)
     db.commit()
@@ -447,6 +564,8 @@ def update_task(
     db: Session = Depends(get_db),
 ):
     task = _owned_task(db, task_id, ctx)
+    if task.task_type == "batch_grading":
+        raise HTTPException(409, "批改进度由服务端记录，请从任务中心重试或取消")
     if body.items is not None:
         task.items = [it.model_dump() for it in body.items]
     if body.error_summary is not None:
@@ -466,11 +585,15 @@ def retry_failed_items(
 ):
     """Reset ONLY failed items back to queued; succeeded and needs_check items are NEVER re-dispatched."""
     task = _owned_task(db, task_id, ctx)
+    if any(it.get("status") == "running" for it in task.items or []):
+        raise HTTPException(409, "本批仍有正在处理的答卷")
     updated: list[dict[str, Any]] = []
     retried_keys: list[str] = []
     for raw in task.items or []:
         item = dict(raw)
-        if item.get("status") == "failed":
+        if item.get("status") == "queued" and item.get("attempts", 0) > 0:
+            retried_keys.append(item["key"])
+        elif item.get("status") == "failed":
             item["status"] = "queued"
             item["error"] = ""
             item["attempts"] = int(item.get("attempts") or 0) + 1
@@ -478,6 +601,8 @@ def retry_failed_items(
         updated.append(item)
     if not retried_keys:
         raise HTTPException(409, "当前没有可重试的失败项（已成功或待核对项不会自动重发）")
+    if task.items == updated:
+        return {"ok": True, "retried_keys": retried_keys, "task": _serialize_task(task)}
     task.items = updated
     task.error_summary = ""
     _recompute_task_counts(task, "queued")

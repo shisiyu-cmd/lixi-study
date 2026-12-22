@@ -32,8 +32,6 @@ from app.models.entities import (
 )
 from app.models.learning import Assignment, Paper, TeacherQuestionBankItem
 from app.schemas.schemas import StageType, SubjectType
-from app.api.common import reserve_vision
-from app.core.config import get_settings
 from app.core.rate_limit import ai_innovate_limiter
 from app.models.learning import AuditLog
 from app.services.ai_variant import generate_innovative_question

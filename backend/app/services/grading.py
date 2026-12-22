@@ -186,11 +186,13 @@ _REACTION_ARROW_RE = re.compile(
 
 
 def _canonical_formula_key(formula: str) -> str:
-    """Canonicalize equivalent structural representations by composition + charge key when organic bonds appear."""
-    if any(ch in formula for ch in ("-", "=", "≡")):
-        comp = composition(formula)
-        return "".join(f"{el}{cnt if cnt > 1 else ''}" for el, cnt in sorted(comp.items()))
-    return formula
+    # Composition alone loses connectivity (ethanol and dimethyl ether are C2H6O).
+    # Accept molecular shorthand only for these unambiguous textbook species.
+    condensed = formula.replace("-", "")
+    return {
+        "CH2=CH2": "C2H4", "CH3CH3": "C2H6", "CH≡CH": "C2H2",
+        "HOCH2CH3": "CH3CH2OH", "C2H5OH": "CH3CH2OH",
+    }.get(condensed, condensed)
 
 
 def reaction(raw):
@@ -312,7 +314,9 @@ def _split_implicit_identifier(token: str, known_symbols: set[str] | None) -> st
     return "*".join(parts) if len(parts) > 1 else token
 
 
-def parse_symbolic_expr(raw: str, known_symbols: set[str] | None = None) -> sp.Expr:
+def parse_symbolic_expr(
+    raw: str, known_symbols: set[str] | None = None, *, denominators: set[sp.Expr] | None = None
+) -> sp.Expr:
     """
     STACK-inspired safe multi-variable symbolic expression parser (strict AST, zero eval/sympify).
     Supports physics & math formulas like F=ma, v0t + 1/2at^2, \\sin(\\pi/6), \\sqrt{2gh}, |x|, ln(x).
@@ -378,9 +382,13 @@ def parse_symbolic_expr(raw: str, known_symbols: set[str] | None = None) -> sp.E
             if isinstance(node.op, ast.Div):
                 if r == 0:
                     raise ValueError
+                if denominators is not None and r.free_symbols and r.is_zero is not False:
+                    denominators.add(r)
                 return l / r
             if isinstance(node.op, ast.Pow):
                 if r.is_number and abs(float(r.evalf())) <= 8:
+                    if denominators is not None and r.is_negative and l.free_symbols and l.is_zero is not False:
+                        denominators.add(l)
                     return l**r
                 raise ValueError
         raise ValueError
@@ -388,88 +396,90 @@ def parse_symbolic_expr(raw: str, known_symbols: set[str] | None = None) -> sp.E
     return visit(tree.body)
 
 
-def symbolic_formula(raw: str, known_symbols: set[str] | None = None) -> sp.Expr:
+def symbolic_formula(
+    raw: str, known_symbols: set[str] | None = None, *, denominators: set[sp.Expr] | None = None
+) -> sp.Expr:
     """Parse either an algebraic expression or an equation LHS = RHS (normalized to LHS - RHS)."""
     parts = [p.strip() for p in str(raw or "").split("=")]
     if len(parts) == 1:
-        return sp.simplify(parse_symbolic_expr(parts[0], known_symbols=known_symbols))
+        return sp.simplify(parse_symbolic_expr(parts[0], known_symbols=known_symbols, denominators=denominators))
     if len(parts) == 2 and parts[0] and parts[1]:
         return sp.simplify(
-            parse_symbolic_expr(parts[0], known_symbols=known_symbols)
-            - parse_symbolic_expr(parts[1], known_symbols=known_symbols)
+            parse_symbolic_expr(parts[0], known_symbols=known_symbols, denominators=denominators)
+            - parse_symbolic_expr(parts[1], known_symbols=known_symbols, denominators=denominators)
         )
     raise ValueError("公式等号格式有误")
 
 
-def _same_positive_zero_set(s_expr: sp.Expr, k_expr: sp.Expr) -> bool:
-    """Verify nonlinear equivalent equations (e.g. v^2 = 2gh <=> v = sqrt(2gh)) on positive domain."""
-    syms = sorted(s_expr.free_symbols | k_expr.free_symbols, key=lambda s: s.name)
-    if not syms or len(syms) > 6 or s_expr.free_symbols != k_expr.free_symbols:
+def _proportional(lhs: sp.Expr, rhs: sp.Expr) -> bool:
+    if rhs == 0:
+        return lhs == 0
+    factor = sp.cancel(lhs / rhs)
+    return bool(factor.is_number and factor.is_finite and factor.is_zero is False)
+
+
+def _identical_real_roots(a: sp.Expr, b: sp.Expr, x: sp.Symbol) -> bool | None:
+    """Compare both directions, ignoring multiplicity but never ignoring an extra real root."""
+    if not a.is_polynomial(x) or not b.is_polynomial(x):
+        return None
+    if max(sp.degree(a, x), sp.degree(b, x)) > 12:
+        return None
+    pa, pb = sp.Poly(a, x), sp.Poly(b, x)
+    if not (pa.domain.is_ZZ or pa.domain.is_QQ) or not (pb.domain.is_ZZ or pb.domain.is_QQ):
+        return None
+    pa, pb = pa.sqf_part(), pb.sqf_part()
+    common = pa.gcd(pb)
+    return all(poly.exquo(common).count_roots(-sp.oo, sp.oo) == 0 for poly in (pa, pb))
+
+
+def _compare_formula(student_raw: str, key_raw: str, *, physics: bool = True) -> bool | None:
+    if ("=" in student_raw) != ("=" in key_raw):
         return False
-    # Try solving k_expr == 0 for a variable that appears cleanly, then verify s_expr == 0 at those solutions
-    for target in syms:
-        others = [sym for sym in syms if sym != target]
-        try:
-            sols = sp.solve(sp.Eq(k_expr, 0), target)
-        except Exception:
-            continue
-        if not sols or len(sols) > 2:
-            continue
-        matched_any = False
-        for sol in sols:
-            ok_all = True
-            valid_probes = 0
-            for seed in (2.3, 3.7, 5.1):
-                subs = {sym: sp.Float(seed + 0.43 * i) for i, sym in enumerate(others)}
-                try:
-                    t_val = complex(sp.N(sol.subs(subs)))
-                    if abs(t_val.imag) > 1e-6 or t_val.real <= 1e-6:
-                        continue
-                    subs[target] = sp.Float(t_val.real)
-                    res = complex(sp.N(s_expr.subs(subs)))
-                    valid_probes += 1
-                    if abs(res.imag) > 1e-5 or abs(res.real) > 1e-5:
-                        ok_all = False
-                        break
-                except Exception:
-                    ok_all = False
-                    break
-            if ok_all and valid_probes >= 2:
-                matched_any = True
-                break
-        if matched_any:
+    key_denominators: set[sp.Expr] = set()
+    student_denominators: set[sp.Expr] = set()
+    k = symbolic_formula(key_raw, denominators=key_denominators)
+    s = symbolic_formula(student_raw, {sym.name for sym in k.free_symbols}, denominators=student_denominators)
+    # Cancellation during simplification must not silently restore excluded roots.
+    for d in student_denominators ^ key_denominators:
+        if not (physics and d.is_Symbol and d.name in {"m", "t", "R", "V", "g", "h", "r"}
+                and d in k.free_symbols and d in s.free_symbols):
+            return None
+    if sp.simplify(s - k) == 0:
+        return True
+    if "=" not in key_raw:
+        return False
+    if _proportional(s, k):
+        return True
+    if not s.free_symbols or not k.free_symbols or s.free_symbols != k.free_symbols:
+        return False
+    if len(k.free_symbols) == 1:
+        return _identical_real_roots(s, k, next(iter(k.free_symbols)))
+    if physics:
+        # Only strip a physical denominator, never a variable multiplier.
+        sn, sd = sp.fraction(sp.together(s))
+        kn, kd = sp.fraction(sp.together(k))
+        if all(d.is_number or (d.is_Symbol and d.name in {"m", "t", "R", "V", "g", "h", "r"})
+               for d in (sd, kd)) and _proportional(sn, kn):
             return True
-    return False
+        # For a speed expressed as a principal square root, compare the
+        # *entire* squared equation. This convention never applies to x in math.
+        for radical, squared in ((s, k), (k, s)):
+            for v in radical.free_symbols:
+                if v.name != "v" or radical.coeff(v) not in (-1, 1):
+                    continue
+                rhs = sp.simplify(v - radical / radical.coeff(v))
+                square = sp.simplify(rhs**2)
+                if (not rhs.has(v) and square.is_polynomial()
+                        and sp.simplify(rhs - sp.sqrt(square)) == 0
+                        and _proportional(squared, v**2 - square)):
+                    return True
+    if s.is_polynomial() and k.is_polynomial():
+        return False
+    return None
 
 
 def formula_equal(student_raw: str, key_raw: str) -> bool:
-    """Check symbolic equivalence of expressions or equations (e.g. F=ma <=> a=F/m, v^2=2gh <=> v=sqrt(2gh))."""
-    k_expr = symbolic_formula(key_raw)
-    known = {sym.name for sym in k_expr.free_symbols}
-    s_expr = symbolic_formula(student_raw, known_symbols=known)
-    if sp.simplify(s_expr - k_expr) == 0:
-        return True
-    # For equations (both have '='), allow sign flip, algebraic rearrangement, or positive-domain nonlinear equivalence
-    if "=" in student_raw and "=" in key_raw:
-        if sp.simplify(s_expr + k_expr) == 0:
-            return True
-        try:
-            ratio = sp.simplify(s_expr / k_expr)
-            if ratio.is_zero is False and (
-                ratio.is_number or not ratio.free_symbols.isdisjoint(s_expr.free_symbols | k_expr.free_symbols)
-            ):
-                syms = sorted(s_expr.free_symbols | k_expr.free_symbols, key=lambda s: s.name)
-                if len(syms) <= 6:
-                    for seed in (2.3, 3.7, 5.1):
-                        subs = {sym: sp.Float(seed + 0.41 * i) for i, sym in enumerate(syms)}
-                        if abs(complex(sp.N((s_expr / ratio - k_expr).subs(subs)))) > 1e-6:
-                            break
-                    else:
-                        return True
-        except Exception:
-            pass
-        return _same_positive_zero_set(s_expr, k_expr)
-    return False
+    return _compare_formula(student_raw, key_raw) is True
 
 
 CHECKS = {"polynomial": polynomial, "interval": interval, "reaction": reaction, "formula": symbolic_formula}
@@ -512,7 +522,7 @@ def _norm_text_answer(raw: str) -> str:
     s = s.replace("（", "(").replace("）", ")").replace("，", ",").replace("、", ",").replace("；", ";")
     s = re.sub(r"\s*([,;:/=+-])\s*", r"\1", s)
     s = s.rstrip("。.")
-    return s.lower()
+    return s
 
 
 def evaluate_multi_choice(
@@ -645,6 +655,7 @@ def evaluate_multi_blank(item: dict, answer: str, max_points: float | None = Non
     for sub, part in zip(subs, parts):
         sub_points = float(sub.get("points", 1) or 1) * factor
         probe = _sub_probe(sub)
+        probe["subject"] = item.get("subject")
         if sub.get("rel_tol"):
             probe["rel_tol"] = sub["rel_tol"]
         ok, err, err_type = _evaluate_single_detailed(probe, part)
@@ -682,6 +693,7 @@ def evaluate_multi_blank(item: dict, answer: str, max_points: float | None = Non
         "score": earned,
         "error": None if all_ok else f"答对 {n - len(miss_labels)}/{n} 空（未得分：{'、'.join(miss_labels)}）",
         "error_type": top_err_type,
+        "needs_review": bool(sub_err_types.get("待阅卷")),
         "details": details,
     }
 
@@ -715,7 +727,9 @@ def _evaluate_single_detailed(item: dict, answer: str) -> tuple[bool, str | None
             ok = _norm_text_answer(a) in [_norm_text_answer(s) for s in str(item["key"]).split("|")]
             return ok, (None if ok else "答案不符"), (None if ok else "概念理解偏差")
         if kind == "formula":
-            ok = formula_equal(a, item["key"])
+            ok = _compare_formula(a, item["key"], physics=item.get("subject") in (None, "physics"))
+            if ok is None:
+                return False, "无法验证公式的定义域与全部解，等待教师复核", "待阅卷"
             return ok, (None if ok else "公式与标准表达式不等价"), (None if ok else "公式/定律误用")
         if kind == "interval":
             sa = interval(a)
@@ -771,7 +785,8 @@ def evaluate_open_constraint(item: dict, answer: str, max_points: float | None =
     var_name = str(constraints.get("var") or "x")
     x = sp.Symbol(var_name, real=True)
     try:
-        expr = parse_symbolic_expr(_prep_open_expr(raw))
+        denominators: set[sp.Expr] = set()
+        expr = parse_symbolic_expr(_prep_open_expr(raw), denominators=denominators)
     except Exception:
         return {
             "correct": False,
@@ -782,6 +797,19 @@ def evaluate_open_constraint(item: dict, answer: str, max_points: float | None =
         }
 
     checks: list[tuple[str, bool]] = []
+    if expr.free_symbols - {x}:
+        return {"correct": False, "ratio": 0, "score": 0, "error": "只能使用指定自变量", "error_type": "作答格式不规范"}
+    # Persisted items from earlier builds lacked explicit degree/domain metadata.
+    stem = str(item.get("stem") or "")
+    degree = constraints.get("degree")
+    if degree is None:
+        if "过焦点" in stem and "一次表达式" in stem:
+            degree = 1
+        elif "二次函数" in stem and "对称" in stem:
+            degree = 2
+    if degree is not None:
+        checks.append((f"{degree} 次函数", bool(expr.is_polynomial(x) and sp.degree(expr, x) == degree)))
+
     # 1. Point value constraints f(x0) == y0
     for pt in constraints.get("point_values") or []:
         x0, y0 = float(pt[0]), float(pt[1])
@@ -792,60 +820,67 @@ def evaluate_open_constraint(item: dict, answer: str, max_points: float | None =
             ok = False
         checks.append((f"定点 f({x0:g})={y0:g}", ok))
 
-    # 2. Parity constraints (even / odd)
-    parity = constraints.get("parity")
-    if parity in ("even", "odd"):
-        ok_par = True
-        for sample_x in (0.5, 1.3, 2.7):
-            try:
-                vp = complex(expr.subs(x, sample_x).evalf())
-                vn = complex(expr.subs(x, -sample_x).evalf())
-                if abs(vp.imag) > 1e-6 or abs(vn.imag) > 1e-6:
-                    ok_par = False
-                    break
-                if parity == "even" and abs(vp.real - vn.real) > 1e-4:
-                    ok_par = False
-                    break
-                if parity == "odd" and abs(vp.real + vn.real) > 1e-4:
-                    ok_par = False
-                    break
-            except Exception:
-                ok_par = False
-                break
-        checks.append(("偶函数对称性" if parity == "even" else "奇函数对称性", ok_par))
-
-    # 3. Strict monotonicity on [lo, hi]
-    for key_name, direction, label in (
-        ("strictly_increasing_on", 1, "严格单调递增"),
-        ("strictly_decreasing_on", -1, "严格单调递减"),
-    ):
-        bounds = constraints.get(key_name)
-        if bounds and len(bounds) == 2:
-            lo, hi = float(bounds[0]), float(bounds[1])
-            samples = [lo + (hi - lo) * i / 12.0 for i in range(13)]
-            ok_mono = True
-            prev: float | None = None
-            for sx in samples:
-                try:
-                    v = complex(expr.subs(x, sx).evalf())
-                    if abs(v.imag) > 1e-6 or not math.isfinite(v.real):
-                        ok_mono = False
-                        break
-                    if prev is not None:
-                        if direction == 1 and not (v.real > prev + 1e-6):
-                            ok_mono = False
-                            break
-                        if direction == -1 and not (v.real < prev - 1e-6):
-                            ok_mono = False
-                            break
-                    prev = v.real
-                except Exception:
-                    ok_mono = False
-                    break
-            checks.append((label, ok_mono))
-
-    if not checks:
-        return {"correct": True, "ratio": 1.0, "score": round(pts, 2), "error": None, "error_type": None}
+    # A handful of sample values cannot prove parity or monotonicity.
+    unknown = bool(set(constraints) - {
+        "degree", "var", "point_values", "real_domain", "parity",
+        "strictly_increasing_on", "strictly_decreasing_on",
+    })
+    try:
+        parity = constraints.get("parity")
+        all_reals = constraints.get("real_domain") or r"\mathbb{R}" in stem
+        # Keep domain restrictions from the entered expression even when SymPy
+        # simplifies a quotient, e.g. x*(x-1)/(x-1) at x=1.
+        for den in denominators:
+            if all_reals:
+                zeros = sp.solveset(den, x, domain=sp.S.Reals)
+                if zeros.is_empty is None:
+                    unknown = True
+                elif not zeros.is_empty:
+                    checks.append(("原式分母非零", False))
+            else:
+                unknown = True
+        if all_reals:
+            full = sp.calculus.util.continuous_domain(expr, x, sp.S.Reals)
+            checks.append(("全实数定义域", full == sp.S.Reals))
+        if parity in ("even", "odd"):
+            residual = sp.simplify(expr.subs(x, -x) - (expr if parity == "even" else -expr))
+            checks.append(("函数奇偶性", residual == 0))
+        elif parity:
+            unknown = True
+        for name, sign, label in (
+            ("strictly_increasing_on", 1, "严格单调递增"),
+            ("strictly_decreasing_on", -1, "严格单调递减"),
+        ):
+            bounds = constraints.get(name)
+            if bounds is None:
+                continue
+            if bounds == "real" or (all_reals and "对任意" in stem):
+                domain = sp.S.Reals
+            elif bounds == "positive" or ("二次函数" in stem and "x>0" in stem):
+                domain = sp.Interval.open(0, sp.oo)
+            else:
+                domain = sp.Interval(*(sp.Rational(str(v)) for v in bounds))
+            if sp.calculus.util.continuous_domain(expr, x, domain) != domain:
+                checks.append((label, False))
+                continue
+            derivative = sign * sp.diff(expr, x)
+            if derivative == 0:
+                checks.append((label, False))
+            elif derivative.is_positive:
+                checks.append((label, True))
+            elif derivative.is_polynomial(x) or derivative.is_rational_function(x):
+                # Nonconstant rational functions cannot be flat on a subinterval.
+                bad = sp.solve_univariate_inequality(derivative < 0, x, relational=False, domain=domain)
+                checks.append((label, bad == sp.S.EmptySet))
+            else:
+                unknown = True
+    except (TypeError, ValueError, NotImplementedError, ArithmeticError, sp.PolynomialError):
+        unknown = True
+    if unknown or not checks:
+        return {
+            "correct": False, "ratio": 0, "score": 0, "needs_review": True,
+            "error": "题目约束无法完整验证，等待老师复核", "error_type": "待阅卷",
+        }
     passed = [name for name, ok in checks if ok]
     failed = [name for name, ok in checks if not ok]
     ratio = len(passed) / len(checks)
@@ -882,10 +917,10 @@ def evaluate_score(
             scoring_mode=scoring_mode,
         )
     if kind in ("multi_blank", "experiment") or qk in ("multi_blank", "experiment"):
-        return evaluate_multi_blank(item, answer, max_points=max_points)
+        return evaluate_multi_blank(dict(item, subject=subject or item.get("subject")), answer, max_points=max_points)
     if not (answer or "").strip():
         return {"correct": False, "ratio": 0.0, "score": 0.0, "error": "未作答", "error_type": "未作答/时间不足"}
-    ok, err, err_type = _evaluate_single_detailed(item, answer)
+    ok, err, err_type = _evaluate_single_detailed(dict(item, subject=subject or item.get("subject")), answer)
     pts = float(max_points) if max_points is not None else float(item.get("points") or 1)
     return {
         "correct": ok,
@@ -893,6 +928,7 @@ def evaluate_score(
         "score": pts if ok else 0.0,
         "error": err,
         "error_type": err_type,
+        "needs_review": err_type == "待阅卷",
     }
 
 

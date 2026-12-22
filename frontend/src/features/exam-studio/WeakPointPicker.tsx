@@ -6,7 +6,7 @@ import type { useStudio } from './useStudio'
 export type PracticePoint = Pick<
   StudentDiagnosisReport['weak_points'][number],
   'knowledge_node_id' | 'code' | 'name' | 'mastery_score' | 'attempt_count' | 'correct_count' | 'top_error_type'
->
+> & { recently_correct?: boolean }
 
 export function WeakPointPicker({ model }: { model: ReturnType<typeof useStudio> }) {
   const {
@@ -25,7 +25,7 @@ export function WeakPointPicker({ model }: { model: ReturnType<typeof useStudio>
   if (!recipient) return null
   const { data, error } = pointQuery
   const selected = weakPractice ? selectedNodeIds : []
-  const recommended = data?.slice(0, 3).map((p) => p.knowledge_node_id) ?? []
+  const recommended = data?.filter((p) => !p.recently_correct).slice(0, 3).map((p) => p.knowledge_node_id) ?? []
   return (
     <section
       aria-label="薄弱点专项"
@@ -60,7 +60,8 @@ export function WeakPointPicker({ model }: { model: ReturnType<typeof useStudio>
       ) : (
         <>
           <p className="text-xs leading-5 text-slate-600">
-            仅统计已确认作答，按掌握度从低到高排列。
+            按已确认作答的掌握度和题量综合排序。
+            {data.some((p) => p.recently_correct) && '近期连对的考点仅供手选巩固。'}
             {!weakPractice && (model.blueprint ? '选点后切换为 3 题专项练习。' : '选点后仅练所选考点。')}
           </p>
           <div className="max-h-56 space-y-1.5 overflow-y-auto">
@@ -96,6 +97,7 @@ export function WeakPointPicker({ model }: { model: ReturnType<typeof useStudio>
                   </span>
                   <span className="mt-1 block text-[11px] leading-4 text-slate-600">
                     {point.code} · 答对 {point.correct_count}/{point.attempt_count} 题
+                    {point.recently_correct && ' · 近期连对，待巩固'}
                     {point.attempt_count === 1 && ' · 仅 1 次记录'}
                     {checked && count != null && (
                       <strong className="ml-1 text-teal-800">本次 {count} 题</strong>
@@ -108,7 +110,7 @@ export function WeakPointPicker({ model }: { model: ReturnType<typeof useStudio>
               )
             })}
           </div>
-          <Button
+          {recommended.length > 0 && <Button
             type="button"
             size="sm"
             variant="glass"
@@ -116,7 +118,7 @@ export function WeakPointPicker({ model }: { model: ReturnType<typeof useStudio>
             onClick={() => chooseWeakPoints(recommended)}
           >
             选最弱的 {recommended.length} 项
-          </Button>
+          </Button>}
         </>
       )}
       {weakPractice && (

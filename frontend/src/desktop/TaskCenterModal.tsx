@@ -108,7 +108,11 @@ export function TaskCenterModal({ open, onClose, onRetryTask, onCountChange }: P
         ) : (
           <div className="space-y-2.5 max-h-[60vh] overflow-y-auto pr-1">
             {tasks.map((t) => {
-              const meta = STATUS_META[t.status] || STATUS_META.queued
+              const awaitingFiles = t.task_type === 'batch_grading' &&
+                t.items.some((it) => it.status === 'queued' && it.attempts > 0)
+              const meta = awaitingFiles
+                ? { ...STATUS_META.queued, label: '等待补传' }
+                : STATUS_META[t.status] || STATUS_META.queued
               const pct = t.total_count > 0 ? Math.round((t.done_count / t.total_count) * 100) : 0
               const isOpen = Boolean(expanded[t.id])
               return (
@@ -146,18 +150,18 @@ export function TaskCenterModal({ open, onClose, onRetryTask, onCountChange }: P
                     </button>
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {t.failed_count > 0 && (
+                      {(t.failed_count > 0 || awaitingFiles) && (
                         <Button
                           variant="glass"
                           size="sm"
-                          disabled={busyId === t.id}
+                          disabled={busyId === t.id || t.items.some((it) => it.status === 'running')}
                           onClick={() => void handleRetryFailed(t)}
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
-                          仅重试失败项
+                          {awaitingFiles ? '继续补传' : '仅重试失败项'}
                         </Button>
                       )}
-                      {(t.status === 'queued' || t.status === 'running') && (
+                      {t.status === 'queued' && (
                         <Button
                           variant="ghost"
                           size="sm"

@@ -16,14 +16,14 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import check_subject, allowed, assert_student_access, get_current_user, get_active_teacher_tenant
-from app.api.learning import tenant_header, own_question
+from app.api.learning import tenant_header, own_question, schedule_question_review
 from app.api.papers import access, grade, summary
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.models.entities import Exam, Student, KnowledgeNode, ExamSubmission
 from app.models.learning import ExamTemplate, Paper, Publication, Assignment, Enrollment, RetryLog
 from app.schemas.schemas import StageType, SubjectType
-from app.services.grading import Item, evaluate, explanation
+from app.services.grading import Item, evaluate_score, explanation
 from app.services.variants import BANK, generate
 from app.services.parser.vision_parser import preprocess_uploaded_files
 
@@ -529,17 +529,18 @@ def retry(qid: int, body: Retry, user=Depends(get_current_user), db: Session = D
     item = paper.items[q.order_index - 1]
     if item.get("kind") == "manual":
         raise HTTPException(422, "解答题请对照采分点复习")
-    ok, error = evaluate(item, body.answer)
+    result = evaluate_score(item, body.answer, subject=sub.exam.subject)
+    if result.get("needs_review"):
+        raise HTTPException(422, "答案暂时无法自动核对，请与老师确认。本次不调整复习计划。")
+    ok, error = result["correct"], result.get("error")
     db.add(RetryLog(question_id=q.id, correct=ok))
     record = db.get(Review, q.id)
     if not record:
         record = Review(question_id=q.id, due=sub.exam.exam_date + timedelta(days=1), step=0)
         db.add(record)
-    if ok and record.due and record.due <= date.today():
-        record.step += 1
-        record.due = date.today() + timedelta(days=2**record.step) if record.step < 4 else None
-    elif not ok:
-        record.step = 0
-        record.due = date.today() + timedelta(days=1)
+    # Early correct answers are practice only. A lapse always needs follow-up.
+    if not ok or (record.due and record.due <= date.today()):
+        db.flush()
+        schedule_question_review(db, q, record, "good" if ok else "again")
     db.commit()
     return dict(correct=ok, error=error, solution=explanation(item), next=record.due)

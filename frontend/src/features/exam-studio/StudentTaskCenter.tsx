@@ -144,9 +144,12 @@ export function StudentTaskCenter(
                 <Button variant="secondary" onClick={() => files(opened, 'key')}>
                   教师解析
                 </Button>
-                {opened.choice && (
+                {opened.items.length > 40 && (
+                  <span className="text-xs text-slate-600">OMR 识别卡最多 40 题，请分卷或用配套答题卡。</span>
+                )}
+                {(opened.omr_available ?? opened.choice) && (
                   <Button variant="secondary" onClick={() => files(opened, 'card')}>
-                    答题卡
+                    OMR 识别卡
                   </Button>
                 )}
                 <Button variant="secondary" onClick={() => files(opened, 'zip')}>

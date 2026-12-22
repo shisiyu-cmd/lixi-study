@@ -263,10 +263,13 @@ export function ExamPaperPreview(props: Props) {
               {folded ? <Shrink size={14} /> : <Expand size={14} />}
               {folded ? '恢复设置' : '全宽预览'}
             </Button>
+            {paper.mode !== 'draft' && paper.items.length > 40 && (
+              <span className="text-xs text-slate-600">超过 40 题，请用配套答题卡或分卷后导出 OMR 识别卡。</span>
+            )}
             <ExportMenu
               paper={paper}
               activeLayout={layout}
-              omr={paper.mode !== 'draft' && paper.choice}
+              omr={paper.mode !== 'draft' && (paper.omr_available ?? paper.choice)}
               download={download}
               externalOpen={preflightOpen}
               onExternalOpenChange={onPreflightOpenChange}

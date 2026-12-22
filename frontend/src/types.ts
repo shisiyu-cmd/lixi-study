@@ -216,6 +216,7 @@ export interface StudentDiagnosisReport {
     attempt_count: number
     weak_count: number
   }[]
+  consolidation_points?: StudentDiagnosisReport['weak_points']
   weak_points: {
     knowledge_node_id: number
     code: string

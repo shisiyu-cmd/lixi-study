@@ -53,7 +53,7 @@ def practice_points(db: Session, student: Student, subject: str) -> list[dict]:
                     elif not q.is_correct:
                         variant_seq[nd.id].clear()
 
-    conquered = {
+    recently_correct = {
         nid for nid, seq in variant_seq.items()
         if seq[-2:] == [True, True] and attempts_seq.get(nid, [False])[-1]
     }
@@ -81,7 +81,8 @@ def practice_points(db: Session, student: Student, subject: str) -> list[dict]:
             "effective_mastery": eff_m,
             "bkt_mastery": bkt_p if obs else None,
             "bkt_confidence": bkt_conf if obs else None,
-            "conquered": node.id in conquered,
+            "conquered": False,  # This list only contains historical mastery below 75%.
+            "recently_correct": node.id in recently_correct,
             "attempt_count": snap.attempt_count,
             "correct_count": snap.correct_count,
             "top_error_type": max(errors, key=errors.get) if errors else None,
@@ -89,7 +90,7 @@ def practice_points(db: Session, student: Student, subject: str) -> list[dict]:
     return sorted(
         points,
         key=lambda p: (
-            p["conquered"],
+            p["recently_correct"],
             p["effective_mastery"],
             p["mastery_score"],
             -p["attempt_count"],

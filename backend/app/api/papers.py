@@ -131,6 +131,7 @@ def summary(p, role):
         stage=p.exam.stage,
         submission=p.submission_id,
         choice=all(i["choices"] for i in p.items) and all(i.get("question_kind") != "multi_choice" for i in p.items),
+        omr_available=not draft and omr.supports_card(p.items),
         due=meta.due if meta else None,
         status="draft" if draft else (db.get(ExamSubmission, p.submission_id).status if p.submission_id else "open"),
         total=p.total_score,
@@ -328,12 +329,16 @@ def _personal_student_plan_inputs(
     bp: dict | None,
     pool: list,
     fallback_weights: dict[int, int],
-) -> tuple[list, dict[int, int], list[dict]]:
+) -> tuple[list, dict[int, int], list[dict], int]:
     """Build per-student weak-point pool & weights for class 'personal' mode without cross-student bleed."""
     pool_ids = {n.id for n in pool}
     weak_all = practice_points(db, student, b.subject)
-    weak_in_pool = [p for p in weak_all if p["knowledge_node_id"] in pool_ids]
-    s_weights = {n.id: int(fallback_weights.get(n.id, 0)) for n in pool}
+    eligible = [p for p in weak_all if p["knowledge_node_id"] in pool_ids]
+    recent = {p["knowledge_node_id"] for p in eligible if p["recently_correct"]}
+    weak_in_pool = [p for p in eligible if not p["recently_correct"]]
+    if recent and not bp and not (b.node_ids or b.node_id):
+        pool = [n for n in pool if n.id not in recent] or pool
+    s_weights = {n.id: 0 if n.id in recent else int(fallback_weights.get(n.id, 0)) for n in pool}
     for idx, wp in enumerate(weak_in_pool):
         nid = wp["knowledge_node_id"]
         s_weights[nid] = 1000 + (len(weak_in_pool) - idx) * 50 + int(100 - wp["mastery_score"])
@@ -343,8 +348,8 @@ def _personal_student_plan_inputs(
         weak_set = set(weak_ids)
         focused_pool = [n for n in pool if n.id in weak_set]
         if focused_pool:
-            return focused_pool, s_weights, weak_in_pool
-    return pool, s_weights, weak_in_pool
+            return focused_pool, s_weights, weak_in_pool, len(recent)
+    return pool, s_weights, weak_in_pool, len(recent)
 
 
 def _summarize_plan_nodes(slot_rows: list[dict]) -> list[dict]:
@@ -795,7 +800,7 @@ def plan_paper(
             res["personal_auto"] = personal_auto
             student_plans = []
             for s in students:
-                s_pool, s_weights, weak_in_pool = _personal_student_plan_inputs(
+                s_pool, s_weights, weak_in_pool, recent_count = _personal_student_plan_inputs(
                     db, s, b, bp, pool, stats[s.id]
                 )
                 s_plan = build_paper_plan(b, bp, slots, s_pool, stage, b.target, default_total, s_weights)
@@ -804,6 +809,7 @@ def plan_paper(
                         "student_id": s.id,
                         "student_name": s.name,
                         "weak_count": len(weak_in_pool),
+                        "consolidation_count": recent_count,
                         "personalized": bool(weak_in_pool),
                         "nodes": _summarize_plan_nodes(s_plan["slots"]),
                     }
@@ -889,7 +895,7 @@ def create(
             target = 45 if loss <= 20 else 80 if loss >= 45 else 65
         if target not in cache or b.mode == "personal":
             if b.mode == "personal" and not b.planned_slots:
-                s_pool, s_weights, _ = _personal_student_plan_inputs(db, s, b, bp, pool, stats[s.id])
+                s_pool, s_weights, _, _ = _personal_student_plan_inputs(db, s, b, bp, pool, stats[s.id])
             else:
                 s_pool = pool
                 s_weights = stats[s.id] if b.mode == "personal" else weights
@@ -1022,8 +1028,8 @@ def download(
             omr.word(p, sid, kind == "answers", layout=layout or "a4_double"),
             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         )
-    if kind == "card" and not all(q["choices"] for q in p.items):
-        raise HTTPException(422, "仅全单选试卷支持答题卡")
+    if kind == "card" and not omr.supports_card(p.items):
+        raise HTTPException(422, f"OMR 识别卡只支持 1 至 {omr.MAX_ITEMS} 道四选项单选或多选题，请分卷或使用普通答题卡")
     if kind == "zip":
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -1036,7 +1042,7 @@ def download(
                     _, data = preview_render.document(item, sid, part, layout or "a4_single")
                     suffix = "-" + (layout or "a4_single") if part == "sheet" else ""
                     z.writestr(f"{sid}-{item.id}-{part}{suffix}.pdf", data)
-                if all(q["choices"] for q in item.items):
+                if omr.supports_card(item.items):
                     z.writestr(f"{sid}-{item.id}-card.pdf", omr.pdf(item, sid, "card"))
         return Response(buf.getvalue(), media_type="application/zip")
     return Response(omr.pdf(p, sid, kind, layout=layout or "a4_single"), media_type="application/pdf")
@@ -1899,6 +1905,7 @@ def grade(db, p, user, answers, confidence=None, image=None, *, role="student", 
     for i, (item, answer) in enumerate(zip(p.items, answers)):
         human = item.get("kind") == "manual"
         points = item.get("points", round(scores[i + 1] - scores[i], 2))
+        needs_review = human
         if human:
             ok, error, err_type, earned = False, "等待老师按步骤评分", "待阅卷", 0.0
             grade_detail = None
@@ -1908,6 +1915,9 @@ def grade(db, p, user, answers, confidence=None, image=None, *, role="student", 
             err_type = grade_result.get("error_type")
             earned = grade_result["score"]
             grade_detail = grade_result.get("details")
+            needs_review = bool(grade_result.get("needs_review"))
+            if needs_review:
+                sub.status = "review_needed"
         stem = item["stem"] + (f"（单位 {item['unit']}）" if item.get("kind") and item["unit"] else "")
         sub_text = " ".join(
             f"{s.get('label', '')} {s.get('prompt', '')}".strip() for s in (item.get("sub_questions") or [])
@@ -1928,7 +1938,7 @@ def grade(db, p, user, answers, confidence=None, image=None, *, role="student", 
             is_correct=ok,
             error_type=None if ok else err_type,
             ai_analysis=diag_note + base_expl,
-            confidence=0 if human else confidence[i] if confidence else 1,
+            confidence=0 if needs_review else confidence[i] if confidence else 1,
         )
         qr.knowledge_links.append(QuestionKnowledgeLink(knowledge_node_id=item["node"]))
         if human:
@@ -1954,7 +1964,7 @@ def grade(db, p, user, answers, confidence=None, image=None, *, role="student", 
             pts = omr.centers(i, total=total_items)
             y = pts[0][1]
             x1_px = max(40, pts[0][0] - 90) if total_items > 20 else 80
-            x2_px = min(omr.W - 40, pts[-1][0] + 45) if total_items > 20 else 850
+            x2_px = min(omr.W - 40, pts[-1][0] + 45)
             qr.evidence = Evidence(
                 page=1,
                 box=[int(x1_px * 1000 / omr.W), int((y - 27) * 1000 / omr.H), int(x2_px * 1000 / omr.W), int((y + 27) * 1000 / omr.H)],
@@ -2008,7 +2018,7 @@ def batch(
                 try:
                     token, aligned, img = job.result()
                     p = db.query(Paper).filter_by(token=token).first()
-                    if not p or not all(i["choices"] for i in p.items) or p.exam.tenant_id != tenant_id:
+                    if not p or not omr.supports_card(p.items) or p.exam.tenant_id != tenant_id:
                         raise ValueError("卷号不匹配")
                     access(db, user, tenant_id, p.id, True)
                     n = len(p.items)

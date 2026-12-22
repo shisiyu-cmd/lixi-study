@@ -113,7 +113,7 @@ def build_student_diagnosis_report(
             avg_diff = round(sum(linked_diffs) / len(linked_diffs)) if linked_diffs else 3
             irt_responses.append((ratio, avg_diff, is_ch, days_ago))
 
-    conquered_nodes = {
+    recently_correct = {
         nid
         for nid, seq in node_variant_seq.items()
         if seq[-2:] == [True, True] and node_attempts_seq.get(nid, [False])[-1]
@@ -155,8 +155,10 @@ def build_student_diagnosis_report(
             choice_only=choice_only,
         )
         eff_mastery_by_node_id[node.id] = eff_m
-        is_conquered = node.id in conquered_nodes
-        if is_conquered:
+        is_conquered = node.id in recently_correct and snap.mastery_score >= 75.0
+        if node.id in recently_correct and not is_conquered:
+            m_status = "近期连对，待巩固"
+        elif is_conquered:
             m_status = "已攻克"
         elif snap.attempt_count <= 1 and bkt_conf < 50.0:
             m_status = "样本待确认"
@@ -190,7 +192,7 @@ def build_student_diagnosis_report(
         m["sum"] += snap.mastery_score
         m["count"] += 1
         m["attempts"] += snap.attempt_count
-        if snap.mastery_score < 70.0:
+        if snap.mastery_score < 70.0 and node.id not in recently_correct:
             m["weak"] += 1
 
     overall_mastery = round(sum(s.mastery_score for s in snapshots) / len(snapshots), 1) if snapshots else 0.0
@@ -208,7 +210,7 @@ def build_student_diagnosis_report(
 
     # Sort weak points using Bayesian effective_mastery + conquered awareness (prevents 1-item fluke from overriding chronic gaps)
     weak_points = sorted(
-        [i for i in all_items if i.mastery_score < 75.0],
+        [i for i in all_items if i.mastery_score < 75.0 and i.knowledge_node_id not in recently_correct],
         key=lambda x: (
             x.conquered,
             x.effective_mastery if x.effective_mastery is not None else x.mastery_score,
@@ -269,7 +271,7 @@ def build_student_diagnosis_report(
             p_mastery = mastery_by_node_id.get(pid)
             p_eff = eff_mastery_by_node_id.get(pid)
             # Flag if prerequisite is confirmed weak (<75) OR directly adjacent and untested
-            if (p_mastery is not None and p_mastery < 75.0 and pid not in conquered_nodes) or (
+            if (p_mastery is not None and p_mastery < 75.0 and pid not in recently_correct) or (
                 p_mastery is None and depth == 1
             ):
                 pair = (wp.knowledge_node_id, pid)
@@ -625,6 +627,9 @@ def build_student_diagnosis_report(
         overall_mastery=overall_mastery,
         module_mastery=module_mastery,
         weak_points=weak_points,
+        consolidation_points=[
+            i for i in all_items if i.mastery_score < 75.0 and i.knowledge_node_id in recently_correct
+        ],
         strong_points=strong_points,
         error_type_distribution=dict(error_counter),
         root_causes=root_causes,

@@ -415,7 +415,7 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
                           : 'bg-slate-100 text-slate-600'
                       }`}
                     >
-                      {sp.personalized ? `薄弱点精准规划（${sp.weak_count} 项）` : '暂无薄弱记录 · 范围综合'}
+                      {sp.personalized ? `薄弱点精准规划（${sp.weak_count} 项）` : sp.consolidation_count ? '近期连对 · 按教材范围综合出题' : '暂无薄弱记录 · 范围综合'}
                     </span>
                   </div>
                   <div className="flex flex-wrap gap-1">

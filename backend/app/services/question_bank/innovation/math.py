@@ -129,7 +129,7 @@ def _inn_sm_open_increasing_fn(rng: random.Random) -> dict[str, Any]:
         open_constraints={
             "var": "x",
             "point_values": [[0, c]],
-            "strictly_increasing_on": [-3.0, 3.0],
+            "strictly_increasing_on": "real",
         },
         competency_tags=["数学抽象", "逻辑推理"],
     )
@@ -161,6 +161,7 @@ def _inn_sm_open_even_fn(rng: random.Random) -> dict[str, Any]:
         open_constraints={
             "var": "x",
             "parity": "even",
+            "real_domain": True,
             "point_values": [[0, b], [1, y1]],
         },
         competency_tags=["数学抽象"],
@@ -414,7 +415,8 @@ def _inn_jm_open_quad_symmetry(rng: random.Random) -> dict[str, Any]:
             "var": "x",
             "parity": "even",
             "point_values": [[0, c]],
-            "strictly_decreasing_on": [0.5, 4.0],
+            "degree": 2,
+            "strictly_decreasing_on": "positive",
         },
         competency_tags=["数学抽象"],
     )

@@ -217,7 +217,8 @@ def _sm16_open_conic_chord(rng: random.Random) -> dict[str, Any]:
         open_constraints={
             "var": "x",
             "point_values": [[p // 2, 0]],
-            "strictly_increasing_on": [-2, 4],
+            "degree": 1,
+            "strictly_increasing_on": "real",
         },
         fig={"type": "parabola_conic", "params": {"p": p}, "strict_match": True},
     )

@@ -13,7 +13,17 @@ from app.services.grading import explanation
 from app.services.typeset import build_word_docx, compile_exam_typst_pdf, section_notes
 
 W, H = 1240, 1754
+MAX_ITEMS = 40
 CORNERS = [(70, 70), (1170, 70), (1170, 1684), (70, 1684)]
+
+
+def supports_card(items):
+    return 0 < len(items) <= MAX_ITEMS and all(len(item.get("choices") or []) == 4 for item in items)
+
+
+def _check_count(n: int):
+    if not 1 <= n <= MAX_ITEMS:
+        raise ValueError(f"OMR 识别卡支持 1 至 {MAX_ITEMS} 题，请分卷或使用普通答题卡")
 
 
 def centers(i, total: int = 20):
@@ -37,11 +47,12 @@ def card(paper, sid):
     draw.text((150, 225), f"PAPER    {paper.id}", font=font, fill=0)
     draw.text((150, 295), "NAME    ___________________", font=font, fill=0)
     total = len(paper.items)
+    _check_count(total)
     if total > 20:
         for col in range(2):
             for j, (x, _) in enumerate(centers(col * 20, total=total)):
                 draw.text((x, 385), "ABCD"[j], font=font, fill=0, anchor="mm")
-        for i in range(min(total, 40)):
+        for i in range(total):
             col = i // 20
             pts = centers(i, total=total)
             y = pts[0][1]
@@ -113,27 +124,32 @@ def read_bubbles(
     multi_choice_indices: set[int] | None = None,
 ) -> tuple[list[str], list[float]]:
     """Read OMR bubbles from a perspective-aligned sheet, supporting up to 40 items and multi-choice questions."""
-    n = max(1, min(40, int(total)))
+    n = int(total)
+    _check_count(n)
     multi_set = multi_choice_indices or set()
     two_col = n > 20
-    bg_x_strips_1col = [(220, 275), (400, 445), (585, 630), (770, 815), (955, 1020)]
-    bg_x_strips_2col = {
-        0: [(145, 168), (520, 565)],
-        1: [(565, 600), (1035, 1090)],
-    }
     patch_r = 9 if two_col else 10
     row_densities: list[list[float]] = []
+    faint_marks: list[bool] = []
     for i in range(n):
         row_centers = centers(i, total=n)
-        cy = row_centers[0][1]
-        strips = bg_x_strips_2col[i // 20] if two_col else bg_x_strips_1col
-        bg_samples = np.concatenate([aligned[cy - 12 : cy + 12, x0:x1].ravel() for x0, x1 in strips])
-        bg_level = float(np.percentile(bg_samples, 75))
-        ink_cutoff = min(bg_level * 0.72, bg_level - 26.0)
         density = []
+        faint = False
         for x, y in row_centers:
             patch = aligned[y - patch_r : y + patch_r, x - patch_r : x + patch_r]
+            # Compare to paper immediately beside this bubble. A row-wide
+            # reference confuses a horizontal lighting gradient with faint ink.
+            side = np.concatenate((
+                aligned[y - 10 : y + 10, x - 36 : x - 24],
+                aligned[y - 10 : y + 10, x + 24 : x + 36],
+            ), axis=1)
+            bg_level = float(np.median(side))
+            ink_cutoff = min(bg_level * 0.72, bg_level - 26.0)
             density.append(float(np.mean(patch < ink_cutoff)))
+            # A visible mark below the binarization threshold is not a confident blank.
+            if density[-1] < 0.15 and bg_level - float(np.median(patch)) >= 18:
+                faint = True
+        faint_marks.append(faint)
         row_densities.append(density)
 
     # Global largest-gap bimodal check: adapts smoothly when a whole sheet is marked with light 2B pencil
@@ -154,9 +170,11 @@ def read_bubbles(
         hit = [j for j, v in enumerate(density) if v > hit_thresh]
         has_mid_gray = any(0.15 <= v <= hit_thresh for v in density)
         is_multi = idx in multi_set
-        ambiguous = has_mid_gray or (not is_multi and len(hit) > 1) or (is_multi and len(hit) == 0)
+        ambiguous = faint_marks[idx] or has_mid_gray or (not is_multi and len(hit) > 1) or (is_multi and len(hit) == 0)
         answers.append("".join("ABCD"[j] for j in hit))
         confidence.append(0.45 if ambiguous else 0.99)
+    if not any(answers):
+        confidence = [0.45] * n
     return answers, confidence
 
 

@@ -280,6 +280,7 @@ class StudentDiagnosisReport(BaseModel):
     overall_mastery: float
     module_mastery: list[ModuleMasteryItem]
     weak_points: list[WeakKnowledgeItem]
+    consolidation_points: list[WeakKnowledgeItem] = Field(default_factory=list)
     strong_points: list[WeakKnowledgeItem]
     error_type_distribution: dict[str, int]
     root_causes: list[PrerequisiteRootCause]

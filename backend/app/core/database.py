@@ -3,52 +3,25 @@ from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from app.core.config import get_settings
+from app.core.migrations import COLUMN_MIGRATIONS, _REVIEW_QUEUE_MIGRATIONS as _REVIEW_QUEUE_MIGRATIONS
 
 
 class Base(DeclarativeBase):
     pass
 
 
-_KNOWLEDGE_CARD_MIGRATIONS = {
-    "textbook_tree_path": "TEXT NOT NULL DEFAULT ''",
-    "worked_examples": "TEXT NOT NULL DEFAULT '[]'",
-    "confusion_table": "TEXT NOT NULL DEFAULT '[]'",
-}
-
-_REVISION_TABLES = ("generated_papers", "teacher_paper_drafts")
-
-_REVIEW_QUEUE_MIGRATIONS = {
-    "stability": "REAL",
-    "difficulty": "REAL",
-    "last_reviewed": "DATE",
-    "lapses": "INTEGER NOT NULL DEFAULT 0",
-}
-
-
 def ensure_schema_migrations(bind) -> None:
-    """Lightweight additive migration for existing local SQLite DBs (create_all never alters tables)."""
+    """Apply the same additive changes checked by the desktop snapshot hook."""
     inspector = inspect(bind)
     tables = set(inspector.get_table_names())
-    if "knowledge_cards" in tables:
-        existing = {c["name"] for c in inspector.get_columns("knowledge_cards")}
-        missing = {k: v for k, v in _KNOWLEDGE_CARD_MIGRATIONS.items() if k not in existing}
-        if missing:
-            with bind.begin() as conn:
-                for name, ddl in missing.items():
-                    conn.execute(text(f"ALTER TABLE knowledge_cards ADD COLUMN {name} {ddl}"))
-    for tbl in _REVISION_TABLES:
-        if tbl in tables:
-            cols = {c["name"] for c in inspector.get_columns(tbl)}
-            if "revision" not in cols:
-                with bind.begin() as conn:
-                    conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN revision INTEGER NOT NULL DEFAULT 1"))
-    if "mistake_review_queue" in tables:
-        existing_r = {c["name"] for c in inspector.get_columns("mistake_review_queue")}
-        missing_r = {k: v for k, v in _REVIEW_QUEUE_MIGRATIONS.items() if k not in existing_r}
-        if missing_r:
-            with bind.begin() as conn:
-                for name, ddl in missing_r.items():
-                    conn.execute(text(f"ALTER TABLE mistake_review_queue ADD COLUMN {name} {ddl}"))
+    with bind.begin() as conn:
+        for table, changes in COLUMN_MIGRATIONS.items():
+            if table not in tables:
+                continue
+            existing = {c["name"] for c in inspector.get_columns(table)}
+            for name, ddl in changes.items():
+                if name not in existing:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
 
 
 def _build_engine(database_url: str):

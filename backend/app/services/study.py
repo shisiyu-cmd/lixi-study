@@ -13,6 +13,7 @@ from app.models.entities import (
     StudentMasterySnapshot,
 )
 from app.models.learning import Review
+from app.services.diagnosis.mastery import _countable_submission_clause
 from app.services.variants import BANK
 
 
@@ -34,13 +35,18 @@ def daily(db, student, subject):
             selectinload(ExamSubmission.questions).selectinload(QuestionRecord.knowledge_links),
             selectinload(ExamSubmission.questions).joinedload(QuestionRecord.evidence),
         )
-        .filter(ExamSubmission.student_id == student.id, Exam.subject == subject, Exam.stage == student.stage)
+        .filter(
+            ExamSubmission.student_id == student.id,
+            ExamSubmission.tenant_id == student.tenant_id,
+            Exam.tenant_id == student.tenant_id,
+            Exam.subject == subject,
+            Exam.stage == student.stage,
+            _countable_submission_clause(),
+        )
         .order_by(Exam.exam_date, ExamSubmission.id)
         .all()
     )
     for sub in records:
-        if sub.status != "confirmed" and sub.parser_provider not in ("seed-demo", "demo-mode"):
-            continue
         for q in sub.questions:
             for link in q.knowledge_links:
                 k = link.knowledge_node_id
@@ -73,7 +79,7 @@ def daily(db, student, subject):
     def state(k):
         r = attempts[k]
         if k in passed:
-            return "已攻克"
+            return "已攻克" if mastery.get(k, 0) >= 75 else "近期连对，待巩固"
         if len(r) >= 3 and r[-3:].count(False) == 3:
             return "反复失分"
         if len(r) >= 3 and sum(a != b for a, b in zip(r[-5:], r[-5:][1:])) >= 2:

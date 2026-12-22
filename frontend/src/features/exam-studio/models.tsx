@@ -165,6 +165,7 @@ export type PaperPlanResponse = {
     student_id: number
     student_name: string
     weak_count: number
+    consolidation_count?: number
     personalized: boolean
     nodes: { node_id: number; code: string; name: string; count: number }[]
   }[]
@@ -198,6 +199,7 @@ export type Paper = {
   name: string
   student_id: number | null
   choice: boolean
+  omr_available?: boolean
   submission: number | null
   items: PaperItem[]
 }

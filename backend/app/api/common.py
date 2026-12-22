@@ -190,3 +190,12 @@ def _parse_or_error(**kwargs):
         return parser_fn(**kwargs)
     except Exception:
         raise HTTPException(502, "识别服务不可用，未写入试卷成绩")
+
+
+def require_complete_scan(result, demo=False):
+    failures = getattr(result, "failed_blocks", None)
+    if failures:
+        raise HTTPException(502, f"{'、'.join(failures[:6])}未能识别，整份成绩未写入，请核对后重试")
+    provider = (result.parser_provider or "").strip().lower()
+    if not provider or not result.questions or (not demo and provider.startswith(("demo", "seed-demo"))):
+        raise HTTPException(502, "未获得有效识别结果，未写入成绩")

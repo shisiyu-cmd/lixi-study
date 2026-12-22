@@ -94,6 +94,7 @@ export function ClassUpload(model: ReturnType<typeof useGrading>) {
           <div>
             <label className="block text-xs font-medium text-slate-600 mb-1">科目</label>
             <Select
+              disabled={Boolean(retryTaskCtx) || batchBusy}
               value={subject}
               onChange={(e) => {
                 setSubject(e.target.value as SubjectType)
@@ -147,7 +148,7 @@ export function ClassUpload(model: ReturnType<typeof useGrading>) {
             <span className="text-xs font-medium text-slate-600">
               勾选同阶段参试学生（已选 {batchSelectedIds.length} 人）
             </span>
-            <div className="flex items-center gap-2 text-xs">
+            {!retryTaskCtx && <div className="flex items-center gap-2 text-xs">
               <Pressable
                 type="button"
                 className="text-teal-700 hover:underline"
@@ -165,12 +166,12 @@ export function ClassUpload(model: ReturnType<typeof useGrading>) {
               >
                 清空
               </Pressable>
-            </div>
+            </div>}
           </div>
           <div className="flex flex-wrap gap-2">
             {batchEligible.map((s) => {
               const checked = batchSelectedIds.includes(s.id)
-              const lockedOut = Boolean(retryTaskCtx && !retryTaskCtx.failedStudentIds.includes(s.id))
+              const lockedOut = Boolean(retryTaskCtx) || batchBusy
               const stageMismatch = Boolean(batchFirstStage && s.stage !== batchFirstStage && !checked)
               return (
                 <Pressable

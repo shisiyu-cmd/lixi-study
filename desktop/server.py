@@ -15,6 +15,7 @@ from pathlib import Path
 
 import uvicorn
 from app.core.config import Settings
+from app.core.migrations import COLUMN_MIGRATIONS
 from dotenv import dotenv_values
 from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
@@ -55,8 +56,6 @@ _EXPECTED_TABLES = {
     "workspace_checkpoints",
     "desktop_tasks",
 }
-_EXPECTED_CARD_COLS = {"textbook_tree_path", "worked_examples", "confusion_table"}
-_EXPECTED_REVISION_TABLES = ("generated_papers", "teacher_paper_drafts")
 
 
 def _pending_upgrade_reasons(conn: sqlite3.Connection) -> list[str]:
@@ -65,16 +64,10 @@ def _pending_upgrade_reasons(conn: sqlite3.Connection) -> list[str]:
     missing_tables = sorted(_EXPECTED_TABLES - tables)
     if missing_tables:
         reasons.append("tables:" + ",".join(missing_tables))
-    if "knowledge_cards" in tables:
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(knowledge_cards)").fetchall()}
-        missing_cols = sorted(_EXPECTED_CARD_COLS - cols)
-        if missing_cols:
-            reasons.append("cols:" + ",".join(missing_cols))
-    for tbl in _EXPECTED_REVISION_TABLES:
-        if tbl in tables:
-            cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
-            if "revision" not in cols:
-                reasons.append(f"col:{tbl}.revision")
+    for table, changes in COLUMN_MIGRATIONS.items():
+        if table in tables:
+            cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+            reasons.extend(f"col:{table}.{col}" for col in changes if col not in cols)
     journal = conn.execute("PRAGMA journal_mode").fetchone()
     if not journal or str(journal[0]).lower() != "wal":
         reasons.append("journal:wal")

@@ -11,7 +11,7 @@ import {
   type SubmissionDetail,
   type SubmissionListItem,
 } from '../../types'
-import type { ReviewRestorePayload } from './CrossStudentQuestionReview'
+import type { ReviewRestorePayload } from './reviewDraft'
 
 type CachedBatchContext = {
   title: string
@@ -25,7 +25,6 @@ type CachedBatchContext = {
 export type RetryTaskContext = {
   taskId: number
   taskTitle: string
-  allItems: DesktopTaskRecord['items']
   failedStudentIds: number[]
   needsReattach: boolean
   missingLabels: string[]
@@ -114,6 +113,9 @@ export function useGrading({
   const clearPendingReviewRestore = useCallback(() => setPendingReviewRestore(null), [])
   const cancelRetryMode = useCallback(() => {
     setRetryTaskCtx(null)
+    setBatchFiles([])
+    setBatchSelectedIds([])
+    setBatchDemo(false)
     setUploadError(null)
   }, [])
 
@@ -316,6 +318,16 @@ export function useGrading({
     existingTask?: RetryTaskContext | null
   }) => {
     const { studentIds, files: upFiles, examTitle, examSubject, date, total, demo, existingTask } = opts
+    if (batchBusyRef.current) return
+    if (existingTask && (
+      studentIds.length !== existingTask.failedStudentIds.length ||
+      studentIds.some((sid, index) => sid !== existingTask.failedStudentIds[index]) ||
+      (!demo && upFiles.length !== studentIds.length)
+    )) {
+      setUploadError('重试名单与失败项不一致，请重新打开任务并核对文件顺序。')
+      return
+    }
+    batchBusyRef.current = true
     setBatchBusy(true)
     setUploadError(null)
     setBatchEvents([])
@@ -323,42 +335,17 @@ export function useGrading({
 
     const runItems = studentIds.map((sid, idx) => ({
       key: `st-${sid}`,
-      label: `${studentMap.get(sid)?.name || `学生 #${sid}`}${!demo && upFiles[idx] ? ` · ${upFiles[idx].name}` : ''}`,
+      label: `${studentMap.get(sid)?.name || `学生 #${sid}`}${!demo && upFiles[idx] ? ` · ${upFiles[idx].name}` : ''}`.slice(0, 120),
       student_id: sid,
       submission_id: null as number | null,
-      status: 'running' as 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'needs_check',
+      status: 'queued' as const,
       error: '',
-      attempts: 1,
+      attempts: 0,
     }))
 
-    const buildMergedItems = (currentRun: typeof runItems) => {
-      if (!existingTask) return currentRun
-      const bySid = new Map(currentRun.map((it) => [it.student_id, it]))
-      const byKey = new Map(currentRun.map((it) => [it.key, it]))
-      return existingTask.allItems.map((orig) => {
-        const sid = orig.student_id ?? Number(String(orig.key || '').replace(/^st-/, ''))
-        const matched = (Number.isFinite(sid) ? bySid.get(sid) : undefined) || byKey.get(orig.key)
-        if (!matched) return orig
-        return {
-          ...orig,
-          student_id: orig.student_id ?? matched.student_id,
-          status: matched.status,
-          error: matched.error,
-          submission_id: matched.submission_id ?? orig.submission_id ?? null,
-          attempts: Math.max(Number(orig.attempts || 1), matched.attempts),
-        }
-      })
-    }
-
-    let taskId: number | null = existingTask ? existingTask.taskId : null
+    let taskId = existingTask?.taskId
     try {
-      if (existingTask) {
-        try {
-          await api.updateTask(existingTask.taskId, { items: buildMergedItems(runItems), status: 'running' })
-        } catch {
-          // best-effort status sync
-        }
-      } else {
+      if (!existingTask) {
         let providerId = ''
         let modelName = ''
         try {
@@ -368,23 +355,19 @@ export function useGrading({
         } catch {
           // non-owner teachers or offline mode
         }
-        try {
-          const createdTask = await api.createTask({
-            task_type: 'batch_grading',
-            subject: examSubject,
-            title: `整班批改 · ${examTitle}`,
-            operation_id: `batch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            provider_id: providerId,
-            model_name: modelName,
-            items: runItems,
-          })
-          taskId = createdTask.id
-        } catch {
-          // Best-effort task tracking; never block upload
-        }
+        const createdTask = await api.createTask({
+          task_type: 'batch_grading',
+          subject: examSubject,
+          title: ('整班批改 · ' + examTitle).slice(0, 140),
+          operation_id: 'batch-' + (globalThis.crypto?.randomUUID?.() || Date.now() + '-' + Math.random()),
+          provider_id: providerId,
+          model_name: modelName,
+          items: runItems,
+        })
+        taskId = createdTask.id
       }
 
-      if (taskId !== null) {
+      if (taskId != null) {
         const filesByStudentId = new Map<number, File>(
           batchRetryFileCache.get(taskId)?.filesByStudentId || [],
         )
@@ -404,6 +387,8 @@ export function useGrading({
       }
 
       const fd = new FormData()
+      if (!taskId) throw new Error('未获取批改任务编号')
+      fd.append(existingTask ? 'retry_task_id' : 'batch_task_id', String(taskId))
       fd.append('subject', examSubject)
       fd.append('title', examTitle)
       fd.append('student_ids', JSON.stringify(studentIds))
@@ -429,44 +414,22 @@ export function useGrading({
           const ev = JSON.parse(line.slice(5).trim())
           received++
           setBatchEvents((old) => [...old, ev])
-          const matched = runItems.find((it) => it.student_id === ev.student_id)
-          if (matched) {
-            matched.status = ev.error ? 'failed' : 'succeeded'
-            matched.error = ev.error ? String(ev.error).slice(0, 200) : ''
-            matched.submission_id = ev.submission_id || null
-          }
+          if (taskId && !ev.error) batchRetryFileCache.get(taskId)?.filesByStudentId.delete(ev.student_id)
         }
       }
-      for (const it of runItems) {
-        if (it.status === 'running') {
-          it.status = 'needs_check'
-          it.error = '未收到回执，请先核对提交记录，避免重复调用'
-        }
-      }
-      if (taskId !== null) {
-        void api.updateTask(taskId, { items: buildMergedItems(runItems) }).catch(() => {})
-      }
+      if (!batchRetryFileCache.get(taskId)?.filesByStudentId.size && !demo) batchRetryFileCache.delete(taskId)
       setRetryTaskCtx(null)
+      setBatchFiles([])
+      setBatchSelectedIds([])
       await loadList()
       onDataChanged()
       if (received !== studentIds.length) setUploadError('部分答卷未返回结果，请核对提交记录后再试。')
     } catch (err) {
-      for (const it of runItems) {
-        if (it.status === 'running') {
-          it.status = 'needs_check'
-          it.error = err instanceof Error ? err.message : '连接中断，请核对结果'
-        }
-      }
-      if (taskId !== null) {
-        void api
-          .updateTask(taskId, {
-            items: buildMergedItems(runItems),
-            error_summary: err instanceof Error ? err.message : '整班并发解析失败',
-          })
-          .catch(() => {})
-      }
+      // The server records each result atomically. A stale network response
+      // must never replace a success or turn an unknown result into a retry.
       setUploadError(err instanceof Error ? err.message : '整班并发解析失败')
     } finally {
+      batchBusyRef.current = false
       setBatchBusy(false)
     }
   }
@@ -504,7 +467,7 @@ export function useGrading({
   useEffect(() => {
     if (!pendingCheckpoint || pendingCheckpoint.doc_type !== 'review_draft' || historyLoading) return
     const targetExamId = Number(pendingCheckpoint.payload?.exam_id || 0)
-    const staged = pendingCheckpoint.payload?.staged as Record<string, { score: number; question_no?: string }> | undefined
+    const staged = pendingCheckpoint.payload?.staged as ReviewRestorePayload['staged'] | undefined
     const match = submissions.find((s) => s.exam_id === targetExamId)
     if (!match || !staged || Object.keys(staged).length === 0) {
       setUploadError('未找到该复核暂存点对应的答卷或当前无权限访问，已保留正式成绩不变。')
@@ -552,7 +515,9 @@ export function useGrading({
     setUploadError(null)
     onRetryTaskConsumed?.()
 
-    if (failedStudentIds.length === 0) {
+    if (failedStudentIds.length === 0 || failedStudentIds.length !== targetItems.length) {
+      setBatchSelectedIds([])
+      setBatchFiles([])
       setUploadError('该任务中的失败学生不在当前可访问名单中，请核对学生授权后再重试。')
       return
     }
@@ -564,7 +529,6 @@ export function useGrading({
     const ctx: RetryTaskContext = {
       taskId: task.id,
       taskTitle: task.title,
-      allItems: task.items || [],
       failedStudentIds,
       needsReattach: !hasAllCachedFiles,
       missingLabels,
@@ -590,6 +554,7 @@ export function useGrading({
         existingTask: ctx,
       })
     } else {
+      setBatchDemo(false)
       setBatchFiles([])
     }
   }, [pendingRetryTask, students])

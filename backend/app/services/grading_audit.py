@@ -55,7 +55,7 @@ def _extract_fill_answer(text: str) -> str:
     if not s:
         return ""
     student_part = re.split(r"(?:正确|标准|参考|应为)", s, maxsplit=1)[0].strip()
-    student_part = re.sub(r"^(?:学生|作答|手写|答案|结果|填|写|答)[:：\s]*", "", student_part)
+    student_part = re.sub(r"^(?:学生\s*)?(?:作答|手写|答案|结果|填|写|答)[:：\s]*", "", student_part)
     student_part = re.sub(r"[（(](?:正确|错误|对|错|漏单位|部分正确)[）)]\s*$", "", student_part).strip()
     student_part = student_part.strip("，,。.;；")
     return student_part or s
@@ -65,36 +65,23 @@ def _answers_equivalent(a: str, b: str, question_type: str = "fill") -> bool:
     sa, sb = (a or "").strip(), (b or "").strip()
     if not sa or not sb:
         return True
-    if sa.lower() == sb.lower():
+    if sa == sb:
         return True
 
-    # Smart extraction when comparing VLM natural-language summary vs full-block OCR text
+    # Prefer an explicit handwritten answer over numbers and options in the stem.
+    explicit = re.findall(r"(?:学生(?:手写|作答|答案)?|作答|手写|答案|答|结果)\s*[:：]\s*([^\n]+)", sb)
+    if explicit:
+        sb = explicit[-1].strip()
+    elif "\n" in sb:
+        sb = sb.splitlines()[-1].strip()
     if question_type == "choice":
-        ca = _extract_choice_answer(sa)
-        cb = _extract_choice_answer(sb)
-        if ca and cb:
-            return ca == cb
-        # If OCR returned a full question dump (stem + options A. B. C. D.), don't false-flag prose summary
-        if len(sb) > 36 or "\n" in sb:
-            return True
-    else:
-        fa = _extract_fill_answer(sa)
-        fb = _extract_fill_answer(sb)
-        # If local OCR returned a multi-line full question block (stem + handwriting), verify extracted VLM answer appears in OCR
-        if (len(sb) > 40 or "\n" in sb) and fa and len(fa) <= 24:
-            if fa.lower() in sb.lower():
-                return True
-            # Also check any trailing arithmetic result (e.g. '12+3=15' -> '15') inside OCR lines
-            rhs_hits = re.findall(r"=\s*([^\s,，。;；\n]{1,24})", sb)
-            if any(equal(fa, rhs) or fa.lower() == rhs.lower() for rhs in rhs_hits):
-                return True
-            # Full-question OCR with prose VLM description (not a short answer) shouldn't cause false positives
-            if len(sa) > 28:
-                return True
-        sa, sb = fa, fb
-        if sa.lower() == sb.lower():
-            return True
-
+        ca, cb = _extract_choice_answer(sa), _extract_choice_answer(sb)
+        return bool(ca and cb and ca == cb)
+    sa, sb = _extract_fill_answer(sa), _extract_fill_answer(sb)
+    if "=" in sb and "=" not in sa:
+        sb = sb.rsplit("=", 1)[-1].strip()
+    if sa == sb:
+        return True
     try:
         if equal(sa, sb) or formula_equal(sa, sb):
             return True

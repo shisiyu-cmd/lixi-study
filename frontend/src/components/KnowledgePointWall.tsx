@@ -150,6 +150,17 @@ export function StudentKnowledgeWall({
         </div>
       </div>
 
+      {!!report.consolidation_points?.length && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-teal-800">
+          <span>近期连对，待巩固</span>
+          {report.consolidation_points.map((point) => (
+            <Button type="button" size="sm" variant="glass" key={point.knowledge_node_id}
+              onClick={() => setSelected(point)}>
+              {point.name} · {point.mastery_score}%
+            </Button>
+          ))}
+        </div>
+      )}
       {visibleNodes.length === 0 ? (
         <div className="flex items-center gap-2 text-sm text-emerald-700 bg-emerald-50 border border-emerald-200/70 p-4 rounded-xl">
           <CheckCircle2 className="w-4 h-4 shrink-0" />

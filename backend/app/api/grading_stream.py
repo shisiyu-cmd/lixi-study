@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import shutil
+import tempfile
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
@@ -17,7 +18,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session, joinedload
 
-from app.api.common import _parse_or_error, reserve_vision, validate_upload_content
+from app.api.common import _parse_or_error, require_complete_scan, reserve_vision, validate_upload_content
 from app.api.deps import (
     allowed,
     assert_student_access,
@@ -26,6 +27,7 @@ from app.api.deps import (
     readable_submission,
 )
 from app.api.learning import tenant_header
+from app.api.workspace import claim_batch, record_batch_result
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.models.entities import (
@@ -36,6 +38,7 @@ from app.models.entities import (
     QuestionRecord,
     Student,
     Tenant,
+    TenantMembership,
 )
 from app.models.learning import (
     Evidence,
@@ -47,6 +50,7 @@ from app.services.diagnosis.engine import recompute_student_mastery
 from app.services.image_tools import erase_handwriting_file
 from app.services.layout import detect_figure_regions_file
 from app.services.parser.vision_parser import (
+    PageLimitError,
     parse_exam_images,
     preprocess_uploaded_files,
 )
@@ -67,7 +71,7 @@ def _check_ext(filename: str | None) -> str:
     return ext
 
 
-def _store_submission(db, sub, parsed, node_code_to_id):
+def _store_submission(db, sub, parsed, node_code_to_id, task_id=None):
     sub.total_obtained = round(sum(q.obtained_score for q in parsed.questions), 2)
     sub.total_max = round(sum(q.max_score for q in parsed.questions), 2)
     db.add(sub)
@@ -93,7 +97,7 @@ def _store_submission(db, sub, parsed, node_code_to_id):
         db.flush()
         if q.rubric or q.box or q.red_score is not None:
             db.add(Evidence(question_id=qr.id, hits=q.rubric, page=q.page, box=q.box, red_score=q.red_score))
-        valid_nids = [node_code_to_id[c] for c in q.knowledge_codes if c in node_code_to_id]
+        valid_nids = [node_code_to_id[c] for c in dict.fromkeys(q.knowledge_codes) if c in node_code_to_id]
         link_weights = (
             [1.0] if len(valid_nids) == 1
             else [0.7, 0.3] if len(valid_nids) == 2
@@ -103,17 +107,13 @@ def _store_submission(db, sub, parsed, node_code_to_id):
             db.add(QuestionKnowledgeLink(question_record_id=qr.id, knowledge_node_id=node_id, weight=lw))
     db.flush()
     recompute_student_mastery(db, sub.student, sub.exam.subject, commit=False)
+    if task_id:
+        record_batch_result(db, task_id, sub.student_id, submission_id=sub.id)
     db.commit()
 
 
 def _validate_content(ext, data):
     validate_upload_content(ext, data)
-
-
-def _check_result(parsed, demo):
-    provider = (parsed.parser_provider or "").strip().lower()
-    if not provider or not parsed.questions or (not demo and provider.startswith(("demo", "seed-demo"))):
-        raise HTTPException(502, "未获得有效识别结果，未写入成绩")
 
 
 @router.get("/submissions/{submission_id}/pages/{page}/clean")
@@ -224,6 +224,8 @@ def batch_free_photo_upload(
     subject: SubjectType = Form(...),
     title: str = Form(..., min_length=1, max_length=200),
     student_ids: str = Form(...),  # JSON list of ints matching uploaded files order
+    batch_task_id: int | None = Form(None, ge=1),
+    retry_task_id: int | None = Form(None, ge=1),
     exam_date_str: str | None = Form(default=None),
     total_score: float = Form(default=100.0, gt=0, le=10000),
     demo_mode: bool = Form(default=False),
@@ -302,6 +304,13 @@ def batch_free_photo_upload(
         else:
             file_payloads.append((st_id, None, None, None))
 
+    if batch_task_id and retry_task_id:
+        raise HTTPException(422, "首次批改与重试不能同时指定")
+    task_id = retry_task_id or batch_task_id
+    original = claim_batch(db, ctx, task_id, sid_list, subject, stage, bool(retry_task_id), demo_mode) if task_id else None
+    original_id = original.id if original else None
+    if original:
+        title, parsed_date, total_score = original.title, original.exam_date, original.total_score
     classroom_id = first_student.classroom_id
     model = tenant.vision_model
     base_url = tenant.vision_base_url
@@ -339,6 +348,8 @@ def batch_free_photo_upload(
             dst.write_bytes(raw_bytes)
             try:
                 proc_imgs = preprocess_uploaded_files([dst], proc_dir)
+            except PageLimitError:
+                raise
             except Exception:
                 shutil.rmtree(st_root, ignore_errors=True)
                 raise ValueError("图片或 PDF 文件损坏，无法解析")
@@ -368,7 +379,7 @@ def batch_free_photo_upload(
             model_override=model,
             force_demo=demo_mode,
         )
-        _check_result(parsed, demo_mode)
+        require_complete_scan(parsed, demo_mode)
         used = False
         if cached_master:
             def _norm_stem(s: str) -> str:
@@ -394,14 +405,21 @@ def batch_free_photo_upload(
                     tenant_id=tenant_id, cache_key=cache_key
                 ).first()
                 master = cache.questions if cache else None
-                exam_id = None
+                exam_id = original_id
 
                 def persist(st_id, get_result):
                     nonlocal exam_id, master
                     try:
                         rel_urls, parsed, used = get_result()
+                        # The request session can be closed by the time the stream writes.
+                        # Read current membership and grants inside the submission transaction.
+                        membership = sdb.query(TenantMembership).filter_by(
+                            tenant_id=tenant_id, user_id=uploader_id
+                        ).populate_existing().one_or_none()
+                        if not membership or membership.role not in ("teacher", "owner"):
+                            raise ValueError("教师授权已变更")
                         student = sdb.query(Student).filter(
-                            Student.id == st_id, allowed(sdb, mem, subject), Student.stage == stage
+                            Student.id == st_id, allowed(sdb, membership, subject), Student.stage == stage
                         ).populate_existing().one_or_none()
                         if not student:
                             raise ValueError
@@ -419,7 +437,7 @@ def batch_free_photo_upload(
                             raw_images=rel_urls, ai_summary=parsed.summary,
                             parser_provider=parsed.parser_provider + ("+cached-master" if used else ""),
                         )
-                        _store_submission(sdb, sub, parsed, node_code_to_id)
+                        _store_submission(sdb, sub, parsed, node_code_to_id, task_id)
                         saved.add(st_id)
                         exam_id = sub.exam_id
                         if not master and st_id == sid_list[0]:
@@ -447,6 +465,13 @@ def batch_free_photo_upload(
                         message = "解析失败，请检查文件或视觉识别配置"
                         if isinstance(exc, HTTPException) and exc.status_code == 429:
                             message = "本月视觉识别次数已用完"
+                        if isinstance(exc, PageLimitError):
+                            message = str(exc)
+                        if isinstance(exc, HTTPException) and exc.status_code == 502:
+                            message = exc.detail
+                        if task_id:
+                            record_batch_result(sdb, task_id, st_id, error=message)
+                            sdb.commit()
                         event = {"student_id": st_id, "error": message}
                     return "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
 
@@ -462,6 +487,10 @@ def batch_free_photo_upload(
                     for future in as_completed(futures):
                         yield persist(futures[future], future.result)
         finally:
+            if task_id:
+                with Session(bind) as cleanup:
+                    record_batch_result(cleanup, task_id, None, error="批改中断，请核对原卷和提交记录")
+                    cleanup.commit()
             for st_id in set(sid_list) - saved:
                 shutil.rmtree(batch_root / f"st_{st_id}", ignore_errors=True)
             if not saved:
@@ -473,7 +502,7 @@ def batch_free_photo_upload(
 @router.post("/papers/{pid}/grade-step-photo")
 async def grade_essay_step_photo(
     pid: int,
-    item_index: int = Form(..., ge=0, le=30),
+    item_index: int = Form(..., ge=0, le=59),
     file: UploadFile = File(...),
     user=Depends(get_current_user),
     tid: int | None = tenant_header,
@@ -498,17 +527,19 @@ async def grade_essay_step_photo(
     if not raw_bytes or len(raw_bytes) > 12 * 1024 * 1024:
         raise HTTPException(422, "请上传 12MB 以内的清晰手写解题照片")
 
-    settings = get_settings()
-    tmp_dir = settings.upload_path / f"stepcheck_{uuid.uuid4().hex[:10]}"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    suffix = Path(file.filename or "step.jpg").suffix.lower() or ".jpg"
-    raw_path = tmp_dir / f"raw{suffix}"
-    raw_path.write_bytes(raw_bytes)
-    try:
-        proc_imgs = preprocess_uploaded_files([raw_path], tmp_dir / "proc")
-    except Exception:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-        raise HTTPException(422, "图片格式无效，请上传 JPG/PNG/WebP 照片")
+    # Self-checks are ephemeral. Clean up before model calls, including when offline.
+    with tempfile.TemporaryDirectory(prefix="lixi-step-") as work:
+        tmp_dir = Path(work)
+        suffix = Path(file.filename or "step.jpg").suffix.lower() or ".jpg"
+        if suffix not in {".jpg", ".jpeg", ".png", ".webp"}:
+            raise HTTPException(422, "请上传 JPG/PNG/WebP 照片")
+        raw_path = tmp_dir / f"raw{suffix}"
+        raw_path.write_bytes(raw_bytes)
+        try:
+            images = preprocess_uploaded_files([raw_path], tmp_dir / "proc")
+            photo = images[0].read_bytes()
+        except Exception:
+            raise HTTPException(422, "图片格式无效，请上传 JPG/PNG/WebP 照片")
 
     from app.services.ai_providers import resolve_provider_runtime
 
@@ -517,7 +548,7 @@ async def grade_essay_step_photo(
         base_url_override=tenant.vision_base_url if tenant else None,
         model_override=tenant.vision_model if tenant else None,
     )
-    if api_key and proc_imgs:
+    if api_key and photo:
         import base64
 
         from openai import OpenAI
@@ -525,7 +556,7 @@ async def grade_essay_step_photo(
         from app.services.distiller import parse_llm_json
 
         reserve_vision(db, paper.student.tenant_id, 1)
-        b64 = base64.b64encode(proc_imgs[0].read_bytes()).decode("ascii")
+        b64 = base64.b64encode(photo).decode("ascii")
         rubric_lines = "\n".join(f"- 步骤{i+1}（{r.get('points', 2)}分）：{r.get('name')}" for i, r in enumerate(rubric))
         prompt = f"""你是严谨的中学理科阅卷老师。请查看学生手写解题过程照片，逐条对照下方采分点核对得分（严禁凭感觉给总分，必须按采分点判定 hit/partial/miss）。
 题目：{item.get('stem', '')}
@@ -558,11 +589,16 @@ async def grade_essay_step_photo(
             parsed = parse_llm_json(resp.choices[0].message.content or "")
             raw_hits = parsed.get("hits") or []
             ratios = {"hit": 1.0, "partial": 0.5, "miss": 0.0}
+            if not isinstance(raw_hits, list) or len(raw_hits) != len(rubric):
+                raise ValueError("采分点不完整")
             clean_hits = []
             earned = 0.0
             for idx_r, r in enumerate(rubric):
-                matched = raw_hits[idx_r] if idx_r < len(raw_hits) and isinstance(raw_hits[idx_r], dict) else {}
-                st = matched.get("status") if matched.get("status") in ratios else "partial"
+                matched = raw_hits[idx_r]
+                st = matched.get("status")
+                if (st not in ratios or not str(matched.get("evidence") or "").strip()
+                        or str(matched.get("name") or "").strip() != str(r.get("name") or "").strip()):
+                    raise ValueError("采分点缺失或不匹配")
                 pts = float(r.get("points", 2))
                 earned += pts * ratios[st]
                 clean_hits.append(
@@ -570,7 +606,7 @@ async def grade_essay_step_photo(
                         "name": r.get("name", f"步骤{idx_r+1}"),
                         "points": pts,
                         "status": st,
-                        "evidence": str(matched.get("evidence", "") or "已对照手写步骤核查"),
+                        "evidence": str(matched["evidence"]),
                     }
                 )
             return {
@@ -591,18 +627,18 @@ async def grade_essay_step_photo(
             "name": r.get("name", f"步骤{i+1}"),
             "points": float(r.get("points", 2)),
             "status": "pending",
-            "evidence": "未连接视觉评分模型，请对照参考解析逐条自查该采分点",
+            "evidence": "未取得完整评分依据，请对照解析自查该采分点",
         }
         for i, r in enumerate(rubric)
     ]
     return {
         "provider": "local-rubric-selfcheck",
         "auto_graded": False,
-        "student_steps_summary": "手写过程照片已留存，当前未启用视觉自动阅卷，进入人工自查对照模式。",
+        "student_steps_summary": "未取得完整的视觉评分结果，请人工核对。本机未保留自测照片。",
         "hits": fallback_hits,
         "earned_score": None,
         "max_score": round(max_pts, 1),
-        "coaching_tip": "请逐条核对主方程、代入数据与单位换算；配置视觉模型后可自动逐行判定采分点。",
+        "coaching_tip": "请逐条核对主方程、代入数据与单位换算。",
     }
 
 
@@ -686,6 +722,9 @@ async def upload_submission_stream(
             if saved_raw:
                 try:
                     processed_images = preprocess_uploaded_files(saved_raw, proc_dir)
+                except PageLimitError as exc:
+                    yield "data: " + json.dumps({"stage": "error", "message": str(exc)}, ensure_ascii=False) + "\n\n"
+                    return
                 except Exception:
                     yield "data: " + json.dumps({"stage": "error", "message": "图片格式损坏，无法解析"}, ensure_ascii=False) + "\n\n"
                     return
@@ -722,9 +761,10 @@ async def upload_submission_stream(
                     model_override=tenant_model,
                     force_demo=demo_mode,
                 )
-                _check_result(parsed, demo_mode)
-            except Exception:
-                yield "data: " + json.dumps({"stage": "error", "message": "识别服务暂不可用，未写入试卷成绩"}, ensure_ascii=False) + "\n\n"
+                require_complete_scan(parsed, demo_mode)
+            except Exception as exc:
+                msg = exc.detail if isinstance(exc, HTTPException) else "识别服务暂不可用，未写入试卷成绩"
+                yield "data: " + json.dumps({"stage": "error", "message": msg}, ensure_ascii=False) + "\n\n"
                 return
 
             yield "data: " + json.dumps(

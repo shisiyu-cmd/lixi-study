@@ -16,12 +16,7 @@ import { notifyDirtyChange, registerDirtySource } from '../../desktop/leaveGuard
 import { isHardAnomaly, needsAttention } from './reviewFlags'
 import { StudentQuestionCard } from './StudentQuestionCard'
 
-export type ReviewRestorePayload = {
-  examId: number
-  activeQNo?: string
-  activeStudentId?: number | null
-  staged: Record<string, { score: number; question_no?: string }>
-}
+import { restoreQuestion, type ReviewRestorePayload } from './reviewDraft'
 
 type Props = {
   open: boolean
@@ -64,6 +59,7 @@ export function CrossStudentQuestionReview({
   const [failedStudents, setFailedStudents] = useState<{ id: number; name: string; error: string }[]>([])
   const failedCountRef = useRef(0)
   const [retryingFailed, setRetryingFailed] = useState(false)
+  const [loadedClassKey, setLoadedClassKey] = useState('')
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [activeQNo, setActiveQNo] = useState('')
@@ -114,14 +110,19 @@ export function CrossStudentQuestionReview({
   }, [open, examId, examTitle, savingKey])
   // Auto-stage unsaved score drafts into controlled local checkpoint (NEVER touches formal grades/analytics).
   useEffect(() => {
-    if (!open || dirty.size === 0) return
+    if (!open || dirty.size === 0 || pendingRestore) return
     const timer = window.setTimeout(() => {
-      const staged: Record<string, { score: number; question_no: string }> = {}
+      const staged: ReviewRestorePayload['staged'] = {}
       dirtyRef.current.forEach((key) => {
         const [sidStr, qidStr] = key.split(':')
         const det = detailsRef.current[Number(sidStr)]
         const q = det?.questions.find((x) => x.id === Number(qidStr))
-        if (q) staged[key] = { score: q.obtained_score, question_no: q.question_no }
+        if (q) staged[key] = {
+          score: q.obtained_score,
+          question_no: q.question_no,
+          max_score: q.max_score,
+          rubric: det.parser_provider === 'rubric' ? q.rubric : undefined,
+        }
       })
       if (Object.keys(staged).length === 0) return
       void api
@@ -131,10 +132,10 @@ export function CrossStudentQuestionReview({
           title: `同题复核 · ${examTitle}`,
           payload: { exam_id: examId, activeQNo, activeStudentId, staged },
         })
-        .catch(() => {})
+        .catch(() => setError('暂存失败，请在关闭前确认评分或重试。'))
     }, 2000)
     return () => window.clearTimeout(timer)
-  }, [open, dirty, examId, examTitle, subject, stage, activeQNo, activeStudentId])
+  }, [open, pendingRestore, dirty, examId, examTitle, subject, stage, activeQNo, activeStudentId])
   useEffect(() => {
     failedCountRef.current = failedStudents.length
   }, [failedStudents.length])
@@ -150,6 +151,7 @@ export function CrossStudentQuestionReview({
 
   const classKey = classIds.join(',')
   useEffect(() => {
+    setLoadedClassKey('')
     if (!open) {
       setActiveQNo('')
       setActiveStudentId(null)
@@ -201,6 +203,7 @@ export function CrossStudentQuestionReview({
       setDetails(map)
       failedCountRef.current = failed.length
       setFailedStudents(failed)
+      setLoadedClassKey(classKey)
       setLoading(false)
     })()
     return () => {
@@ -208,58 +211,45 @@ export function CrossStudentQuestionReview({
     }
   }, [open, classKey, currentDetail.id])
 
-  // Apply restored review_draft checkpoint strictly as local unsubmitted edits (never modifies formal confirmed grades).
+  // Wait for this class, including any failed requests needed by the draft.
   useEffect(() => {
-    if (!open || loading || !pendingRestore || pendingRestore.examId !== examId) return
-    const stagedEntries = Object.entries(pendingRestore.staged || {})
-    if (stagedEntries.length === 0) {
-      onRestoreApplied?.()
+    if (!open || loading || loadedClassKey !== classKey || pendingRestore?.examId !== examId) return
+    const entries = Object.entries(pendingRestore.staged || {})
+    const needed = new Set(entries.map(([key]) => Number(key.split(':')[0])))
+    if (failedStudents.some(({ id }) => needed.has(id))) {
+      setError('部分暂存答卷尚未载入，请重试加载后恢复评分。')
       return
     }
+    const next = { ...detailsRef.current }
     const nextDirty = new Set(dirtyRef.current)
     let applied = 0
-    let skippedConfirmed = 0
-    updateDetails((prev) => {
-      const next = { ...prev }
-      for (const [key, item] of stagedEntries) {
-        const [sidStr, qidStr] = key.split(':')
-        const sid = Number(sidStr)
-        const qid = Number(qidStr)
-        const det = next[sid]
-        if (!det) continue
-        const qObj = det.questions.find((x) => x.id === qid)
-        if (!qObj) continue
-        if (det.status === 'confirmed' && qObj.teacher_verified) {
-          skippedConfirmed += 1
-          continue
-        }
-        const safeScore = Math.max(0, Math.min(qObj.max_score, Number(item?.score ?? qObj.obtained_score)))
-        next[sid] = {
-          ...det,
-          questions: det.questions.map((x) =>
-            x.id === qid ? { ...x, obtained_score: safeScore } : x,
-          ),
-        }
-        nextDirty.add(key)
-        applied += 1
-      }
-      return next
-    })
+    let legacy = 0
+    for (const [key, item] of entries) {
+      const [sid, qid] = key.split(':').map(Number)
+      const det = next[sid]
+      const q = det?.questions.find((x) => x.id === qid)
+      if (!q || det.exam_id !== examId || det.status === 'confirmed' || nextDirty.has(key)) continue
+      const restored = restoreQuestion(q, item, det.parser_provider === 'rubric')
+      if (!restored) continue
+      if (det.parser_provider === 'rubric' && q.rubric?.length && !item.rubric) legacy++
+      next[sid] = { ...det, questions: det.questions.map((x) => x.id === qid ? restored : x) }
+      nextDirty.add(key)
+      applied++
+    }
+    detailsRef.current = next
+    setDetails(next)
     dirtyRef.current = nextDirty
     setDirty(nextDirty)
     if (pendingRestore.activeQNo) setActiveQNo(pendingRestore.activeQNo)
     if (pendingRestore.activeStudentId != null) setActiveStudentId(pendingRestore.activeStudentId)
-    if (applied > 0) {
-      setNotice(
-        `已恢复 ${applied} 项未提交的阅卷评分草稿（尚未正式确认，不会计入正式学情）${
-          skippedConfirmed > 0 ? `；已跳过 ${skippedConfirmed} 项已正式确认记录` : ''
-        }`,
-      )
-    } else if (skippedConfirmed > 0) {
-      setNotice('原暂存的题目均已正式确认，无需重复恢复。')
-    }
+    const skipped = entries.length - applied
+    setNotice(
+      '已恢复 ' + applied + ' 项未提交的阅卷评分草稿，确认前不计入学情。' +
+      (legacy ? '旧草稿只记录了总分，请重新评定采分点。' : '') +
+      (skipped ? '已跳过 ' + skipped + ' 项已确认、已变更或不可用的记录。' : ''),
+    )
     onRestoreApplied?.()
-  }, [open, loading, pendingRestore, examId, updateDetails, onRestoreApplied])
+  }, [open, loading, classKey, loadedClassKey, failedStudents, pendingRestore, examId, onRestoreApplied])
 
   const retryFailed = useCallback(async () => {
     if (retryingFailed || failedStudents.length === 0) return
@@ -436,6 +426,14 @@ export function CrossStudentQuestionReview({
     setError('')
   }, [savingKey, updateDetails])
 
+  const clearConfirmedDraft = useCallback((key: string) => {
+    const next = new Set(dirtyRef.current)
+    if (!next.delete(key)) return
+    dirtyRef.current = next
+    setDirty(next)
+    if (next.size === 0) void api.deleteCheckpoint('review_draft', 'exam-' + examId).catch(() => {})
+  }, [examId])
+
   const confirmCard = useCallback(
     async (studentId: number, qId: number) => {
       const det = detailsRef.current[studentId]
@@ -478,11 +476,7 @@ export function CrossStudentQuestionReview({
             },
           }
         })
-        setDirty((prev) => {
-          const next = new Set(prev)
-          next.delete(key)
-          return next
-        })
+        clearConfirmedDraft(key)
         onChanged(updated, qId)
         const next = findNextTarget(mergedMap, studentId, activeQNo)
         if (next) {
@@ -504,7 +498,7 @@ export function CrossStudentQuestionReview({
         setSavingKey('')
       }
     },
-    [savingKey, activeQNo, findNextTarget, onChanged, updateDetails],
+    [savingKey, activeQNo, findNextTarget, onChanged, updateDetails, clearConfirmedDraft],
   )
 
   const cleanTargetsForActiveQ = useMemo(() => {
@@ -560,12 +554,7 @@ export function CrossStudentQuestionReview({
           }
         })
         const key = `${target.studentId}:${target.q.id}`
-        setDirty((prev) => {
-          if (!prev.has(key)) return prev
-          const next = new Set(prev)
-          next.delete(key)
-          return next
-        })
+        clearConfirmedDraft(key)
         onChanged(updated, target.q.id)
         done += 1
       }
@@ -575,7 +564,7 @@ export function CrossStudentQuestionReview({
     } finally {
       setSavingKey('')
     }
-  }, [activeQNo, savingKey, cleanTargetsForActiveQ, onChanged, updateDetails])
+  }, [activeQNo, savingKey, cleanTargetsForActiveQ, onChanged, updateDetails, clearConfirmedDraft])
 
   // Keyboard fast review: 0-9 score, Enter confirm + auto jump, ←/→ or J/K student, A/D question, Esc close.
   useEffect(() => {
