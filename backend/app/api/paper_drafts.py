@@ -131,6 +131,9 @@ def create_draft(
         {n.id: 0 for n in pool},
         allow_ai=True,
         student_ids=[],
+        tenant_id=tenant.id,
+        ai_base_url=tenant.vision_base_url,
+        ai_model=tenant.vision_model,
         full_catalog=full_catalog,
     )
     total = sum(int(it.get("points", 5)) for it in items)

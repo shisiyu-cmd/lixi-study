@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { submitEntry } from '../../components/Answers'
 import { registerDirtySource, notifyDirtyChange } from '../../desktop/leaveGuard'
-import { action, api, download } from '../../lib/api'
+import { action, api, ApiError, download } from '../../lib/api'
 import { type StageType, type SubmissionDetail } from '../../types'
 
 import {
@@ -12,6 +12,7 @@ import {
   type PaperFormat,
   type PaperItem,
   type PaperPlanResponse,
+  type ReplaceMode,
   type StudioProps,
 } from '../exam-studio/models'
 import { useData } from '../shared/useData'
@@ -565,6 +566,10 @@ export function useStudio({
       task(list[0])
       reload(v + 1)
       if (teacher && !draft) setSentCount(list.length)
+      if (teacher && payload.use_ai_variants) {
+        const count = list.flatMap((paper) => paper.items).filter((it) => it.provider?.startsWith('ai-verified:')).length
+        notify(count ? `已生成 ${count} 道通过验算的 AI 变式。` : '没有生成通过验算的 AI 变式，已保留本地原题。')
+      }
       if (!teacher && !student) notify('已派发 ' + list.length + ' 份练习，学生登录后可在任务中查看。')
     } catch (e) {
       setCreateError((e as Error).message)
@@ -640,6 +645,13 @@ export function useStudio({
         notify(okMsg)
       } catch (e) {
         const errMsg = (e as Error).message || '保存失败'
+        if (path.endsWith('/replace') && e instanceof ApiError && e.status === 422) {
+          // The server rejected the candidate without editing the paper. Never retry an AI request on exit.
+          lastEditRef.current = null
+          updateSaveStatus({ state: 'saved', detail: '原题未改动' })
+          notify(errMsg)
+          return
+        }
         if (errMsg.includes('版本已更新') || errMsg.includes('409')) {
           setConflictMsg(errMsg)
           setUndoStack([])
@@ -731,17 +743,18 @@ export function useStudio({
   const retryLastEdit = useCallback(() => {
     if (lastEditRef.current) void lastEditRef.current(false)
   }, [])
-  function replaceItem(idx: number, mode: 'same_node' | 'same_module' | 'ai_variant', tier?: string) {
+  function replaceItem(idx: number, mode: ReplaceMode, tier?: string) {
     if (!opened) return
     return editPaper(
       paperPath(opened) + '/items/' + idx + '/replace',
       { mode, ...(tier ? { tier } : {}) },
       'POST',
-      mode === 'ai_variant'
-        ? '已生成 AI 情境变式并验算保存。'
-        : mode === 'same_node'
-          ? '已替换为同考点不重复新题并重新验算。'
-          : '已替换该题并重新验算。',
+      {
+        same_node: '已换成同一考点的另一道题。',
+        renumber: '已保留问法并更换数据，答案和解析已同步更新。',
+        ai_variant: 'AI 已生成新题并通过验算，请核对题意和解析。',
+        same_module: '已换成同一模块的另一道题。',
+      }[mode],
     )
   }
   function moveItem(idx: number, delta: -1 | 1) {

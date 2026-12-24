@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import random
 
-from .common import mb, mk, pair, sq
+from .common import mb, mk, mp, pair, sq
 
 G = 10
 
@@ -634,6 +634,33 @@ def _jp23_h(rng: random.Random):
     )
 
 
+def _jp23_bounce(rng: random.Random):
+    mass = rng.choice([200, 300, 400, 500])
+    height = rng.choice([100, 150, 200])
+    rebound = height * 3 // 5
+    energy = mass * height / 10000
+    return mp(
+        f"用频闪相机记录质量为 {mass} g 的实心橡胶球从静止落下并反弹的过程。"
+        f"球心从释放点到首次接触地面下降 {height} cm，离地后又上升 {rebound} cm。"
+        "每次接触和离开地面时球心等高，忽略空气阻力和转动，取 g = 10 N/kg。",
+        [
+            sq("球第一次接触地面前一瞬间的动能是多少？", f"{energy:g} J", 3,
+               rubric=[("换算质量和高度的单位", 1), ("用重力势能的减少量求动能", 2)]),
+            sq("第一次碰撞损失了多少机械能？举出一种能量去向。", f"{energy*0.4:g} J，部分转化为内能", 4,
+               rubric=[("根据反弹高度求离地动能", 2), ("求机械能差", 1), ("说明能量去向", 1)]),
+            sq("若每次碰撞后保留的机械能比例相同（以球刚触地时的球心高度为零势能面），"
+               "第二次弹起的高度是否超过释放高度的一半？请给出依据。",
+               f"没有，第二次上升 {rebound*0.6:g} cm", 5,
+               rubric=[("由两次高度求能量保留比例", 2), ("求第二次反弹高度", 2), ("比较并判断", 1)]),
+        ],
+        f"(1) 下落时重力势能转化为动能。动能为 {mass/1000:g} × 10 × {height/100:g} = {energy:g} J。\n"
+        f"(2) 由上升高度得离地动能为 {mass/1000:g} × 10 × {rebound/100:g} = {energy*0.6:g} J。"
+        f"两次动能相差 {energy*0.4:g} J，其中一部分转化为球和地面的内能。\n"
+        f"(3) 质量及重力加速度不变，保留比例等于高度比 {rebound}/{height} = 0.6。"
+        f"第二次上升 {rebound} × 0.6 = {rebound*0.6:g} cm，低于 {height/2:g} cm。",
+    )
+
+
 # ---------------- JP-24 动滑轮与机械效率实验 ----------------
 def _jp24_m(rng: random.Random):
     G0, F = rng.choice([(60, 30), (100, 50), (120, 60), (80, 40)])
@@ -841,6 +868,7 @@ TEMPLATES += pair("JP-19", _jp19_m, _jp19_h, 1, m_unit="m/s", h_style="text")
 TEMPLATES += pair("JP-20", _jp20_m, _jp20_h, 1, m_unit="Pa", h_unit="N")
 TEMPLATES += pair("JP-21", _jp21_m, _jp21_h, 1, m_unit="m", h_unit="m")
 TEMPLATES += pair("JP-22", _jp22_m, _jp22_h, 2, m_unit="N")
+TEMPLATES.append(("JP-23", "hard", 2, 40, "essay_multi_part", "", _jp23_bounce))
 TEMPLATES += pair("JP-23", _jp23_m, _jp23_h, 2, h_unit="m/s")
 TEMPLATES += pair("JP-24", _jp24_m, _jp24_h, 2, m_unit="N", h_unit="%")
 TEMPLATES += pair("JP-25", _jp25_m, _jp25_h, 1, m_unit="J")

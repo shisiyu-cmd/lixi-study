@@ -14,6 +14,22 @@ def _fig(fig_type: str, **params):
 
 
 # ---------------- SP-01 匀变速直线运动与 v-t 图像 ----------------
+def _sp01_area(rng: random.Random):
+    v0, a, t = rng.randint(2, 7), rng.choice([2, 4, 6]), rng.randint(2, 5)
+    v = v0 + a * t
+    x = (v0 + v) * t // 2
+    return mk(
+        f"小车做匀加速直线运动，速度从 {v0} m/s 均匀增至 {v} m/s，历时 {t} s。"
+        "根据图中速度与时间的关系，求这段时间内小车的位移大小。",
+        x,
+        f"速度始终为正，图线与时间轴之间的梯形面积等于位移。平均速度为 ({v0}+{v})/2 = {(v0+v)//2} m/s，"
+        f"所以位移为 {(v0+v)//2} × {t} = {x} m。",
+        [v0 * t, v * t, (v0 + v) * t],
+        unit="m",
+        fig=_fig("vt_graph", v0=v0, a=a, t=t, mode="accel", read_area=True),
+    )
+
+
 def _sp01_m(rng: random.Random):
     v0, a, t = rng.choice([2, 4, 6]), rng.choice([2, 4]), 4
     x = v0 * t + a * t * t // 2
@@ -1581,6 +1597,7 @@ def _sp34_mc(rng: random.Random):
 
 # ---------------- 注册表 ----------------
 TEMPLATES = []
+TEMPLATES.append(("SP-01", "basic", 1, 80, "number", "m", _sp01_area))
 TEMPLATES += pair("SP-01", _sp01_m, _sp01_h, 1, m_unit="m", h_unit="m")
 TEMPLATES += pair("SP-02", _sp02_m, _sp02_h, 1, m_unit="N", h_unit="N")
 TEMPLATES += pair("SP-03", _sp03_m, _sp03_h, 1, m_unit="m/s^2", h_unit="N")

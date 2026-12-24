@@ -90,7 +90,10 @@ export type SubQuestion = {
   unit?: string
   rubric?: { name: string; points: number }[]
 }
+export type ReplaceMode = 'same_node' | 'same_module' | 'renumber' | 'ai_variant'
+
 export type PaperItem = {
+  provider?: string
   external_id?: string
   source_note?: string
   kind?: Kind

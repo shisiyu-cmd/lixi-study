@@ -38,6 +38,15 @@ export function setStoredTenantId(id: number | null) {
   else localStorage.removeItem(TENANT_KEY)
 }
 
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
 export async function authorized(path: string, init: RequestInit = {}): Promise<Response> {
   const token = getStoredToken()
   const tenantId = getStoredTenantId()
@@ -70,7 +79,7 @@ export async function authorized(path: string, init: RequestInit = {}): Promise<
     } catch {
       // ignore
     }
-    throw new Error(res.status===403 ? '当前账号无权访问。'+detail : detail)
+    throw new ApiError(res.status, res.status === 403 ? '当前账号无权访问。' + detail : detail)
   }
   return res
 }

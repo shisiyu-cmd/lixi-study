@@ -16,9 +16,11 @@ _QTYPE_LABELS = {
 
 def _public_item(item: dict, show: bool) -> dict:
     """Remove answers/solutions/rubrics from an item (including nested sub_questions) when answers are hidden."""
+    if "_recent_families" in item:
+        item = {k: v for k, v in item.items() if k != "_recent_families"}
     if show:
         return item
-    out = {k: v for k, v in item.items() if k not in ("key", "solution", "rubric")}
+    out = {k: v for k, v in item.items() if k not in ("key", "solution", "rubric", "provider", "sandbox_checks", "sandbox_attempts")}
     if out.get("sub_questions"):
         out["sub_questions"] = [
             {k: v for k, v in sub.items() if k not in ("answer", "key", "solution", "rubric")}

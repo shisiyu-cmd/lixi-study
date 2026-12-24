@@ -321,7 +321,7 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
             />
             <Sparkles className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
             <span>
-              <strong>AI 情境变式</strong> · 验算失败时使用本地题库
+              <strong>AI 智能变式</strong> · 每卷至多尝试 3 题，未通过验算时保留原题
             </span>
           </label>
           <div className="rounded-lg border border-indigo-200 bg-indigo-50/60 px-3 py-2 space-y-2">

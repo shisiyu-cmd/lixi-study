@@ -55,7 +55,7 @@ def _fig_vt_graph(stem: str, params: dict | None = None) -> tuple[str, str]:
         try:
             v_end = round(float(v0_s) + float(a_s) * float(t_s), 1)
             v_end_label = "v" if "末速度" in (stem or "") else f"v={_fmt_num(v_end)}"
-            y_start = max(64, min(132, int(146 - 80 * (float(v0_s) / max(float(v_end), 1.0)))))
+            y_start = round(154 - 110 * float(v0_s) / max(float(v_end), 1.0))
         except Exception:
             v_end_label = "v"
             y_start = 108
@@ -67,9 +67,12 @@ def _fig_vt_graph(stem: str, params: dict | None = None) -> tuple[str, str]:
             f'<text x="46" y="{y_start + 4}" text-anchor="end" font-size="11" fill="#0f172a">{_esc(v0_s)}</text>'
             f'<text x="46" y="48" text-anchor="end" font-size="11" fill="#0f172a">{_esc(v_end_label)}</text>'
             f'<text x="260" y="170" text-anchor="middle" font-size="11" fill="#0f172a">t={_esc(t_s)}s</text>'
-            '<text x="148" y="128" font-size="10.5" fill="#0369a1">梯形面积 = 位移 x</text>'
         )
-        cap = f"图：匀加速直线运动 v-t 图像（v₀={v0_s} m/s，a={a_s} m/s²，t={t_s} s）"
+        if params.get("read_area"):
+            cap = "图：小车的速度随时间变化的图像"
+        else:
+            line += '<text x="148" y="128" font-size="10.5" fill="#0369a1">梯形面积 = 位移 x</text>'
+            cap = f"图：匀加速直线运动 v-t 图像（v₀={v0_s} m/s，a={a_s} m/s²，t={t_s} s）"
 
     if v0_s == "v₀" or a_s == "a" or (not is_decel and t_s == "t"):
         cap = "图：匀变速直线运动 v-t 示意图（斜率表示加速度，图线与时间轴之间的有向面积表示位移）"

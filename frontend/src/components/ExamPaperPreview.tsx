@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowDown, ArrowUp, Expand, Monitor, PanelLeftClose, PanelLeftOpen, PanelRight, Redo2, RefreshCw, Shrink, Sparkles, Trash2, Undo2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, Expand, Monitor, PanelLeftClose, PanelLeftOpen, PanelRight, Redo2, Shrink, Trash2, Undo2 } from 'lucide-react'
 import { ExportMenu } from '../features/exam-studio/ExportMenu'
 import { layoutOptions, paperSpec, type Layout, type Kind } from '../features/exam-studio/paperSpecs'
-import { bookTitleOf, type KP, type Paper, type PaperItem, type PaperViewportState } from '../features/exam-studio/models'
+import { bookTitleOf, type KP, type Paper, type PaperItem, type PaperViewportState, type ReplaceMode } from '../features/exam-studio/models'
 import { Button, DataTable, Input, Select, SegmentedControl, TierBadge } from './ui'
 import { PaperPageView } from './paper-preview/PaperPageView'
+import { ReplacementActions } from './paper-preview/ReplacementActions'
 import { ProofPageView } from './paper-preview/ProofPageView'
 
 export interface Props {
@@ -14,7 +15,7 @@ export interface Props {
   editable?: boolean
   busy?: boolean
   catalog?: KP[]
-  onReplace?: (idx: number, mode: 'same_node' | 'same_module' | 'ai_variant', tier?: string) => void
+  onReplace?: (idx: number, mode: ReplaceMode, tier?: string) => void
   onMove?: (idx: number, delta: -1 | 1) => void
   onPoints?: (idx: number, points: number) => void
   onDelete?: (idx: number) => void
@@ -610,28 +611,13 @@ export function ExamPaperPreview(props: Props) {
                     <option value="medium">中档综合</option>
                     <option value="hard">压轴拔高</option>
                   </Select>
-                  <div className="grid grid-cols-1 gap-1.5">
-                    <Button
-                      variant="glass"
-                      size="sm"
-                      type="button"
-                      disabled={busy}
-                      onClick={() => onReplace?.(selectedIndex, 'same_node', draftTier)}
-                    >
-                      <RefreshCw size={13} />
-                      换一道同考点新题
-                    </Button>
-                    <Button
-                      variant="glass"
-                      size="sm"
-                      type="button"
-                      disabled={busy}
-                      onClick={() => onReplace?.(selectedIndex, 'ai_variant', draftTier)}
-                    >
-                      <Sparkles size={13} className="text-teal-700" />
-                      AI 情境变式改数
-                    </Button>
-                  </div>
+                  <ReplacementActions
+                    item={selectedItem}
+                    index={selectedIndex}
+                    tier={draftTier}
+                    busy={busy}
+                    onReplace={onReplace}
+                  />
                 </div>
 
                 {/* Reorder & Delete */}

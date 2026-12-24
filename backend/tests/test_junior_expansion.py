@@ -10,7 +10,7 @@ from app.services.grading import evaluate_score
 from app.services.open_bank import ROOT, _index, search
 from app.services.question_bank.concept_checks import APPLIED, CHECKS, review_checks
 from app.services.question_bank.science_caps import review_rows
-from app.services.variants import question_bank_templates
+from app.services.variants import question_bank_templates, stem_family
 from test_phase2_question_bank import API, _register_school
 
 
@@ -43,7 +43,7 @@ def test_inquiry_and_applied_questions_are_distinct_and_reachable():
     checks = list(review_checks())
     assert len(checks) == 164
     essays = [r for r in review_rows() if r["id"].startswith("LI:")]
-    assert Counter(r["code"][:2] for r in essays) == {"JP": 12, "JC": 12, "JB": 12}
+    assert Counter(r["code"][:2] for r in essays) == {"JP": 13, "JC": 12, "JB": 12}
     seen = set()
     for r in essays + checks:
         assert r["stem"] not in seen
@@ -68,6 +68,15 @@ def test_inquiry_and_applied_questions_are_distinct_and_reachable():
                 for item in items
             )
             assert len(r["solution"].splitlines()) == 3
+
+
+def test_every_junior_physics_node_has_distinct_three_part_problems():
+    groups = {}
+    for row in review_rows():
+        if row["code"].startswith("JP-"):
+            groups.setdefault(row["code"], set()).add(stem_family(row["stem"]))
+    assert set(groups) == {f"JP-{i:02d}" for i in range(1, 31)}
+    assert all(len(stems) >= 2 for stems in groups.values())
 
 
 def test_teacher_assembles_mixed_sources_without_leaking_solutions(client):
@@ -100,7 +109,7 @@ def test_teacher_assembles_mixed_sources_without_leaking_solutions(client):
     route = API + "/open-bank?stage=junior&subject=physics&source=ARC-ZH&solved=true"
     assert client.get(route, headers=learner).status_code == 403
     inquiry = API + "/open-bank?stage=junior&subject=physics&kind=essay_multi_part"
-    for series, count in [("inquiry", 12), ("variants", 20), ("classic", 6)]:
+    for series, count in [("inquiry", 13), ("variants", 20), ("classic", 27)]:
         reply = client.get(inquiry + "&series=" + series, headers=teacher).json()
         assert reply["total"] == count
         assert reply["counts"]["理析原创"] == count

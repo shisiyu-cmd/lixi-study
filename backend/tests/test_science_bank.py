@@ -56,7 +56,7 @@ def test_original_staged_questions_and_scoring():
             assert sum(r["points"] for r in part["rubric"]) == part["points"]
     assert counts == Counter(
         {
-            ("junior", "physics"): 38,
+            ("junior", "physics"): 60,
             ("junior", "chemistry"): 38,
             ("junior", "biology"): 38,
             ("senior", "physics"): 6,
@@ -309,7 +309,7 @@ def test_junior_variant_preview_and_insert(client):
             + f"/open-bank?stage=junior&subject={subject}&kind=essay_multi_part&solved=true",
             headers=t,
         ).json()
-        assert result["total"] == 38
+        assert result["total"] == (60 if subject == "physics" else 38)
         r = client.get(path + code + "?variant=200", headers=t).json()
         assert r["variant"] == r["variant_count"] == 200
         by_title = client.get(

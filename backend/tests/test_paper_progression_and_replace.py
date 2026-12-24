@@ -3,10 +3,13 @@ fixed scope progression, strictly same-node non-duplicate replacement, and RBAC.
 
 from __future__ import annotations
 
+import json
 import os
+import re
+from types import SimpleNamespace
 from uuid import uuid4
 
-from app.services.variants import _stem_key
+from app.services.variants import _stem_key, same_numeric_template, stem_family
 
 API = "/api/v1"
 
@@ -521,3 +524,102 @@ def test_plan_and_locked_slots_rbac_boundaries(client):
         json={"student_id": stu["id"], "mode": "single", "subject": "physics", "count": 3},
     )
     assert r3.status_code in (403, 404)
+
+
+def _movement_draft(client, tag):
+    teacher, learner, _, _ = _setup_school(client, tag)
+    cat = client.get(API + "/catalog?stage=senior&subject=physics&book=6", headers=teacher).json()
+    node = next(k for k in cat if k["code"] == "SP-01")
+    res = client.post(API + "/paper-drafts", headers=teacher, json={
+        "stage": "senior", "subject": "physics", "node_id": node["id"],
+        "count": 1, "target": 80, "paper_format": "all_choice",
+    })
+    assert res.status_code == 200, res.text
+    paper = res.json()
+    assert "末速度" in paper["items"][0]["stem"], paper["items"][0]["stem"]
+    return teacher, learner, paper, API + f"/paper-drafts/{paper['id']}"
+
+
+def test_replace_and_renumber_are_distinct_local_operations(client, monkeypatch):
+    teacher, learner, paper, path = _movement_draft(client, "movement")
+    url = path + "/items/0/replace"
+    original = paper["items"][0]
+    monkeypatch.setattr("app.api.papers.generate_verified_ai_variant", lambda *a, **kw: 1 / 0)
+    assert client.post(url, headers=learner, json={"mode": "renumber"}).status_code == 403
+    res = client.post(url, headers=teacher, json={"mode": "renumber", "expected_revision": paper["revision"]})
+    assert res.status_code == 200, res.text
+    revised = res.json()
+    item = revised["items"][0]
+    assert same_numeric_template(original["stem"], item["stem"])
+    v0, a = map(int, re.findall(r"\d+", item["stem"])[:2])
+    assert item["choices"]["ABCD".index(item["key"])] == str(v0 + a * 3)
+    assert str(v0 + a * 3) in item["solution"]
+    assert len(set(item["choices"])) == 4
+    assert item["figure_svg"] and str(v0) in item["figure_caption"]
+    assert revised["revision"] == paper["revision"] + 1
+    first_families = {stem_family(item["stem"])}
+    for step in range(20):
+        before = item
+        res = client.post(url, headers=teacher, json={"mode": "same_node"})
+        assert res.status_code == 200, res.text
+        item = res.json()["items"][0]
+        assert stem_family(before["stem"]) != stem_family(item["stem"])
+        assert all(item.get(k) == original.get(k) for k in ("code", "node", "question_kind", "points", "section", "tier"))
+        assert len(set(item["choices"])) == 4
+        assert "_recent_families" not in item
+        if step < 3:
+            assert stem_family(item["stem"]) not in first_families
+            first_families.add(stem_family(item["stem"]))
+        if step == 0:
+            assert "位移" in item["stem"]
+            assert "梯形面积" not in item["figure_svg"]
+            v0, v, t = map(int, re.findall(r"\d+", item["stem"])[:3])
+            assert item["choices"]["ABCD".index(item["key"])] == str((v0 + v) * t // 2)
+            assert item["figure_svg"] and "梯形" in item["solution"]
+    last = res.json()
+    monkeypatch.setattr("app.api.papers._pick_same_node_replacement", lambda *args: None)
+    res = client.post(url, headers=teacher, json={"mode": "same_node"})
+    assert res.status_code == 422 and "保留原题" in res.json()["detail"]
+    assert client.get(path, headers=teacher).json() == last
+
+
+def test_ai_edit_requires_actual_verified_new_question(client, monkeypatch):
+    teacher, _, paper, path = _movement_draft(client, "ai_edit")
+    url = path + "/items/0/replace"
+    original = paper["items"][0]
+    api_key = ""
+    monkeypatch.setattr("app.services.ai_providers.resolve_provider_runtime",
+                        lambda **kw: ("test", "http://127.0.0.1:1", api_key, "fake"))
+    assert client.post(url, headers=teacher, json={"mode": "ai_variant"}).status_code == 422
+    assert client.get(path, headers=teacher).json() == paper
+    calls = []
+    api_key = "fake"
+    same = {"stem": re.sub(r"\d+", "3", original["stem"]), "verify_expr": "3+3*3", "answer": "12",
+            "distractors": ["6", "9", "18"], "unit": "m/s", "solution": "末速度为 3+3×3=12 m/s。"}
+    new = {"stem": "小车沿直线匀加速，速度在 4 s 内由 2 m/s 增至 14 m/s，求位移大小（单位 m）。",
+           "verify_expr": "(2+14)*4/2", "answer": "32", "distractors": ["8", "16", "56"],
+           "unit": "m", "solution": "平均速度为 8 m/s，乘以时间 4 s，位移为 32 m。"}
+
+    def reply(**kwargs):
+        calls.append(kwargs["messages"][0]["content"])
+        data = same if len(calls) <= 4 else new
+        message = SimpleNamespace(content=json.dumps(data, ensure_ascii=False))
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+    fake = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=reply)))
+    monkeypatch.setattr("app.services.ai_variant.OpenAI", lambda **kwargs: fake)
+    assert client.post(url, headers=teacher, json={"mode": "ai_variant", "expected_revision": 0}).status_code == 409
+    assert not calls
+    res = client.post(url, headers=teacher, json={"mode": "ai_variant"})
+    assert res.status_code == 422 and len(calls) == 3
+    assert client.get(path, headers=teacher).json() == paper
+    assert original["stem"] in calls[0] and "SP-01" in calls[0]
+    res = client.post(url, headers=teacher, json={"mode": "ai_variant"})
+    assert res.status_code == 200, res.text
+    item = res.json()["items"][0]
+    assert item["stem"] == new["stem"] and item["solution"] == new["solution"]
+    assert item["provider"] == "ai-verified:fake" and item["sandbox_attempts"] == 2
+    assert item["choices"]["ABCD".index(item["key"])] == "32"
+    assert not item.get("figure_svg") and item["points"] == original["points"]
+    assert client.post(url, headers=teacher, json={"mode": "renumber"}).status_code == 422
+    assert client.get(path, headers=teacher).json() == res.json()

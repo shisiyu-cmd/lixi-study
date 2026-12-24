@@ -3,7 +3,10 @@
 import ast
 import random
 import re
+import unicodedata
+from collections.abc import Callable
 from functools import lru_cache
+from hashlib import sha256
 
 import pint
 import sympy as sp
@@ -54,7 +57,7 @@ def _candidate_question_bank_templates(
     pool = question_bank_templates().get(code, [])
     if not pool:
         return []
-    tier_pref = "hard" if band <= 52 else "medium"
+    tier_pref = "basic" if band > 72 and allow_basic_structured else ("hard" if band <= 52 else "medium")
 
     def tier_sorted(items):
         items = list(items)
@@ -1181,6 +1184,31 @@ def _stem_key(text: str) -> str:
     return s.rstrip("？?。 ")
 
 
+# Paper editing has stricter rules than generating a drill with repeated practice.
+_NUMBER = re.compile(r"[+\-−]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+\-]?\d+)?")
+
+
+def _stem_text(stem: str) -> str:
+    text = unicodedata.normalize("NFKC", _stem_key(stem))
+    text = re.sub(r"\\(?:text|mathrm|mathbf|mathit)\s*\{([^{}]*)\}", r"\1", text)
+    return re.sub(r"[\s$]|\\[,;!]", "", text).rstrip("。?!")
+
+
+def stem_family(stem: str) -> str:
+    """Ignore values, spacing, math delimiters and trailing answer instructions."""
+    text = _stem_text(stem)
+    text = re.sub(r"\\[dt]?frac\{[+\-]?\d+\}\{\d+\}", "#", text)
+    # A paper can remember a few recent families without retaining discarded private stems.
+    normalized = _NUMBER.sub("#", text).replace("#/#", "#")
+    return sha256(normalized.encode()).hexdigest()
+
+
+def same_numeric_template(original: str, candidate: str) -> bool:
+    """Only accept new numerical data, never a changed operator or a new question."""
+    a, b = _stem_text(original), _stem_text(candidate)
+    return a != b and re.sub(r"\d+(?:\.\d+)?", "#", a) == re.sub(r"\d+(?:\.\d+)?", "#", b)
+
+
 def generate(
     nodes,
     target,
@@ -1194,9 +1222,14 @@ def generate(
     exclude_stems: set[str] | None = None,
     explicit_points: list[int] | None = None,
     allow_basic_structured: bool = False,
+    accept_stem: Callable[[str], bool] | None = None,
 ):
     seen = {_stem_key(s) for s in (exclude_stems or ()) if str(s).strip()}
     raw_seen = {str(s).strip() for s in (exclude_stems or ()) if str(s).strip()}
+
+    def eligible(stem: str) -> bool:
+        return _stem_key(stem) not in seen and (accept_stem is None or accept_stem(stem))
+
     result = []
     rng = random.Random()
 
@@ -1270,7 +1303,7 @@ def generate(
                 opts = item_data.get("choices") or []
                 if opts and len({choice_identity(v) for v in opts}) != len(opts):
                     continue
-                if _stem_key(item_data["stem"]) not in seen:
+                if eligible(item_data["stem"]):
                     qb_tmpl = cand_tmpl
                     picked = item_data
                     break
@@ -1439,7 +1472,7 @@ def generate(
                 opts = item_data.get("choices") or []
                 if opts and len({choice_identity(v) for v in opts}) != len(opts):
                     continue
-                if _stem_key(item_data["stem"]) not in seen:
+                if eligible(item_data["stem"]):
                     picked = item_data
                     break
             if picked is not None:
@@ -1522,7 +1555,7 @@ def generate(
                 sixteen=16 * a,
                 cu=64 * a,
             )
-            if _stem_key(text) not in seen:
+            if eligible(text):
                 break
         else:
             raise ValueError("题目组合不足，请增加知识点")
@@ -1556,6 +1589,8 @@ def generate(
             solution=f"{rule} 答案为 {answer} {unit}".strip(),
             p=band,
         )
+        if node.code == "SP-01":
+            entry["solution"] = f"沿运动方向取正方向，末速度 v = v₀ + at = {a} + {b} × 3 = {answer} m/s。"
         if is_essay:
             entry["kind"] = "manual"
             entry["question_kind"] = "essay_multi_part"

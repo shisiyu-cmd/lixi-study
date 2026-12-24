@@ -4,6 +4,7 @@ import { X } from 'lucide-react'
 import type { Props } from '../ExamPaperPreview'
 import type { PaperItem } from '../../features/exam-studio/models'
 import { TierBadge } from '../ui'
+import { ReplacementActions } from './ReplacementActions'
 
 export type Target = { idx: number; el: HTMLDivElement; pinned: boolean }
 
@@ -92,24 +93,7 @@ export function QuestionTools({
         <TierBadge tier={item.tier || 'basic'} />
       </div>
       <div className="flex flex-wrap items-center justify-start gap-1.5">
-        <button
-          type="button"
-          disabled={busy}
-          className="ui-press ui-btn ui-primary px-2.5 py-1 text-[11px] min-h-7"
-          onClick={() => onReplace?.(idx, 'same_node')}
-        >
-          换同考点题
-        </button>
-        {!item.sub_questions?.length && item.question_kind !== 'multi_choice' && (
-          <button
-            type="button"
-            disabled={busy}
-            className="ui-press ui-btn ui-ai px-2.5 py-1 text-[11px] min-h-7"
-            onClick={() => onReplace?.(idx, 'ai_variant')}
-          >
-            AI 情境改数
-          </button>
-        )}
+        <ReplacementActions compact item={item} index={idx} busy={busy} onReplace={onReplace} />
         <button
           type="button"
           disabled={busy || idx === 0}

@@ -39,7 +39,7 @@ from app.schemas.schemas import StageType, SubjectType
 from app.services import omr, preview_render
 from app.services.print_layout import Layout, PreviewKind
 from app.services.grading import evaluate, evaluate_score, explanation
-from app.services.ai_variant import generate_verified_ai_variant
+from app.services.ai_variant import VariantUnavailable, generate_verified_ai_variant, supports_ai_variant
 from app.services.catalog import PEP_BOOK_TITLES, catalog, lookup
 from app.services.tiered_bank import EXAM_BLUEPRINTS
 from app.services.variants import (
@@ -47,7 +47,8 @@ from app.services.variants import (
     _format_innovation_entry,
     _scale_rubric,
     _scale_sub_questions,
-    _stem_key,
+    same_numeric_template,
+    stem_family,
     band_to_tier,
     book_of,
     choice_identity,
@@ -572,6 +573,66 @@ def _section_specs_from_planned(planned_slots: list[PlannedSlot], effective_slot
     return specs
 
 
+def _mistake_signals(db, student_ids, subject, tenant_id):
+    if not student_ids or tenant_id is None:
+        return {}
+    sig_by_node: dict[int, list[str]] = defaultdict(list)
+    recent_wrong = (
+        db.query(QuestionRecord)
+        .join(ExamSubmission, QuestionRecord.submission_id == ExamSubmission.id)
+        .join(Exam, ExamSubmission.exam_id == Exam.id)
+        .options(joinedload(QuestionRecord.knowledge_links), joinedload(QuestionRecord.evidence))
+        .filter(
+            ExamSubmission.student_id.in_(student_ids),
+            ExamSubmission.tenant_id == Exam.tenant_id,
+            confirmed_submission_clause(),
+            Exam.subject == subject,
+            Exam.tenant_id == tenant_id,
+            QuestionRecord.is_correct.is_(False),
+        )
+        .order_by(QuestionRecord.id.desc())
+        .limit(40)
+        .all()
+    )
+    for rq in recent_wrong:
+        sigs = []
+        if rq.error_type:
+            sigs.append(f"易错类型：{rq.error_type}")
+        if rq.evidence and rq.evidence.hits:
+            for h in rq.evidence.hits:
+                if h.get("status") in ("miss", "partial") and h.get("name"):
+                    sigs.append(f"漏写步骤：{h['name']}")
+        for lnk in rq.knowledge_links:
+            sig_by_node[lnk.knowledge_node_id].extend(sigs)
+    return sig_by_node
+
+
+def _ai_item(db, node, old, tier, excluded, signals, base_url, model):
+    ai = generate_verified_ai_variant(
+        db, node, tier=tier, choice=bool(old.get("choices")), source_item=old,
+        excluded_families=excluded, require_ai=True, mistake_signals=signals,
+        base_url_override=base_url, model_override=model,
+    )
+    if (not str(ai.get("provider") or "").startswith("ai-verified:") or not ai.get("verified")
+            or not ai.get("solution") or not str(ai.get("key") or "").strip()
+            or not _is_replacement_compatible(ai, old, excluded)):
+        raise VariantUnavailable("AI 未返回合格的同考点新题，已保留原题。")
+    # Only copy slot metadata. Old grading rules, source notes and diagrams may contain answers.
+    item = {key: old[key] for key in (
+        "node", "code", "name", "module", "book", "points", "kind", "question_kind",
+        "section", "section_note", "duration_min", "exam_tag", "p", "difficulty_p",
+    ) if key in old}
+    item.update({key: ai[key] for key in (
+        "stem", "choices", "key", "unit", "solution", "provider", "sandbox_checks",
+        "sandbox_attempts", "verified", "figure_svg", "figure_caption", "figure_spec",
+    ) if key in ai})
+    item["tier"] = tier
+    item["rubric"] = _scale_rubric(ai["rubric"], int(old.get("points") or 5), node.name, ai["key"], ai.get("unit", "")) if ai.get("rubric") else []
+    if old.get("choices"):
+        item["unit"] = ""
+    return item
+
+
 def build_items(
     db,
     b,
@@ -588,6 +649,7 @@ def build_items(
     full_catalog: list | None = None,
     ai_base_url: str | None = None,
     ai_model: str | None = None,
+    tenant_id: int | None = None,
 ):
     try:
         sec_specs = bp.get("sections") if bp else None
@@ -670,73 +732,25 @@ def build_items(
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     if b.use_ai_variants and allow_ai:
-        # Collect direct mistake signals from grading engine to plant targeted traps in up to 3 core items
-        sig_by_node: dict[int, list[str]] = defaultdict(list)
-        recent_wrong = (
-            db.query(QuestionRecord)
-            .join(ExamSubmission, QuestionRecord.submission_id == ExamSubmission.id)
-            .join(Exam, ExamSubmission.exam_id == Exam.id)
-            .options(joinedload(QuestionRecord.knowledge_links), joinedload(QuestionRecord.evidence))
-            .filter(
-                ExamSubmission.student_id.in_(student_ids),
-                ExamSubmission.tenant_id == Exam.tenant_id,
-                confirmed_submission_clause(),
-                Exam.subject == b.subject,
-                QuestionRecord.is_correct.is_(False),
-            )
-            .order_by(QuestionRecord.id.desc())
-            .limit(40)
-            .all()
-        )
-        for rq in recent_wrong:
-            sigs = []
-            if rq.error_type:
-                sigs.append(f"易错类型：{rq.error_type}")
-            if rq.evidence and rq.evidence.hits:
-                for h in rq.evidence.hits:
-                    if h.get("status") in ("miss", "partial") and h.get("name"):
-                        sigs.append(f"漏写步骤：{h['name']}")
-            for lnk in rq.knowledge_links:
-                sig_by_node[lnk.knowledge_node_id].extend(sigs)
+        signals = _mistake_signals(db, student_ids, b.subject, tenant_id)
         node_by_id = {n.id: n for n in pool}
         ai_budget = 3
-        for idx_item, it in enumerate(generated_items):
-            if ai_budget <= 0:
+        for idx, it in enumerate(generated_items):
+            if not ai_budget:
                 break
             nd = node_by_id.get(it["node"])
-            if not nd or it.get("sub_questions") or it.get("question_kind") == "multi_choice" or it.get("kind") == "multi_blank":
+            if not nd or not supports_ai_variant(it):
                 continue
-            is_ch = bool(it.get("choices"))
-            is_es = it.get("kind") == "manual"
-            ai_tier = "hard" if it.get("tier") == "hard" or is_es else "medium"
-            ai_var = generate_verified_ai_variant(
-                db,
-                nd,
-                tier=ai_tier,
-                choice=is_ch,
-                mistake_signals=sig_by_node.get(nd.id, []),
-                base_url_override=ai_base_url,
-                model_override=ai_model,
-            )
-            opts = ai_var.get("choices") or []
-            if is_ch and (len(opts) != 4 or len(set(map(choice_identity, opts))) != 4):
-                continue
-            if ai_var.get("provider", "").startswith("ai-verified"):
-                it["stem"] = ai_var["stem"]
-                it["solution"] = ai_var["solution"]
-                it["unit"] = ai_var["unit"]
-                it["provider"] = ai_var["provider"]
-                it["sandbox_checks"] = ai_var.get("sandbox_checks", [])
-                if is_ch and ai_var.get("choices"):
-                    it["choices"] = ai_var["choices"]
-                    it["key"] = ai_var["key"]
-                elif not is_es:
-                    it["key"] = ai_var["key"]
-                if ai_var.get("rubric"):
-                    it["rubric"] = ai_var["rubric"]
-                it["figure_svg"] = ai_var.get("figure_svg") or ""
-                it["figure_caption"] = ai_var.get("figure_caption") or ""
             ai_budget -= 1
+            try:
+                generated_items[idx] = _ai_item(
+                    db, nd, it, it.get("tier") or "medium",
+                    {stem_family(row["stem"]) for row in generated_items},
+                    signals.get(nd.id, []), ai_base_url, ai_model,
+                )
+            except VariantUnavailable:
+                # The original local item already fulfils the blueprint.
+                continue
     if b.weak_practice:
         if len(generated_items) != b.count or {it["node"] for it in generated_items} != {n.id for n in pool}:
             raise HTTPException(422, "未能覆盖所选薄弱点，请调整题型或题量")
@@ -903,6 +917,7 @@ def create(
                 db, b, bp, slots, s_pool, st.stage, target, default_total,
                 s_weights,
                 allow_ai=role == "teacher",
+                tenant_id=st.tenant_id,
                 student_ids=[s.id] if b.mode in ("single", "personal") else [x.id for x in students],
                 full_catalog=full_catalog,
                 ai_base_url=exam_tenant.vision_base_url if exam_tenant else None,
@@ -1055,6 +1070,7 @@ def _generate_single_item(
     *,
     exclude_stems: set[str] | None = None,
     allow_basic_structured: bool = False,
+    accept_stem=None,
 ) -> dict:
     """Generate one replacement item matching the old item's 题型/分值 while avoiding excluded stems."""
     band = _tier_band(tier)
@@ -1069,6 +1085,7 @@ def _generate_single_item(
         exclude_stems=exclude_stems,
         explicit_points=[points],
         allow_basic_structured=allow_basic_structured,
+        accept_stem=accept_stem,
     )
     if is_mc:
         sec = [{"slot": "choice", "title": "多项选择与综合辨析", "note": "", "count": 1, "points": [points]}]
@@ -1105,7 +1122,7 @@ def _is_replacement_compatible(cand: dict | None, old: dict, paper_stem_keys: se
     """Validate freshness against ALL paper stems, unique options, and question-style compatibility."""
     if not cand or not str(cand.get("stem", "")).strip():
         return False
-    if _stem_key(cand["stem"]) in paper_stem_keys:
+    if stem_family(cand["stem"]) in paper_stem_keys:
         return False
     opts = cand.get("choices") or []
     if opts and len(set(map(choice_identity, opts))) != len(opts):
@@ -1115,7 +1132,14 @@ def _is_replacement_compatible(cand: dict | None, old: dict, paper_stem_keys: se
     if old_qk == "multi_choice":
         return cand_qk == "multi_choice" and len(opts) >= 4
     if old.get("choices"):
-        return bool(opts) and cand_qk != "multi_choice"
+        return (len(opts) == 4 and cand_qk in ("single_choice", None)
+                and cand.get("key") in ("A", "B", "C", "D"))
+    if old.get("kind") == "multi_blank" or old_qk in ("experiment", "multi_blank"):
+        return bool(cand.get("sub_questions")) and cand.get("kind") == "multi_blank" and cand_qk == old_qk
+    if old.get("kind") == "manual" and cand.get("kind") != "manual":
+        return False
+    if not old.get("sub_questions") and cand.get("sub_questions"):
+        return False
     if old.get("sub_questions"):
         if not cand.get("sub_questions"):
             return False
@@ -1124,6 +1148,8 @@ def _is_replacement_compatible(cand: dict | None, old: dict, paper_stem_keys: se
         return True
     if opts:
         return False
+    if old.get("kind") in ("number", "text", "formula", "reaction"):
+        return old["kind"] == cand.get("kind", "number")
     return True
 
 
@@ -1223,6 +1249,7 @@ def _pick_same_node_replacement(
                         old,
                         exclude_stems=paper_stems,
                         allow_basic_structured=allow_basic_struct,
+                        accept_stem=lambda stem: stem_family(stem) not in paper_stem_keys,
                     )
                 except ValueError:
                     break
@@ -1393,8 +1420,38 @@ def _pick_same_node_replacement(
     return try_parametric_bank()
 
 
+def _renumber(node, tier: str, old: dict, paper_stems: set[str]) -> dict:
+    """Replay a matching local generator. Never edit arbitrary numerals in a stem or answer."""
+    if (old.get("external_id") or old.get("is_innovation") or str(old.get("provider") or "").startswith("ai-")
+            or old.get("kind") not in (None, "", "number", "choice", "multi_blank", "manual")
+            or old.get("question_kind") == "multi_choice" or old.get("open_constraints")):
+        raise HTTPException(422, "该题不支持本地改数，已保留原题。")
+    original = old["stem"]
+    for _ in range(4):
+        try:
+            cand = _generate_single_item(
+                node, tier, old, exclude_stems=paper_stems, allow_basic_structured=True,
+                accept_stem=lambda stem: same_numeric_template(original, stem),
+            )
+        except ValueError:
+            break
+        if not _is_replacement_compatible(cand, old, set()) or not same_numeric_template(original, cand["stem"]):
+            continue
+        # A multipart template must keep every prompt, mark allocation and answer format.
+        def structure(item):
+            return [(stem_family(s.get("prompt", "")), s.get("points"), s.get("kind"))
+                    for s in item.get("sub_questions") or []]
+
+        if structure(cand) != structure(old) or not cand.get("solution"):
+            continue
+        if old.get("figure_svg") and not cand.get("figure_svg"):
+            continue
+        return cand
+    raise HTTPException(422, "没有匹配的可改数模板或新参数，已保留原题。")
+
+
 class ReplaceItemBody(BaseModel):
-    mode: Literal["same_node", "same_module", "ai_variant"] = "same_node"
+    mode: Literal["same_node", "same_module", "renumber", "ai_variant"] = "same_node"
     tier: Literal["basic", "medium", "hard"] | None = None
     expected_revision: int | None = None
 
@@ -1420,56 +1477,43 @@ def replace_question(db, p, index, body):
     items = list(p.items or [])
     if index < 0 or index >= len(items):
         raise HTTPException(422, "题号超出范围")
+    if body.expected_revision is not None and body.expected_revision != int(p.revision or 1):
+        raise HTTPException(409, "试卷版本已更新，请重新加载后再换题。")
     old = dict(items[index])
     node = db.get(KnowledgeNode, old.get("node"))
     if not node:
         raise HTTPException(422, "原题知识点不存在")
-    if node.subject != p.exam.subject:
-        raise HTTPException(422, "替换题目学科不一致")
+    if node.subject != p.exam.subject or node.stage != p.exam.stage:
+        raise HTTPException(422, "替换题目学科或学段不一致")
     tier = body.tier or str(old.get("tier") or "medium")
     if tier not in ("basic", "medium", "hard"):
         tier = "medium"
 
     paper_stems = {str(it.get("stem", "")).strip() for it in items if it.get("stem")}
-    paper_stem_keys = {_stem_key(s) for s in paper_stems}
+    paper_stem_keys = {stem_family(s) for s in paper_stems}
     points = int(old.get("points") or 5)
 
+    # Prefer a fresh family across consecutive clicks. The current paper is always excluded.
+    history = old.get("_recent_families")
+    recent = [key for key in history[-4:] if isinstance(key, str) and len(key) == 64] if isinstance(history, list) else []
     new_item: dict | None = None
-    if body.mode == "ai_variant" and not old.get("sub_questions") and old.get("question_kind") not in ("multi_choice", "experiment") and old.get("kind") != "multi_blank":
-        exam_tenant = db.get(Tenant, p.exam.tenant_id) if p.exam else None
-        ai = generate_verified_ai_variant(
-            db,
-            node,
-            tier=tier,
-            choice=bool(old.get("choices")) and old.get("question_kind") != "multi_choice",
-            base_url_override=exam_tenant.vision_base_url if exam_tenant else None,
-            model_override=exam_tenant.vision_model if exam_tenant else None,
-        )
-        cand = dict(old)
-        for key in ("stem", "solution", "unit", "rubric", "provider", "verified", "sandbox_checks", "sandbox_attempts"):
-            if key in ai:
-                cand[key] = ai[key]
-        if old.get("choices"):
-            cand["choices"] = list(ai.get("choices") or old.get("choices") or [])
-            cand["key"] = ai.get("key", old.get("key", ""))
-            cand["unit"] = ""
-        else:
-            cand["key"] = ai.get("key", old.get("key", ""))
-        cand["tier"] = tier
-        cand.pop("figure_svg", None)
-        cand.pop("figure_caption", None)
-        cand.pop("figure_spec", None)
-        if ai.get("figure_svg"):
-            cand["figure_svg"] = ai["figure_svg"]
-            cand["figure_caption"] = ai.get("figure_caption", "")
-        if ai.get("figure_spec"):
-            cand["figure_spec"] = ai["figure_spec"]
-        cand["node"] = node.id
-        cand["code"] = node.code
-        cand["name"] = node.name
-        cand["module"] = node.module
-        cand["book"] = book_of(node)
-        new_item = cand
+    if body.mode == "renumber":
+        if body.tier and body.tier != old.get("tier", tier):
+            raise HTTPException(422, "一键改数保留原难度，请用换题调整难度。")
+        new_item = _renumber(node, tier, old, paper_stems)
+    elif body.mode == "ai_variant":
+        if not supports_ai_variant(old):
+            raise HTTPException(422, "AI 智能变式支持单选题和数值填空题，已保留原题。")
+        tenant = db.get(Tenant, p.exam.tenant_id)
+        students = [p.student_id] if isinstance(p, Paper) else []
+        signals = _mistake_signals(db, students, node.subject, p.exam.tenant_id)
+        try:
+            new_item = _ai_item(
+                db, node, old, tier, paper_stem_keys, signals.get(node.id, []),
+                tenant.vision_base_url if tenant else None, tenant.vision_model if tenant else None,
+            )
+        except VariantUnavailable as exc:
+            raise HTTPException(422, str(exc)) from exc
     elif body.mode == "same_module":
         pool = (
             db.query(KnowledgeNode)
@@ -1493,9 +1537,14 @@ def replace_question(db, p, index, body):
             raise HTTPException(422, "该模块在当前条件下暂无更多不重复题目，请更换难度或模式")
     else:
         # Strictly same_node replacement across all verified same-node pools, avoiding every stem on the paper
-        new_item = _pick_same_node_replacement(db, p, node, tier, old, paper_stems, paper_stem_keys)
+        # Relax only the history, oldest first. Never relax the live paper constraint.
+        for offset in range(len(recent) + 1):
+            blocked = paper_stem_keys.union(recent[offset:])
+            new_item = _pick_same_node_replacement(db, p, node, tier, old, paper_stems, blocked)
+            if new_item:
+                break
         if new_item is None:
-            raise HTTPException(422, f"知识点「{node.name}」暂无更多不重复同题型题目，可尝试 AI 情境改数或补充校本题库")
+            raise HTTPException(422, f"知识点「{node.name}」暂无其他同题型母题，已保留原题。可调整难度或补充校本题库。")
 
     opts = (new_item or {}).get("choices") or []
     if len(set(map(choice_identity, opts))) != len(opts):
@@ -1504,6 +1553,10 @@ def replace_question(db, p, index, body):
         raise HTTPException(422, "该知识点缺少同题型变式，已保留原题")
     new_item = dict(new_item or old)
     if body.mode != "same_module":
+        if body.mode != "renumber":
+            recent.append(stem_family(old["stem"]))
+        if recent:
+            new_item["_recent_families"] = recent[-4:]
         new_item["node"] = node.id
         new_item["code"] = node.code
         new_item["name"] = node.name
@@ -1511,7 +1564,7 @@ def replace_question(db, p, index, body):
         new_item["book"] = book_of(node)
     new_item["points"] = points
     new_item["tier"] = tier
-    if body.tier is None and old.get("difficulty_p") is not None:
+    if tier == old.get("tier") and old.get("difficulty_p") is not None:
         new_item["difficulty_p"] = old["difficulty_p"]
         if old.get("p") is not None:
             new_item["p"] = old["p"]
