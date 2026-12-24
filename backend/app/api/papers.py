@@ -1445,7 +1445,9 @@ def _renumber(node, tier: str, old: dict, paper_stems: set[str]) -> dict:
         if structure(cand) != structure(old) or not cand.get("solution"):
             continue
         if old.get("figure_svg") and not cand.get("figure_svg"):
-            continue
+            # Old rate-only questions sometimes carried an unrelated equilibrium chart.
+            if node.code != "SC-19" or (old.get("figure_spec") or {}).get("type") != "chem_curve":
+                continue
         return cand
     raise HTTPException(422, "没有匹配的可改数模板或新参数，已保留原题。")
 

@@ -1,4 +1,4 @@
-# 理析学情（LixiStudy · v1.1.3）
+# 理析学情（LixiStudy · v1.1.4）
 
 面向个人家教和学校班级的初高中数理化生全功能三端学情诊断、教材知识图谱、智能出卷与 Windows 桌面工作台。后端采用 FastAPI + SQLAlchemy（单机 SQLite 与生产级 PostgreSQL 16/pgvector + Redis 编排），前端采用 React + TypeScript + Vite + Tailwind，并同步提供 Windows WebView2 原生桌面端与微信小程序端。
 
@@ -6,12 +6,12 @@
 >
 > **第三方公开题包许可与免责声明**：仓库 `backend/app/seeds/open_bank/` 内随附了 11 份整理后的公开外部题包（共 107,012 题，用于「网络题库」开箱检索，不参与自动抽题），各题包仍**沿用各自上游原始许可协议**（如 `C-MHChem` 为 MIT、`GAOKAO-Bench`/`GAOKAO-MM` 为 Apache-2.0、`CMID`/`ARC-ZH` 为 CC BY-SA 4.0）；其中整理自公开数据集 `zhenliuu/k12-multidisciplinary` 的 `K12-*` 题包上游未明确商用授权，仅作非商用教学研究与本地备课参考。商业再分发前请务必自行核实上游权利归属；如涉及版权异议请提交 Issue，我们将及时核查并移除对应数据。完整来源、版本与校验和见 [backend/app/seeds/open_bank/SOURCES.md](./backend/app/seeds/open_bank/SOURCES.md)。
 
-## v1.1.3 更新
+## v1.1.4 更新
 
-[下载 Windows x64 和 macOS Apple Silicon 桌面版](https://github.com/shisiyu-cmd/lixi-study/releases/tag/v1.1.3)。升级前请先备份数据并退出旧版。Windows 请完整解压 ZIP 后运行 `理析学情.exe`，macOS 请打开 DMG 并将应用拖入“应用程序”。
+[下载 Windows x64 和 macOS Apple Silicon 桌面版](https://github.com/shisiyu-cmd/lixi-study/releases/tag/v1.1.4)。升级前请先备份数据并退出旧版。Windows 请完整解压 ZIP 后运行 `理析学情.exe`，macOS 请打开 DMG 并将应用拖入“应用程序”。
 
 - **换一道同考点新题** 保留知识点、题型和分值，跳过只改数字的候选题。题库里找不到合适的题时会保留原题并提示原因。
-- **一键改数** 适合用同一种方法再练一次。有匹配的本地模板时，保留问法和难度，重算答案、解析、选项与配图。可离线使用。
+- **一键改数** 适合用同一种方法再练一次。有匹配的本地模板时，保留问法和难度，重算答案、解析、选项与配图。可离线使用，支持题干末尾带单位的写法。
 - **AI 智能变式** 适用于单选和数值填空。配置模型后，根据原题改变情境或推理方式，验算并去重。未配置服务或校验失败会保留原题。自动验算覆盖算式和部分学科规则，使用前请核对题意与解析。
 - 高中物理的匀变速直线运动增加速度图求位移题。初中物理新增 22 道三问综合题，30 个考点各有至少两种不同问法，另增加了弹跳球能量分析的参数化模板。
 

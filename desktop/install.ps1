@@ -86,7 +86,7 @@ if ($LinkRecognition) {
 }
 
 # Read build-info.json for version & install metadata.
-$productVersion = "1.1.3"
+$productVersion = "1.1.4"
 $buildInfoPath = Join-Path $dest "build-info.json"
 if (Test-Path -LiteralPath $buildInfoPath) {
     try {

@@ -68,7 +68,7 @@ export function AboutModal({ open, initialTab = 'about', onClose, buildInfo }: P
               </div>
               <div className="flex justify-between gap-4">
                 <span className="text-slate-500">产品版本</span>
-                <span className="font-mono font-semibold text-teal-800">v{buildInfo?.product_version || '1.1.3'}</span>
+                <span className="font-mono font-semibold text-teal-800">v{buildInfo?.product_version || '1.1.4'}</span>
               </div>
               <div className="flex justify-between gap-4">
                 <span className="text-slate-500">构建编号</span>

@@ -1189,7 +1189,9 @@ _NUMBER = re.compile(r"[+\-−]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+\-]?\d+)?")
 
 
 def _stem_text(stem: str) -> str:
-    text = unicodedata.normalize("NFKC", _stem_key(stem))
+    # BANK appends a question mark at render time, sometimes after an inline unit.
+    # Strip terminal punctuation before as well as after removing the unit suffix.
+    text = unicodedata.normalize("NFKC", _stem_key(str(stem or "").rstrip("？?。 ")))
     text = re.sub(r"\\(?:text|mathrm|mathbf|mathit)\s*\{([^{}]*)\}", r"\1", text)
     return re.sub(r"[\s$]|\\[,;!]", "", text).rstrip("。?!")
 

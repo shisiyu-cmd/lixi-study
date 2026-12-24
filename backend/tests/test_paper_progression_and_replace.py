@@ -623,3 +623,24 @@ def test_ai_edit_requires_actual_verified_new_question(client, monkeypatch):
     assert not item.get("figure_svg") and item["points"] == original["points"]
     assert client.post(url, headers=teacher, json={"mode": "renumber"}).status_code == 422
     assert client.get(path, headers=teacher).json() == res.json()
+
+
+def test_basic_bank_renumber_handles_units_before_and_after_question_mark():
+    from app.api.papers import _renumber
+    from app.services.variants import BANK, generate
+
+    assert stem_family("已知气体体积为 12 L，求压强（单位 10⁵ Pa）？") == stem_family(
+        "已知气体体积为 35 L，求压强？（单位 10⁵ Pa）"
+    )
+    for index, code in enumerate(sorted(BANK), 1):
+        node = SimpleNamespace(id=index, code=code, name=code, module=code)
+        old = generate([(node, 80)], 80, True, slots=["choice"], explicit_points=[4])[0]
+        if code == "SC-19":
+            assert not old.get("figure_svg")
+            old.update(figure_svg="<svg/>", figure_spec={"type": "chem_curve"})
+        item = _renumber(node, "basic", old, {old["stem"]})
+        assert same_numeric_template(old["stem"], item["stem"]), code
+        assert item["code"] == code and item["points"] == 4
+        assert len(set(item["choices"])) == 4 and item["key"] in "ABCD" and item["solution"]
+        if code == "SC-19":
+            assert not item.get("figure_svg")
