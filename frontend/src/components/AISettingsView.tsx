@@ -2,6 +2,7 @@ import { CheckCircle2, Cpu, GraduationCap, Loader2, RefreshCw, ScanLine, ShieldC
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import { STAGE_LABELS, SUBJECT_META, type StageType, type SubjectType } from '../types'
+import { AgentBridgePanel, type ExecutionMode } from './AgentBridgePanel'
 import { Button, Card, Input, Pressable, Select, Switch } from './ui'
 
 const ALL_SUBJECTS: SubjectType[] = ['math', 'physics', 'chemistry', 'biology']
@@ -27,6 +28,8 @@ type ModelOption = {
 }
 
 export function AISettingsView() {
+  const [aiMode, setAiMode] = useState<ExecutionMode>('agent_first')
+  const [preferredAgentName, setPreferredAgentName] = useState('Antigravity')
   const [usage, setUsage] = useState('')
   const [providers, setProviders] = useState<ProviderItem[]>([])
   const [providerId, setProviderId] = useState('')
@@ -176,11 +179,14 @@ export function AISettingsView() {
     setTesting(true)
     setResult(null)
     try {
-      const res = await api.testVision({
-        provider_id: providerId || undefined,
-        vision_base_url: baseUrl,
-        vision_model: model,
-      })
+      const res = await api.testVision(
+        {
+          provider_id: providerId || undefined,
+          vision_base_url: baseUrl,
+          vision_model: model,
+        },
+        { forceApi: true },
+      )
       setResult({ ok: res.ok, message: res.message })
     } catch (err) {
       setResult({ ok: false, message: err instanceof Error ? err.message : '测试失败' })
@@ -219,15 +225,35 @@ export function AISettingsView() {
 
   return (
     <div className="max-w-3xl space-y-5">
+      {/* Primary Channel: Agent-First Multi-Agent Bridge (Zero API Key) */}
+      <AgentBridgePanel
+        onModeChange={(nextMode, agentName) => {
+          setAiMode(nextMode)
+          setPreferredAgentName(agentName)
+        }}
+      />
+
+      {/* Secondary / Fallback Channel: Traditional Cloud Model API Key + Local OCR */}
       <Card className="block p-6 space-y-5">
-        <div className="flex items-center gap-2.5">
-          <Cpu className="w-5 h-5 text-slate-700" />
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">可插拔多模态视觉模型与本地 OCR 双通道</h2>
-            <p className="text-xs text-slate-500">
-              自由切换主流模型供应商，自动拉取当前接口可用模型列表；可挂载本地 PaddleOCR / Pix2Text / MinerU 双通道
-            </p>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <Cpu className="w-5 h-5 text-slate-700" />
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                可选兜底：传统 API Key 多模态模型与本地 OCR
+              </h2>
+              <p className="text-xs text-slate-500">
+                {aiMode === 'api_first'
+                  ? '当前为 API 优先模式：拍卷批改与变式将优先使用下方配置的模型供应商。'
+                  : `当前为 ${aiMode === 'agent_only' ? '仅用 Agent' : 'Agent 优先'} 模式（默认 ${preferredAgentName}），此处 API Key 可不填写，仅作离线/直连兜底或挂载本地 OCR。`}
+              </p>
+            </div>
           </div>
+          {aiMode !== 'api_first' && (
+            <span className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
+              兜底通道 · 可选
+            </span>
+          )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">

@@ -1,5 +1,5 @@
 import { KnowledgePicker } from './KnowledgePicker'
-import { AlertCircle, BookmarkPlus, Crop, FileImage, Save, Sparkles, Users } from 'lucide-react'
+import { AlertCircle, BookmarkPlus, Bot, Check, Copy, Crop, FileImage, RefreshCw, Save, Sparkles, Users } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { RubricEditor } from '../../components/Answers'
 import { CropFigure, ManualCropModal, VectorFigure } from '../../components/FigureBox'
@@ -16,6 +16,9 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
   const [confirm, setConfirm] = useState<ConfirmState>(null)
   const [hints, setHints] = useState<{ id: number; rows: Record<number, string[]>; model: boolean }>()
   const [pregrading, setPregrading] = useState(false)
+  const [pendingGradingJob, setPendingGradingJob] = useState<{ id: number; target_agent_name: string; prompt: string; status: string } | null>(null)
+  const [pendingHintsJob, setPendingHintsJob] = useState<{ id: number; target_agent_name: string; prompt: string; status: string } | null>(null)
+  const [copiedPrompt, setCopiedPrompt] = useState('')
   const [savingBankQid, setSavingBankQid] = useState<number | null>(null)
   const toast = useToast()
   const {
@@ -31,6 +34,7 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
     cropVersion,
     setCropVersion,
     openDetail,
+    loadList,
     updateQuestionField,
     toggleKnowledgeNode,
     handleConfirmReview,
@@ -43,6 +47,66 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
       setCrossOpen(true)
     }
   }, [pendingReviewRestore, selectedSub])
+
+  // Auto-poll pending_agent submissions until the selected Agent finishes grading into review_needed
+  useEffect(() => {
+    if (!selectedSub || selectedSub.status !== 'pending_agent') {
+      setPendingGradingJob(null)
+      return
+    }
+    let alive = true
+    const sync = async () => {
+      try {
+        const jobs = await api.listAgentJobs('all', 25)
+        const mine = jobs.find((j) => j.job_type === 'grade_submission' && j.resource_id === selectedSub.id)
+        if (!alive) return
+        if (mine && (mine.status === 'pending' || mine.status === 'claimed')) {
+          setPendingGradingJob({ id: mine.id, target_agent_name: mine.target_agent_name, prompt: mine.prompt, status: mine.status })
+        } else if (mine && mine.status === 'completed') {
+          setPendingGradingJob(null)
+          await loadList()
+          await openDetail(selectedSub.id)
+          toast(`${mine.claimed_by_agent || mine.target_agent_name} 已完成拍卷识图批改，请核对各题并确认入库。`, 'success')
+        }
+      } catch {
+        // ignore transient errors
+      }
+    }
+    void sync()
+    const timer = window.setInterval(() => void sync(), 2500)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [selectedSub?.id, selectedSub?.status])
+
+  // Auto-poll pending review_hints Agent job and populate hints live (read-only, never changes scores)
+  useEffect(() => {
+    if (!pendingHintsJob || !selectedSub) return
+    let alive = true
+    const timer = window.setInterval(async () => {
+      try {
+        const j = await api.getAgentJob(pendingHintsJob.id)
+        if (!alive) return
+        if (j.status === 'completed' && j.result && typeof j.result === 'object') {
+          const rawSugg = (j.result as { suggestions?: Record<string, string[]> }).suggestions || {}
+          const mapped: Record<number, string[]> = {}
+          for (const [k, v] of Object.entries(rawSugg)) mapped[Number(k)] = v
+          setHints({ id: selectedSub.id, rows: mapped, model: true })
+          setPendingHintsJob(null)
+          toast(`${j.claimed_by_agent || j.target_agent_name} 已返回主观题采分点核验建议（未修改任何分数）。`, 'success')
+        } else if (j.status === 'cancelled') {
+          setPendingHintsJob(null)
+        }
+      } catch {
+        // ignore
+      }
+    }, 2500)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [pendingHintsJob?.id, selectedSub?.id])
 
   const totals = selectedSub?.questions.reduce(
     (sum, q) => ({
@@ -58,9 +122,20 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
     try {
       const res = await api.aiPregradeSubmission(selectedSub.id, model ? 'model' : 'checklist')
       setHints({ id: selectedSub.id, rows: res.suggestions, model })
-      toast(res.pregraded_questions
-        ? `已为 ${res.pregraded_questions} 道题生成核验提示，未改动评分`
-        : '没有待核验的主观题，已核验题和申诉题会跳过', 'info')
+      if (res.agent_queued && res.agent_job) {
+        setPendingHintsJob({
+          id: res.agent_job.id,
+          target_agent_name: res.agent_job.target_agent_name,
+          prompt: res.agent_job.prompt,
+          status: res.agent_job.status,
+        })
+        window.dispatchEvent(new CustomEvent('lixi:agent-job-created'))
+        toast(`已派发采分点核验任务 #${res.agent_job.id} 给 ${res.agent_job.target_agent_name}（免 API Key），回写后将自动更新。`, 'info')
+      } else {
+        toast(res.pregraded_questions
+          ? `已为 ${res.pregraded_questions} 道题生成核验提示，未改动评分`
+          : '没有待核验的主观题，已核验题和申诉题会跳过', 'info')
+      }
     } catch (e) {
       toast(e instanceof Error ? e.message : '生成核验提示失败', 'error')
     } finally {
@@ -112,7 +187,9 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
                 当前逐题合计 {Number(totals.earned.toFixed(2))} / {Number(totals.possible.toFixed(2))} 分
               </p>
             )}
-            {selectedSub.status === 'review_needed' ? (
+            {selectedSub.status === 'pending_agent' ? (
+              <span className="text-xs font-semibold text-teal-800">等待所选 Agent 完成识图批改…</span>
+            ) : selectedSub.status === 'review_needed' ? (
               <>
                 <Button size="sm" disabled={saving || pregrading} onClick={() => void checkSteps(false)}>
                   本地核验清单
@@ -120,8 +197,8 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
                 {!/^(demo|seed-demo)/i.test(selectedSub.parser_provider || '') && (
                   <Button variant="ai" size="sm" loading={pregrading} disabled={saving}
                     onClick={() => setConfirm({
-                      title: '使用模型核验采分点？',
-                      message: '会向已配置的模型服务发送待核验主观题的题干、作答摘要和采分点，计入识别额度。结果仅供参考，不会修改分数。请确认内容可发送。',
+                      title: '使用全局所选 Agent / 模型核验采分点？',
+                      message: '将待核验主观题的题干、作答摘要和采分点发送给您在设置中选定的 Agent（或兜底模型）。结果仅供参考，严禁修改分数。',
                       onConfirm: () => void checkSteps(true),
                     })}>
                     <Sparkles className="size-3.5" /> AI 辅助核验
@@ -129,11 +206,68 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
                 )}
               </>
             ) : <span className="text-xs text-slate-600">已确认入库</span>}
-            <Button variant="primary" size="sm" loading={saving} onClick={handleConfirmReview}>
+            <Button variant="primary" size="sm" loading={saving} disabled={selectedSub.status === 'pending_agent'} onClick={handleConfirmReview}>
               <Save className="w-3.5 h-3.5" />
               {saving ? '保存中...' : '保存并确认入库'}
             </Button>
           </div>
+          {selectedSub.status === 'pending_agent' && (
+            <div role="status" className="rounded-xl border border-teal-200 bg-teal-50/85 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-teal-950">
+              <div className="flex items-center gap-2">
+                <Bot className="w-4 h-4 text-teal-700 shrink-0" />
+                <span>
+                  原卷照片已保存，正在等待所选 Agent（{pendingGradingJob?.target_agent_name || selectedSub.parser_provider}）识图批改
+                  {pendingGradingJob ? `（任务 #${pendingGradingJob.id}）` : ''}；提交后将自动进入待复核状态。
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {pendingGradingJob && (
+                  <Button
+                    variant="glass"
+                    size="sm"
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(pendingGradingJob.prompt).then(() => {
+                        setCopiedPrompt('grade')
+                        window.setTimeout(() => setCopiedPrompt(''), 1600)
+                      })
+                    }}
+                  >
+                    {copiedPrompt === 'grade' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    {copiedPrompt === 'grade' ? '已复制指令' : '复制批改指令'}
+                  </Button>
+                )}
+                <Button variant="glass" size="sm" type="button" onClick={() => void openDetail(selectedSub.id)}>
+                  <RefreshCw className="w-3 h-3" />
+                  立即刷新
+                </Button>
+              </div>
+            </div>
+          )}
+          {pendingHintsJob && (
+            <div role="status" className="rounded-xl border border-teal-200 bg-teal-50/85 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-teal-950">
+              <div className="flex items-center gap-2">
+                <Bot className="w-4 h-4 text-teal-700 shrink-0" />
+                <span>
+                  采分点辅助核验任务 #{pendingHintsJob.id} 已派发给 {pendingHintsJob.target_agent_name}（只读，不改分），回写后自动刷新。
+                </span>
+              </div>
+              <Button
+                variant="glass"
+                size="sm"
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(pendingHintsJob.prompt).then(() => {
+                    setCopiedPrompt('hints')
+                    window.setTimeout(() => setCopiedPrompt(''), 1600)
+                  })
+                }}
+              >
+                {copiedPrompt === 'hints' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                {copiedPrompt === 'hints' ? '已复制指令' : '复制核验指令'}
+              </Button>
+            </div>
+          )}
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" size="sm" onClick={() => setCrossOpen(true)}>
               <Users className="w-3.5 h-3.5" />

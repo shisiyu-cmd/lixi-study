@@ -1,9 +1,19 @@
-import { useEffect, useMemo, useState } from 'react'
-import { ArrowDown, ArrowUp, Expand, Monitor, PanelLeftClose, PanelLeftOpen, PanelRight, Redo2, Shrink, Trash2, Undo2 } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowDown, ArrowUp, Bot, Check, Copy, Expand, Monitor, PanelLeftClose, PanelLeftOpen, PanelRight, Redo2, RefreshCw, Shrink, Trash2, Undo2 } from 'lucide-react'
 import { ExportMenu } from '../features/exam-studio/ExportMenu'
 import { layoutOptions, paperSpec, type Layout, type Kind } from '../features/exam-studio/paperSpecs'
-import { bookTitleOf, type KP, type Paper, type PaperItem, type PaperViewportState, type ReplaceMode } from '../features/exam-studio/models'
+import {
+  bookTitleOf,
+  type CandidateCard,
+  type CandidatePreviewResponse,
+  type KP,
+  type Paper,
+  type PaperItem,
+  type PaperViewportState,
+  type ReplaceMode,
+} from '../features/exam-studio/models'
 import { Button, DataTable, Input, Select, SegmentedControl, TierBadge } from './ui'
+import { CandidateCompare } from './paper-preview/CandidateCompare'
 import { PaperPageView } from './paper-preview/PaperPageView'
 import { ReplacementActions } from './paper-preview/ReplacementActions'
 import { ProofPageView } from './paper-preview/ProofPageView'
@@ -16,6 +26,29 @@ export interface Props {
   busy?: boolean
   catalog?: KP[]
   onReplace?: (idx: number, mode: ReplaceMode, tier?: string) => void
+  onPreviewCandidates?: (
+    idx: number,
+    mode: ReplaceMode,
+    opts?: { tier?: string; allow_seen?: boolean; allow_cross_tier?: boolean; limit?: number },
+  ) => Promise<CandidatePreviewResponse>
+  onApplyCandidate?: (idx: number, candidateId: string, expectedRevision: number) => Promise<void>
+  agentMode?: 'agent_first' | 'agent_only' | 'api_first'
+  preferredAgent?: string
+  preferredAgentName?: string
+  agentCatalog?: { id: string; name: string }[]
+  paperAgentJobs?: {
+    id: number
+    status: 'pending' | 'claimed' | 'completed' | 'cancelled'
+    target_agent: string
+    target_agent_name: string
+    slot_index: number | null
+    validation_error: string
+    prompt: string
+  }[]
+  onRequestAgentVariant?: (idx: number, targetAgent?: string) => void
+  onCancelAgentJob?: (jobId: number) => void
+  onSwitchPreferredAgent?: (agentId: string) => void
+  onRefreshAgentJobs?: () => void
   onMove?: (idx: number, delta: -1 | 1) => void
   onPoints?: (idx: number, points: number) => void
   onDelete?: (idx: number) => void
@@ -46,6 +79,17 @@ export function ExamPaperPreview(props: Props) {
     onAdd,
     onPoints,
     onReplace,
+    onPreviewCandidates,
+    onApplyCandidate,
+    agentMode = 'agent_first',
+    preferredAgent = 'antigravity',
+    preferredAgentName = 'Antigravity',
+    agentCatalog = [],
+    paperAgentJobs = [],
+    onRequestAgentVariant,
+    onCancelAgentJob,
+    onSwitchPreferredAgent,
+    onRefreshAgentJobs,
     onMove,
     onDelete,
     folded,
@@ -104,6 +148,84 @@ export function ExamPaperPreview(props: Props) {
   const [draftTier, setDraftTier] = useState<string>(String(paper.items[selectedIndex]?.tier || 'medium'))
   const [newNodeId, setNewNodeId] = useState<number | ''>('')
   const [newPoints, setNewPoints] = useState(5)
+  const [candOpen, setCandOpen] = useState(false)
+  const [candIdx, setCandIdx] = useState(0)
+  const [candMode, setCandMode] = useState<ReplaceMode>('same_node')
+  const [candTier, setCandTier] = useState<string | undefined>(undefined)
+  const [candLoading, setCandLoading] = useState(false)
+  const [candApplying, setCandApplying] = useState(false)
+  const [candError, setCandError] = useState('')
+  const [candData, setCandData] = useState<CandidatePreviewResponse | null>(null)
+  const [copiedJobId, setCopiedJobId] = useState<number | null>(null)
+  const candTicketRef = useRef(0)
+  const activeAgentJobs = paperAgentJobs.filter((j) => j.status === 'pending' || j.status === 'claimed')
+
+  const openCandidateCompare = (
+    idx: number,
+    nextMode: ReplaceMode = 'same_node',
+    tierOverride?: string,
+    extra?: { allow_seen?: boolean; allow_cross_tier?: boolean },
+  ) => {
+    if (!onPreviewCandidates) {
+      onReplace?.(idx, nextMode, tierOverride)
+      return
+    }
+    const ticket = ++candTicketRef.current
+    setSelectedIndex(idx)
+    setShowInspector(true)
+    setCandOpen(true)
+    setCandIdx(idx)
+    setCandMode(nextMode)
+    const effectiveTier = tierOverride ?? paper.items[idx]?.tier
+    setCandTier(effectiveTier)
+    setCandLoading(true)
+    setCandError('')
+    setCandData(null)
+    onPreviewCandidates(idx, nextMode, {
+      tier: effectiveTier,
+      allow_seen: extra?.allow_seen,
+      allow_cross_tier: extra?.allow_cross_tier,
+      limit: 3,
+    })
+      .then((res) => {
+        if (ticket !== candTicketRef.current) return
+        setCandData(res)
+      })
+      .catch((e) => {
+        if (ticket !== candTicketRef.current) return
+        setCandError((e as Error).message || '获取候选题目失败')
+      })
+      .finally(() => {
+        if (ticket === candTicketRef.current) setCandLoading(false)
+      })
+  }
+
+  const closeCandidateCompare = () => {
+    ++candTicketRef.current
+    setCandOpen(false)
+    setCandLoading(false)
+    setCandError('')
+  }
+
+  const handleApplyCandidate = async (cand: CandidateCard) => {
+    if (!onApplyCandidate || !candData) return
+    setCandApplying(true)
+    setCandError('')
+    try {
+      await onApplyCandidate(candIdx, cand.candidate_id, candData.base_revision)
+      closeCandidateCompare()
+    } catch (e) {
+      setCandError((e as Error).message || '应用候选失败，请重新获取候选')
+    } finally {
+      setCandApplying(false)
+    }
+  }
+
+  useEffect(() => {
+    // Discard stale preview when paper id or revision changes externally
+    setCandOpen(false)
+    setCandData(null)
+  }, [paper.id, paper.revision])
 
   useEffect(() => {
     const safeIdx = Math.max(0, Math.min(selectedIndex, Math.max(0, paper.items.length - 1)))
@@ -326,6 +448,93 @@ export function ExamPaperPreview(props: Props) {
           </div>
         )}
       </div>
+      {editable && activeAgentJobs.length > 0 && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="no-print rounded-2xl border border-teal-200 bg-teal-50/85 px-4 py-3 space-y-2 text-xs text-teal-950"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-semibold">
+              <Bot className="w-4 h-4 text-teal-700 shrink-0" />
+              <span>
+                Agent 变式协作进行中（{activeAgentJobs.length} 条待回写 · 验算通过后将自动刷新卷面）
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {agentCatalog.length > 0 && onSwitchPreferredAgent && (
+                <select
+                  aria-label="切换默认 Agent"
+                  value={preferredAgent}
+                  onChange={(e) => onSwitchPreferredAgent(e.target.value)}
+                  className="h-7 rounded-full border border-teal-300 bg-white px-2.5 text-[11px] text-slate-800"
+                >
+                  {agentCatalog.map((ag) => (
+                    <option key={ag.id} value={ag.id}>
+                      默认：{ag.name.split('（')[0]}
+                    </option>
+                  ))}
+                  <option value="any">任意已接入 Agent</option>
+                </select>
+              )}
+              {onRefreshAgentJobs && (
+                <Button variant="glass" size="sm" type="button" onClick={() => onRefreshAgentJobs()}>
+                  <RefreshCw className="w-3 h-3" />
+                  立即同步
+                </Button>
+              )}
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            {activeAgentJobs.map((j) => (
+              <div
+                key={j.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/90 border border-teal-200/80 px-3 py-2"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono font-bold text-teal-800">#{j.id}</span>
+                    <span className="font-medium text-slate-800">
+                      {j.slot_index != null ? `第 ${j.slot_index + 1} 题变式` : '试卷变式'}
+                    </span>
+                    <span className="text-slate-500">→ {j.target_agent_name}</span>
+                    <span className="rounded-full bg-teal-100 text-teal-800 px-2 py-0.5 text-[10px] font-semibold">
+                      {j.status === 'claimed' ? 'Agent 创作验算中' : '等待 Agent 接单'}
+                    </span>
+                  </div>
+                  {j.validation_error && (
+                    <div className="text-[11px] text-rose-700">上次验算未通过：{j.validation_error}</div>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="glass"
+                    size="sm"
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard
+                        ?.writeText(j.prompt)
+                        .then(() => {
+                          setCopiedJobId(j.id)
+                          window.setTimeout(() => setCopiedJobId((cur) => (cur === j.id ? null : cur)), 1800)
+                        })
+                        .catch(() => {})
+                    }}
+                  >
+                    {copiedJobId === j.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    {copiedJobId === j.id ? '已复制指令' : '复制任务指令'}
+                  </Button>
+                  {onCancelAgentJob && (
+                    <Button variant="ghost" size="sm" type="button" onClick={() => onCancelAgentJob(j.id)}>
+                      取消
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       {viewMode === 'spec' ? (
         <div className="bg-white border border-slate-200/90 rounded-2xl p-5 space-y-5 shadow-2xs">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -466,10 +675,10 @@ export function ExamPaperPreview(props: Props) {
           </p>
           <div
             className={
-              showInspector && editable
+              (showInspector || candOpen) && editable
                 ? folded
-                  ? 'grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_268px] gap-4 items-start'
-                  : 'grid grid-cols-1 2xl:grid-cols-[minmax(0,1fr)_268px] gap-4 items-start'
+                  ? 'grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px] gap-4 items-start'
+                  : 'grid grid-cols-1 2xl:grid-cols-[minmax(0,1fr)_320px] gap-4 items-start'
                 : ''
             }
           >
@@ -477,6 +686,7 @@ export function ExamPaperPreview(props: Props) {
               <PaperPageView
                 key={layout + viewMode}
                 {...props}
+                onOpenCandidates={onPreviewCandidates ? (i, m, t) => openCandidateCompare(i, m, t) : undefined}
                 layout={layout}
                 viewMode={viewMode}
                 sectionSummary={sectionSummary}
@@ -492,11 +702,30 @@ export function ExamPaperPreview(props: Props) {
               />
             </div>
 
-            {showInspector && editable && selectedItem && (
-              <aside
-                aria-label="题目属性面板"
-                className="no-print rounded-2xl border border-slate-200/90 bg-white p-4 space-y-4 shadow-2xs sticky top-16"
-              >
+            {(showInspector || candOpen) && editable && selectedItem && (
+              <div className="no-print space-y-3 sticky top-16">
+                <CandidateCompare
+                  open={candOpen}
+                  loading={candLoading}
+                  applying={candApplying}
+                  error={candError}
+                  data={candData}
+                  slotIndex={candIdx}
+                  mode={candMode}
+                  onClose={closeCandidateCompare}
+                  onReload={(opts) =>
+                    openCandidateCompare(candIdx, opts.mode ?? candMode, candTier, {
+                      allow_seen: opts.allow_seen,
+                      allow_cross_tier: opts.allow_cross_tier,
+                    })
+                  }
+                  onApply={handleApplyCandidate}
+                />
+                {showInspector && (
+                  <aside
+                    aria-label="题目属性面板"
+                    className="rounded-2xl border border-slate-200/90 bg-white p-4 space-y-4 shadow-2xs"
+                  >
                 <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
                   <div>
                     <div className="text-sm font-bold text-slate-900">第 {selectedIndex + 1} 题属性</div>
@@ -616,7 +845,11 @@ export function ExamPaperPreview(props: Props) {
                     index={selectedIndex}
                     tier={draftTier}
                     busy={busy}
+                    agentMode={agentMode}
+                    preferredAgentName={preferredAgentName}
+                    onRequestAgentVariant={onRequestAgentVariant ? (i) => onRequestAgentVariant(i) : undefined}
                     onReplace={onReplace}
+                    onOpenCandidates={onPreviewCandidates ? (i, m, t) => openCandidateCompare(i, m, t) : undefined}
                   />
                 </div>
 
@@ -662,6 +895,8 @@ export function ExamPaperPreview(props: Props) {
                   </Button>
                 </div>
               </aside>
+                )}
+              </div>
             )}
           </div>
           {editable && (

@@ -576,6 +576,28 @@ def _sp10_mc(rng: random.Random):
     )
 
 
+def _sp10_mc_2(rng: random.Random):
+    E, r, R = rng.choice([(12, 1, 3), (10, 1, 4), (20, 2, 8), (16, 2, 6)])
+    I = E // (R + r)
+    U = I * R
+    P_out = U * I
+    P_in = I * I * r
+    eta = R * 100 // (R + r)
+    P_max = (E * E) // (4 * r)
+    return mc(
+        f"某电源的路端电压与电流关系（$U\\text{{-}}I$）图线纵轴截距为 ${E}\\text{{ V}}$、斜率绝对值为 ${r}\\ \\Omega$。现将该电源与阻值 $R={R}\\ \\Omega$ 的纯电阻接成闭合电路（不计导线电阻），下列说法正确的有（　　）",
+        [
+            f"此时电路中的电流为 ${I}\\text{{ A}}$，路端电压为 ${U}\\text{{ V}}$",
+            f"此时电源输出功率已达到最大值 ${P_max}\\text{{ W}}$",
+            f"此时电源的输出效率为 ${eta}\\%$，内阻发热功率为 ${P_in}\\text{{ W}}$",
+            "若将外电阻 $R$ 继续增大，电源输出效率增大，但输出功率减小",
+        ],
+        "ACD",
+        f"由 $U\\text{{-}}I$ 图线知电动势 $E={E}\\text{{ V}}$、内阻 $r={r}\\ \\Omega$。接入纯电阻 $R={R}\\ \\Omega$ 后，$I=\\dfrac{{E}}{{R+r}}={I}\\text{{ A}}$、$U=IR={U}\\text{{ V}}$，A 对；此时输出功率 $P_{{出}}=UI={P_out}\\text{{ W}}$，而最大输出功率 $P_{{\\max}}=\\dfrac{{E^2}}{{4r}}={P_max}\\text{{ W}}$ 仅在 $R=r={r}\\ \\Omega$ 时取得，故 B 错；输出效率 $\\eta=\\dfrac{{R}}{{R+r}}={eta}\\%$，内阻发热功率 $P_{{内}}=I^2r={P_in}\\text{{ W}}$，C 对；因当前 $R={R}\\ \\Omega > r={r}\\ \\Omega$，继续增大 $R$ 时效率 $\\eta=\\dfrac{{1}}{{1+r/R}}$ 单调增大，而外电阻进一步偏离 $r$ 使输出功率减小，D 对。",
+        tags=["科学思维", "推理论证"],
+    )
+
+
 # ---------------- SP-11 安培力、洛伦兹力与磁场圆周 ----------------
 def _sp11_m(rng: random.Random):
     m, q, B, v, r = rng.choice(
@@ -1658,3 +1680,4 @@ for _code, _fn in _EXP:
 # Independent inverse, energy, measurement and equal-output problems.
 TEMPLATES += pair("SP-10", _sp10_internal, _sp10_intercept, 3, m_unit="Ω", h_unit="V")
 TEMPLATES += pair("SP-10", _sp10_heat, _sp10_equal_power, 3, m_unit="J", h_unit="Ω")
+TEMPLATES.append(("SP-10", "hard", 3, 45, "multi_choice", "", _sp10_mc_2))

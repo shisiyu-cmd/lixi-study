@@ -1,0 +1,739 @@
+import {
+  Bot,
+  Check,
+  CheckCircle2,
+  Copy,
+  KeyRound,
+  RefreshCw,
+  Shield,
+  Sparkles,
+  Terminal,
+  Trash2,
+  XCircle,
+} from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { api } from '../lib/api'
+import { SUBJECT_META, type SubjectType } from '../types'
+import { Button, Card, Input, Pressable, Switch } from './ui'
+
+const ALL_SUBJECTS: SubjectType[] = ['math', 'physics', 'chemistry', 'biology']
+
+export type ExecutionMode = 'agent_first' | 'agent_only' | 'api_first'
+
+type BridgeConfig = Awaited<ReturnType<typeof api.getAgentBridgeConfig>>
+type BridgeJob = Awaited<ReturnType<typeof api.listAgentJobs>>[number]
+
+const MODE_OPTIONS: { value: ExecutionMode; label: string }[] = [
+  { value: 'agent_first', label: 'Agent 优先（推荐）' },
+  { value: 'agent_only', label: '仅用 Agent（0 API）' },
+  { value: 'api_first', label: 'API 优先（传统直连）' },
+]
+
+const MODE_DESCRIPTIONS: Record<ExecutionMode, string> = {
+  agent_first:
+    '默认优先由下方所选 Agent 承接 AI 变式、拍卷批改与知识提炼，完整保留本地工作台；无需配置第三方 API Key，如已填写下方 API 也可按需兜底。',
+  agent_only:
+    '纯 Agent 模式：不调用任何云端模型 API Key，所有 AI 协作统一通过你授权的外部 Agent 接入并在本地完成验算与复核。',
+  api_first:
+    '优先沿用下方传统 API Key 模型直连；你仍可随时签发 Agent 令牌在外部 Agent 中连接工作台。',
+}
+
+export function AgentBridgePanel({
+  onModeChange,
+}: {
+  onModeChange?: (mode: ExecutionMode, preferredAgentName: string) => void
+}) {
+  const [config, setConfig] = useState<BridgeConfig | null>(null)
+  const [jobs, setJobs] = useState<BridgeJob[]>([])
+  const [loading, setLoading] = useState(true)
+  const [savingMode, setSavingMode] = useState(false)
+  const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null)
+
+  // Token issuer form state
+  const [tokenAgentKind, setTokenAgentKind] = useState('antigravity')
+  const [tokenLabel, setTokenLabel] = useState('')
+  const [tokenSubjects, setTokenSubjects] = useState<SubjectType[]>([...ALL_SUBJECTS])
+  const [tokenCanWrite, setTokenCanWrite] = useState(true)
+  const [issuing, setIssuing] = useState(false)
+  const [freshToken, setFreshToken] = useState<{ token: string; agent_kind: string; notice: string } | null>(null)
+
+  // Snippet tab & copy feedback
+  const [snippetTab, setSnippetTab] = useState('antigravity')
+  const [copiedKey, setCopiedKey] = useState('')
+
+  const loadAll = async (silent = false) => {
+    if (!silent) setLoading(true)
+    try {
+      const [cfg, jobList] = await Promise.all([api.getAgentBridgeConfig(), api.listAgentJobs('all', 12)])
+      setConfig(cfg)
+      setJobs(jobList)
+      const pref = cfg.preferred_agent || 'antigravity'
+      setTokenAgentKind((prev) => (prev ? prev : pref === 'any' ? 'antigravity' : pref))
+      if (cfg.setup_snippets[pref]) setSnippetTab(pref)
+      onModeChange?.(cfg.ai_execution_mode, cfg.preferred_agent_name)
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '加载 Agent 接入配置失败' })
+    } finally {
+      if (!silent) setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    void loadAll()
+  }, [])
+
+  const copyText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedKey(key)
+      window.setTimeout(() => setCopiedKey((cur) => (cur === key ? '' : cur)), 1800)
+    } catch {
+      setStatusMsg({ ok: false, text: '浏览器限制了自动复制，请手动全选复制' })
+    }
+  }
+
+  const updatePriority = async (nextMode: ExecutionMode, nextAgent: string) => {
+    if (!config) return
+    setSavingMode(true)
+    setStatusMsg(null)
+    try {
+      const updated = await api.updateAgentBridgeConfig({
+        ai_execution_mode: nextMode,
+        preferred_agent: nextAgent,
+      })
+      setConfig((prev) =>
+        prev
+          ? {
+              ...prev,
+              ai_execution_mode: updated.ai_execution_mode,
+              preferred_agent: updated.preferred_agent,
+              preferred_agent_name: updated.preferred_agent_name,
+            }
+          : prev,
+      )
+      if (nextAgent !== 'any') {
+        setTokenAgentKind(nextAgent)
+        if (config.setup_snippets[nextAgent]) setSnippetTab(nextAgent)
+      }
+      await loadAll(true)
+      window.dispatchEvent(new CustomEvent('lixi:agent-config-changed'))
+      onModeChange?.(updated.ai_execution_mode, updated.preferred_agent_name)
+      setStatusMsg({
+        ok: true,
+        text: `已保存全局 AI 路由策略：${MODE_OPTIONS.find((m) => m.value === updated.ai_execution_mode)?.label} · 默认 Agent：${updated.preferred_agent_name}`,
+      })
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '更新 Agent 策略失败' })
+    } finally {
+      setSavingMode(false)
+    }
+  }
+
+  const handleIssueToken = async () => {
+    if (tokenSubjects.length === 0) {
+      setStatusMsg({ ok: false, text: '请至少勾选一个授权学科' })
+      return
+    }
+    setIssuing(true)
+    setStatusMsg(null)
+    try {
+      const res = await api.issueAgentToken({
+        agent_kind: tokenAgentKind,
+        label: tokenLabel.trim() || undefined,
+        subjects: tokenSubjects,
+        can_write: tokenCanWrite,
+      })
+      setFreshToken({ token: res.token, agent_kind: res.agent_kind, notice: res.notice })
+      setTokenLabel('')
+      if (config?.setup_snippets[res.agent_kind]) setSnippetTab(res.agent_kind)
+      await loadAll(true)
+      window.dispatchEvent(new CustomEvent('lixi:agent-config-changed'))
+      setStatusMsg({ ok: true, text: `已签发 ${res.agent_name} 专属令牌，全站 7 项 AI 调用现已统一路由至所选 Agent，下方配置模板已自动带入。` })
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '签发令牌失败' })
+    } finally {
+      setIssuing(false)
+    }
+  }
+
+  const handleRevoke = async (id: number) => {
+    setStatusMsg(null)
+    try {
+      await api.revokeAgentToken(id)
+      await loadAll(true)
+      window.dispatchEvent(new CustomEvent('lixi:agent-config-changed'))
+      setStatusMsg({ ok: true, text: '已即时吊销该 Agent 令牌，外部调用将立即失效。' })
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '吊销失败' })
+    }
+  }
+
+  const handleCancelJob = async (jobId: number) => {
+    try {
+      await api.cancelAgentJob(jobId)
+      await loadAll(true)
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '取消任务失败' })
+    }
+  }
+
+  const handleTestAgentRoute = async () => {
+    setStatusMsg(null)
+    try {
+      const res = await api.testVision()
+      setStatusMsg({ ok: res.ok, text: res.message })
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '连通性检测失败' })
+    }
+  }
+
+  const handleOneClickActivate = async () => {
+    if (!config) return
+    const targetKind = config.preferred_agent === 'any' ? 'antigravity' : config.preferred_agent
+    setIssuing(true)
+    setStatusMsg(null)
+    try {
+      if (config.ai_execution_mode === 'api_first') {
+        await api.updateAgentBridgeConfig({ ai_execution_mode: 'agent_first', preferred_agent: config.preferred_agent })
+      }
+      const res = await api.issueAgentToken({
+        agent_kind: targetKind,
+        label: `${config.preferred_agent_name.split('（')[0]} 全局接管`,
+        subjects: ALL_SUBJECTS,
+        can_write: true,
+      })
+      setFreshToken({ token: res.token, agent_kind: res.agent_kind, notice: res.notice })
+      if (config.setup_snippets[res.agent_kind]) setSnippetTab(res.agent_kind)
+      await loadAll(true)
+      window.dispatchEvent(new CustomEvent('lixi:agent-config-changed'))
+      setStatusMsg({
+        ok: true,
+        text: `已启用「${res.agent_name}」接管全站 7 项 AI 调用（免 API Key），请将下方配置粘贴到对应 Agent。`,
+      })
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '一键启用失败' })
+    } finally {
+      setIssuing(false)
+    }
+  }
+
+  const activeSnippet = useMemo(() => {
+    if (!config) return null
+    const raw = config.setup_snippets[snippetTab] || config.setup_snippets.antigravity
+    if (!raw) return null
+    const filled =
+      freshToken && (freshToken.agent_kind === snippetTab || snippetTab === 'antigravity')
+        ? raw.snippet.split('<你的_LIXI_AGENT_TOKEN>').join(freshToken.token)
+        : raw.snippet
+    return { ...raw, snippet: filled }
+  }, [config, snippetTab, freshToken])
+
+  if (loading && !config) {
+    return (
+      <Card className="block p-6">
+        <div className="flex items-center gap-2 text-sm text-slate-500">
+          <RefreshCw className="w-4 h-4 animate-spin" />
+          正在加载 Agent 优先接入中心…
+        </div>
+      </Card>
+    )
+  }
+
+  if (!config) return null
+
+  const activeTokens = config.tokens.filter((t) => !t.revoked)
+  const pendingJobs = jobs.filter((j) => j.status === 'pending' || j.status === 'claimed')
+
+  return (
+    <Card className="block p-6 space-y-6 border-teal-200/80 bg-gradient-to-b from-teal-50/35 to-white">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-start gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-teal-700 text-white flex items-center justify-center shrink-0 shadow-xs">
+            <Bot className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-bold text-slate-900">Agent 优先接入中心（免第三方 API Key）</h2>
+              <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold bg-teal-100 text-teal-800 border border-teal-200">
+                <Sparkles className="w-3 h-3" />
+                推荐主力通道
+              </span>
+            </div>
+            <p className="text-xs text-slate-600 mt-0.5">
+              保留完整本地出卷、排版、验算与复核工作台，把 AI 变式、拍卷识图与知识提炼直接交给您选择的 Agent 执行
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button variant="glass" size="sm" type="button" onClick={() => void handleTestAgentRoute()}>
+            <CheckCircle2 className="w-3.5 h-3.5 text-teal-700" />
+            测试 Agent 连通性
+          </Button>
+          <Button variant="glass" size="sm" type="button" onClick={() => void loadAll(true)}>
+            <RefreshCw className="w-3.5 h-3.5" />
+            刷新状态
+          </Button>
+        </div>
+      </div>
+
+      {/* 1. Execution Priority Mode */}
+      <div className="space-y-2.5 rounded-2xl bg-white/90 border border-slate-200/90 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-semibold text-slate-800">1. 调用优先级（Agent 优先，传统 API 排后）</div>
+          <span className="text-[11px] text-teal-700 font-medium">
+            当前默认：{config.preferred_agent_name}
+          </span>
+        </div>
+        <div role="radiogroup" aria-label="AI 调用优先级" className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          {MODE_OPTIONS.map((opt) => {
+            const active = config.ai_execution_mode === opt.value
+            return (
+              <Pressable
+                key={opt.value}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                disabled={savingMode}
+                onClick={() => void updatePriority(opt.value, config.preferred_agent)}
+                className={`rounded-xl px-3 py-2.5 text-xs font-semibold border transition-all text-center ${
+                  active
+                    ? 'bg-teal-700 text-white border-teal-700 shadow-xs'
+                    : 'bg-slate-50/80 text-slate-700 border-slate-200 hover:border-teal-300'
+                }`}
+              >
+                {opt.label}
+              </Pressable>
+            )
+          })}
+        </div>
+        <p className="text-xs text-slate-500 leading-relaxed">{MODE_DESCRIPTIONS[config.ai_execution_mode]}</p>
+      </div>
+
+      {/* 2. Selectable Multi-Agent Picker */}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-semibold text-slate-800">
+            2. 选择默认承接任务的 Agent（支持随时切换）
+          </div>
+          <Button
+            variant={config.preferred_agent === 'any' ? 'primary' : 'glass'}
+            size="sm"
+            type="button"
+            disabled={savingMode}
+            onClick={() => void updatePriority(config.ai_execution_mode, 'any')}
+          >
+            允许任意已接入 Agent 抢单
+          </Button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          {config.agent_catalog.map((ag) => {
+            const selected = config.preferred_agent === ag.id
+            const agentTokens = activeTokens.filter((t) => t.agent_kind === ag.id)
+            const isOnline = agentTokens.some((t) => t.online)
+            return (
+              <Pressable
+                key={ag.id}
+                type="button"
+                disabled={savingMode}
+                aria-pressed={selected}
+                onClick={() => void updatePriority(config.ai_execution_mode, ag.id)}
+                className={`text-left rounded-xl p-3.5 border transition-all flex flex-col justify-between gap-2 ${
+                  selected
+                    ? 'bg-teal-50/90 border-teal-600 ring-1 ring-teal-500/40 shadow-xs'
+                    : 'bg-white border-slate-200 hover:border-teal-300'
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-xs font-bold text-slate-900 truncate">{ag.name}</span>
+                    {isOnline ? (
+                      <span className="shrink-0 inline-flex items-center gap-1 rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10px] font-semibold">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                        在线
+                      </span>
+                    ) : agentTokens.length > 0 ? (
+                      <span className="shrink-0 rounded-full bg-sky-100 text-sky-800 px-2 py-0.5 text-[10px] font-semibold">
+                        已授权
+                      </span>
+                    ) : selected ? (
+                      <span className="shrink-0 rounded-full bg-teal-700 text-white px-2 py-0.5 text-[10px] font-semibold">
+                        当前首选
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-snug">{ag.recommended_for}</p>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {ag.protocols.slice(0, 2).map((p) => (
+                    <span
+                      key={p}
+                      className="rounded-md bg-slate-100 text-slate-600 px-1.5 py-0.5 text-[10px] font-medium"
+                    >
+                      {p}
+                    </span>
+                  ))}
+                  {ag.supports_vision && (
+                    <span className="rounded-md bg-indigo-50 text-indigo-700 px-1.5 py-0.5 text-[10px] font-medium">
+                      识图拍卷
+                    </span>
+                  )}
+                </div>
+              </Pressable>
+            )
+          })}
+        </div>
+      </div>
+
+      {/* 2.5 Global 7-Capability AI Routing Overview */}
+      <div className="space-y-2.5 rounded-2xl bg-white border border-teal-200/80 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-xs font-semibold text-slate-900">
+              全站 AI 调用统一路由总览（7 项能力共用上方所选 Agent，不仅限试卷）
+            </div>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              {config.global_routing_active
+                ? `已生效：全站 7 项 AI 调用均自动走「${config.preferred_agent_name}」，无需第三方 API Key。`
+                : '尚未为当前空间签发 Agent 令牌；点击右侧按钮一键启用，或切换至「仅用 Agent（0 API）」即可让全站 7 项 AI 调用立刻生效。'}
+            </p>
+          </div>
+          {!config.global_routing_active && (
+            <Button variant="primary" size="sm" type="button" disabled={issuing} onClick={() => void handleOneClickActivate()}>
+              <Sparkles className="w-3.5 h-3.5" />
+              {issuing ? '启用中…' : `一键启用 ${config.preferred_agent_name.split('（')[0]} 接管全站`}
+            </Button>
+          )}
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {(config.routing_matrix || []).map((row) => (
+            <div
+              key={row.id}
+              className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                row.route === 'agent'
+                  ? 'bg-emerald-50/70 border-emerald-200'
+                  : 'bg-slate-50/80 border-slate-200'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="font-semibold text-slate-800 truncate">{row.label}</div>
+                <div className="text-[10px] text-slate-500 truncate">{row.module}</div>
+              </div>
+              <span
+                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  row.route === 'agent'
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : row.route === 'api_fallback'
+                      ? 'bg-sky-100 text-sky-800'
+                      : 'bg-slate-200 text-slate-600'
+                }`}
+              >
+                {row.target_label}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* 3. Issue & Manage Scoped Tokens */}
+      <div className="space-y-3 rounded-2xl bg-white border border-slate-200/90 p-4">
+        <div className="flex items-center gap-2">
+          <KeyRound className="w-4 h-4 text-teal-700" />
+          <div className="text-xs font-semibold text-slate-800">
+            3. 签发分权 Agent 令牌（按教学空间与学科隔离，可随时一键吊销）
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-[11px] font-medium text-slate-600 mb-1">目标 Agent 平台</label>
+            <select
+              aria-label="令牌目标 Agent"
+              value={tokenAgentKind}
+              onChange={(e) => {
+                setTokenAgentKind(e.target.value)
+                if (config.setup_snippets[e.target.value]) setSnippetTab(e.target.value)
+              }}
+              className="w-full h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800"
+            >
+              {config.agent_catalog.map((ag) => (
+                <option key={ag.id} value={ag.id}>
+                  {ag.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-[11px] font-medium text-slate-600 mb-1">备注名称（可选）</label>
+            <Input
+              aria-label="Agent 令牌备注"
+              type="text"
+              value={tokenLabel}
+              onChange={(e) => setTokenLabel(e.target.value)}
+              placeholder="例如：办公室 Antigravity / 家里 Codex"
+              className="w-full text-xs"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-slate-500 mr-1">授权学科：</span>
+            {ALL_SUBJECTS.map((s) => {
+              const active = tokenSubjects.includes(s)
+              return (
+                <Pressable
+                  key={s}
+                  type="button"
+                  onClick={() =>
+                    setTokenSubjects((prev) => (prev.includes(s) ? prev.filter((x) => x !== s) : [...prev, s]))
+                  }
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                    active
+                      ? 'bg-teal-700 text-white border-teal-700'
+                      : 'bg-slate-50 text-slate-600 border-slate-200'
+                  }`}
+                >
+                  {SUBJECT_META[s].label}
+                </Pressable>
+              )
+            })}
+          </div>
+          <label className="inline-flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
+            <Switch checked={tokenCanWrite} onChange={(e) => setTokenCanWrite(e.target.checked)} />
+            <span>允许验算后写回草稿 / 待复核队列</span>
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="primary" size="sm" type="button" disabled={issuing} onClick={handleIssueToken}>
+            <Shield className="w-3.5 h-3.5" />
+            {issuing ? '签发中…' : '签发 Agent 令牌'}
+          </Button>
+          <span className="text-[11px] text-slate-500">
+            数据库仅存 SHA-256 哈希；完整备份导出时自动剔除所有令牌
+          </span>
+        </div>
+
+        {freshToken && (
+          <div className="rounded-xl border border-emerald-300 bg-emerald-50/90 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-emerald-900">新签发令牌（仅展示一次，请立即复制）</span>
+              <Button
+                variant="primary"
+                size="sm"
+                type="button"
+                onClick={() => void copyText('fresh-token', freshToken.token)}
+              >
+                {copiedKey === 'fresh-token' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedKey === 'fresh-token' ? '已复制' : '复制令牌'}
+              </Button>
+            </div>
+            <code className="block w-full break-all rounded-lg bg-white border border-emerald-200 px-3 py-2 text-xs font-mono text-slate-900">
+              {freshToken.token}
+            </code>
+          </div>
+        )}
+
+        {/* Active & Revoked Token List */}
+        {config.tokens.length > 0 && (
+          <div className="space-y-1.5 pt-2 border-t border-slate-100">
+            <div className="text-[11px] font-semibold text-slate-600">已签发的接入令牌（{activeTokens.length} 个生效）</div>
+            <div className="space-y-1.5">
+              {config.tokens.slice(0, 8).map((tok) => (
+                <div
+                  key={tok.id}
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                    tok.revoked ? 'bg-slate-50/70 border-slate-200 opacity-60' : 'bg-slate-50/60 border-slate-200'
+                  }`}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-slate-900">{tok.label}</span>
+                      <span className="font-mono text-[11px] text-slate-500">{tok.token_prefix}</span>
+                      <span className="rounded-full bg-white border border-slate-200 px-2 py-0.5 text-[10px] text-slate-600">
+                        {tok.agent_name}
+                      </span>
+                      {tok.revoked ? (
+                        <span className="rounded-full bg-rose-100 text-rose-700 px-2 py-0.5 text-[10px] font-semibold">
+                          已吊销
+                        </span>
+                      ) : tok.online ? (
+                        <span className="rounded-full bg-emerald-100 text-emerald-700 px-2 py-0.5 text-[10px] font-semibold">
+                          在线
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      学科：{tok.subjects.map((s) => SUBJECT_META[s]?.label || s).join('、')} ·{' '}
+                      {tok.can_write ? '可验算回写' : '仅只读'}
+                    </div>
+                  </div>
+                  {!tok.revoked && (
+                    <Button variant="ghost" size="sm" type="button" onClick={() => void handleRevoke(tok.id)}>
+                      <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                      吊销
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 4. Copyable Per-Agent Setup Snippets */}
+      <div className="space-y-3 rounded-2xl bg-white border border-slate-200/90 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Terminal className="w-4 h-4 text-slate-700" />
+            <span className="text-xs font-semibold text-slate-800">4. 一键复制各平台接入配置</span>
+          </div>
+          {activeSnippet && (
+            <Button
+              variant="glass"
+              size="sm"
+              type="button"
+              onClick={() => void copyText('snippet', activeSnippet.snippet)}
+            >
+              {copiedKey === 'snippet' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedKey === 'snippet' ? '已复制配置' : '复制配置'}
+            </Button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {Object.keys(config.setup_snippets).map((k) => {
+            const name = config.agent_catalog.find((a) => a.id === k)?.name || k
+            const active = snippetTab === k
+            return (
+              <Pressable
+                key={k}
+                type="button"
+                onClick={() => setSnippetTab(k)}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                  active
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-slate-300'
+                }`}
+              >
+                {name.split('（')[0]}
+              </Pressable>
+            )
+          })}
+        </div>
+
+        {activeSnippet && (
+          <div className="space-y-1.5">
+            <div className="text-[11px] text-slate-500">{activeSnippet.title}</div>
+            <pre className="overflow-x-auto rounded-xl bg-slate-900 text-slate-100 p-3.5 text-[11px] leading-relaxed font-mono">
+              {activeSnippet.snippet}
+            </pre>
+          </div>
+        )}
+
+        <div className="flex flex-wrap gap-2 text-[11px] text-slate-500 pt-1">
+          <span>MCP HTTP: <code className="font-mono text-slate-700">{config.endpoints.mcp_http}</code></span>
+          <span>·</span>
+          <span>OpenAPI 插件: <code className="font-mono text-slate-700">{config.endpoints.openapi_plugin}</code></span>
+        </div>
+      </div>
+
+      {/* 5. Recent Collaboration Jobs */}
+      {jobs.length > 0 && (
+        <div className="space-y-2 rounded-2xl bg-white border border-slate-200/90 p-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-800">
+              最近 Agent 协作任务（待处理 {pendingJobs.length} 条）
+            </span>
+            <span className="text-[11px] text-slate-500">工作台派发后会自动同步验算结果</span>
+          </div>
+          <div className="space-y-1.5">
+            {jobs.slice(0, 5).map((j) => (
+              <div
+                key={j.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono font-bold text-slate-800">#{j.id}</span>
+                    <span className="font-medium text-slate-700">
+                      {j.job_type === 'ai_variant'
+                        ? '情境变式'
+                        : j.job_type === 'grade_submission'
+                          ? '拍卷批改'
+                          : j.job_type === 'review_hints'
+                            ? '采分点核验'
+                            : j.job_type === 'innovate_question'
+                              ? '校本创新题'
+                              : j.job_type === 'distill_card'
+                                ? '教材提炼'
+                                : '步骤核对'}
+                    </span>
+                    <span className="text-slate-500">→ {j.target_agent_name}</span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        j.status === 'completed'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : j.status === 'cancelled'
+                            ? 'bg-slate-200 text-slate-600'
+                            : 'bg-teal-100 text-teal-800'
+                      }`}
+                    >
+                      {j.status === 'pending'
+                        ? '等待 Agent 接单'
+                        : j.status === 'claimed'
+                          ? 'Agent 处理中'
+                          : j.status === 'completed'
+                            ? '已验算回写'
+                            : '已取消'}
+                    </span>
+                  </div>
+                  {j.validation_error && (
+                    <div className="text-[11px] text-rose-700">上次校验提示：{j.validation_error}</div>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {(j.status === 'pending' || j.status === 'claimed') && (
+                    <>
+                      <Button
+                        variant="glass"
+                        size="sm"
+                        type="button"
+                        onClick={() => void copyText(`job-${j.id}`, j.prompt)}
+                      >
+                        {copiedKey === `job-${j.id}` ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        {copiedKey === `job-${j.id}` ? '已复制指令' : '复制指令'}
+                      </Button>
+                      <Button variant="ghost" size="sm" type="button" onClick={() => void handleCancelJob(j.id)}>
+                        取消
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {statusMsg && (
+        <div
+          role="status"
+          className={`flex items-start gap-2 text-xs p-3 rounded-xl border ${
+            statusMsg.ok
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-700'
+          }`}
+        >
+          {statusMsg.ok ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+          ) : (
+            <XCircle className="w-4 h-4 shrink-0" />
+          )}
+          <span>{statusMsg.text}</span>
+        </div>
+      )}
+    </Card>
+  )
+}

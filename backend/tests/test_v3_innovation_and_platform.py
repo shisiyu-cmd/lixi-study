@@ -399,3 +399,128 @@ def test_preflight_dedup_ai_pregrade_diagnosis_and_weekly_pdf(client, monkeypatc
     # Unauthorized cross-tenant teacher must be blocked on weekly PDF
     pdf_deny = client.get(f"/api/v1/students/{student['id']}/weekly-report.pdf?subject=math", headers=h_other)
     assert pdf_deny.status_code in (403, 404)
+
+
+def test_a2_no_silent_node_drift_honest_innovation_plan_and_unsolvable_rejection(client):
+    teacher = _register(client, "a2_plan_teacher@demo.com", "陈规划", "teacher", "精准教研室")
+    h = _auth(teacher["access_token"], "teacher")
+
+    # 1) gaokao_biology_innovation across 10 seeds: ZERO node drift (SB-13 -> SB-11 bug eliminated!)
+    for seed in range(10):
+        req = {
+            "stage": "senior",
+            "subject": "biology",
+            "blueprint": "gaokao_biology_innovation",
+            "book_from": 1,
+            "book": 5,
+            "plan_seed": seed,
+            "include_innovation": True,
+            "innovation_ratio": 0.2,
+        }
+        pr = client.post("/api/v1/papers/plan", headers=h, json=req)
+        assert pr.status_code == 200, f"seed={seed}: {pr.text}"
+        slots = pr.json()["slots"]
+        assert len(slots) == 6 and all(s["is_innovation"] for s in slots)
+        assert "SB-13" not in {s["code"] for s in slots}
+        dr = client.post("/api/v1/paper-drafts", headers=h, json={**req, "planned_slots": slots})
+        assert dr.status_code == 200, f"seed={seed}: {dr.text}"
+        items = dr.json()["items"]
+        assert [it["node"] for it in items] == [s["node_id"] for s in slots], f"seed={seed} drifted!"
+        assert [it["points"] for it in items] == [s["points"] for s in slots]
+        assert all(it.get("is_innovation") for it in items)
+
+    # 2) quick_omr_quiz with soft include_innovation=True: planned_innovation == actual_innovation (no silent drop)
+    omr_req = {
+        "stage": "senior",
+        "subject": "biology",
+        "blueprint": "quick_omr_quiz",
+        "book_from": 1,
+        "book": 5,
+        "include_innovation": True,
+        "innovation_ratio": 0.2,
+    }
+    omr_plan = client.post("/api/v1/papers/plan", headers=h, json=omr_req)
+    assert omr_plan.status_code == 200, omr_plan.text
+    omr_plan_data = omr_plan.json()
+    planned_inn_cnt = sum(1 for s in omr_plan_data["slots"] if s["is_innovation"])
+    omr_draft = client.post(
+        "/api/v1/paper-drafts",
+        headers=h,
+        json={**omr_req, "planned_slots": omr_plan_data["slots"]},
+    )
+    assert omr_draft.status_code == 200, omr_draft.text
+    actual_inn_cnt = sum(1 for it in omr_draft.json()["items"] if it.get("is_innovation"))
+    assert actual_inn_cnt == planned_inn_cnt
+    if planned_inn_cnt < 2:
+        assert omr_plan_data.get("plan_warnings"), "Expected honest warning when fewer compatible innovation slots exist"
+
+    # 3) Narrowed textbook range with no compatible physics innovation experiments must fail cleanly (422), NOT escape books!
+    narrow_res = client.post(
+        "/api/v1/papers/plan",
+        headers=h,
+        json={
+            "stage": "senior",
+            "subject": "physics",
+            "blueprint": "gaokao_physics_innovation",
+            "book_from": 1,
+            "book": 2,
+        },
+    )
+    assert narrow_res.status_code == 422
+
+    # 4) Explicitly locked incompatible node + is_innovation=True returns pinpointed 422 (no silent node swap!)
+    bio_cat = client.get("/api/v1/catalog?stage=senior&subject=biology&book=5", headers=h).json()
+    sb13 = next(k for k in bio_cat if k["code"] == "SB-13")
+    bio_plan = client.post(
+        "/api/v1/papers/plan",
+        headers=h,
+        json={"stage": "senior", "subject": "biology", "blueprint": "gaokao_biology_innovation", "book_from": 1, "book": 5},
+    ).json()
+    tampered = [dict(s) for s in bio_plan["slots"]]
+    tampered[3]["node_id"] = sb13["id"]
+    tampered[3]["locked"] = True
+    tampered[3]["locked_fields"] = ["node", "innovation"]
+    rej = client.post(
+        "/api/v1/paper-drafts",
+        headers=h,
+        json={
+            "stage": "senior",
+            "subject": "biology",
+            "blueprint": "gaokao_biology_innovation",
+            "book_from": 1,
+            "book": 5,
+            "planned_slots": tampered,
+        },
+    )
+    assert rej.status_code == 422
+    assert "第 4 题" in rej.json()["detail"] and "SB-13" in rej.json()["detail"]
+
+    # 5) Score-based module quota mode + module_summary ratios
+    mod_res = client.post(
+        "/api/v1/papers/plan",
+        headers=h,
+        json={
+            "stage": "senior",
+            "subject": "physics",
+            "blueprint": "gaokao_physics_std",
+            "book_from": 1,
+            "book": 6,
+            "module_quota_mode": "score",
+        },
+    )
+    assert mod_res.status_code == 200, mod_res.text
+    ms = mod_res.json()["module_summary"]
+    assert ms and sum(m["count"] for m in ms) == 15 and sum(m["points"] for m in ms) == 100
+    assert abs(sum(m["score_ratio"] for m in ms) - 1.0) < 0.02
+
+    # 6) RBAC: student portal must be denied on /papers/plan and /paper-drafts
+    stu = client.post(
+        "/api/v1/students",
+        headers=h,
+        json={"name": "权限生", "stage": "senior", "grade_label": "高三", "subjects": ["biology"]},
+    ).json()
+    client.put(f"/api/v1/students/{stu['id']}/pin", headers=h, json={"pin": "054321"})
+    s_tok = client.post("/api/v1/auth/study", json={"sid": stu["sid"], "pin": "054321"}).json()["access_token"]
+    s_hdr = _auth(s_tok, "student")
+    assert client.post("/api/v1/papers/plan", headers=s_hdr, json=omr_req).status_code == 403
+    assert client.post("/api/v1/paper-drafts", headers=s_hdr, json=omr_req).status_code == 403

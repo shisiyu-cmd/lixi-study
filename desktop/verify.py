@@ -153,8 +153,30 @@ def check_http(client: httpx.Client, token: str, folder: Path, service_ready_ms:
         )
         assert result["size"] >= 107308 and result["total"] >= 38
         assert len(result["items"][0]["sub_questions"]) == 3
+
+    # Verify Agent-First Bridge inside desktop isolation: unauthenticated /mcp is 403, scoped lxag_ token succeeds without desktop session header
+    agent_cfg = client.get("/api/v1/agent-bridge/config").raise_for_status().json()
+    assert agent_cfg["ai_execution_mode"] == "agent_first"
+    issued = (
+        client.post(
+            "/api/v1/agent-bridge/tokens",
+            json={"agent_kind": "antigravity", "subjects": ["physics"], "can_write": True},
+        )
+        .raise_for_status()
+        .json()
+    )
+    with httpx.Client(base_url=str(client.base_url), trust_env=False, timeout=15) as ext_agent:
+        assert ext_agent.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"}).status_code == 403
+        mcp_ok = ext_agent.post(
+            "/mcp",
+            headers={"Authorization": f"Bearer {issued['token']}"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        )
+        assert mcp_ok.status_code == 200 and mcp_ok.json()["result"]["serverInfo"]["name"] == "lixi-studio-mcp"
+        # External Agent token must NEVER bypass desktop private isolation for non-bridge endpoints
+        assert ext_agent.get("/", headers={"Authorization": f"Bearer {issued['token']}"}).status_code == 403
     print(
-        f"Packaged API, isolation, shutdown and question bank checks passed "
+        f"Packaged API, isolation, Agent bridge, shutdown and question bank checks passed "
         f"(build={build_meta.get('build_id')}, service_ready_ms={service_ready_ms}, http_ready_ms={http_ready_ms})."
     )
 

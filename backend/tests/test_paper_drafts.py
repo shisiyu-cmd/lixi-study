@@ -106,3 +106,143 @@ def test_drafts_recheck_teacher_owner_space_and_subject(client):
     assert (
         client.get(f"{DRAFTS}/{own_id}/pdf/key", headers=colleague).status_code == 403
     )
+
+
+def test_a1_physics_innovation_plan_draft_dispatch_legacy_and_renamed_section(client):
+    from app.services.grading import evaluate_score
+
+    h, _ = register(client, "a1phys")
+    cid = client.get(API + "/classrooms", headers=h).json()[0]["id"]
+    student = client.post(
+        API + "/students",
+        headers=h,
+        json={"name": "物理测试生", "classroom_id": cid, "stage": "senior", "grade_label": "高三"},
+    ).json()
+
+    # 1) Plan response emits normalized 3-way slot_kind + explicit question_kind/min_parts/slot_id
+    base_req = {
+        "stage": "senior",
+        "subject": "physics",
+        "blueprint": "gaokao_physics_innovation",
+        "book_from": 1,
+        "book": 6,
+        "include_innovation": True,
+        "innovation_ratio": 0.2,
+    }
+    plan_res = client.post(API + "/papers/plan", headers=h, json=base_req)
+    assert plan_res.status_code == 200, plan_res.text
+    plan_data = plan_res.json()
+    slots = plan_data["slots"]
+    assert len(slots) == 6 and plan_data["total"] == 60
+    assert [s["slot_kind"] for s in slots] == ["choice", "blank", "blank", "essay", "essay", "essay"]
+    assert [s["question_kind"] for s in slots] == [
+        "single_choice", "experiment", "experiment", "essay_multi_part", "essay_multi_part", "essay_multi_part"
+    ]
+    assert [s["points"] for s in slots] == [6, 9, 9, 12, 12, 12]
+    assert all(s["is_innovation"] and s["slot_id"] for s in slots)
+
+    def _verify_physics_innovation_paper(paper_obj: dict, expected_slots: list[dict]):
+        items = paper_obj["items"]
+        assert len(items) == 6 and paper_obj["total"] == 60
+        assert [it["points"] for it in items] == [s["points"] for s in expected_slots]
+        assert [it["node"] for it in items] == [s["node_id"] for s in expected_slots]
+        assert all(it.get("is_innovation") for it in items)
+        for idx_i, (it, sl) in enumerate(zip(items, expected_slots)):
+            if sl["question_kind"] == "single_choice":
+                assert len(it["choices"]) == 4 and it["key"] in "ABCD"
+            elif sl["question_kind"] == "experiment":
+                assert it["question_kind"] == "experiment" and it["kind"] == "multi_blank"
+                subs = it["sub_questions"]
+                assert len(subs) >= 2 and sum(s["points"] for s in subs) == it["points"]
+                right_ans = " || ".join(str(s["answer"]).split("|")[0] for s in subs)
+                ok_res = evaluate_score(it, right_ans, max_points=it["points"], subject="physics")
+                assert ok_res["correct"] and ok_res["score"] == float(it["points"]), f"slot {idx_i}: {ok_res}"
+                bad_res = evaluate_score(it, " || ".join(["999999"] * len(subs)), max_points=it["points"], subject="physics")
+                assert not bad_res["correct"] and bad_res["score"] == 0.0
+            else:
+                assert len(it.get("sub_questions") or []) >= 2
+
+    # 2) New-client draft & student dispatch roundtrip
+    new_payload = {
+        **base_req,
+        "planned_slots": [
+            {
+                "slot_id": s["slot_id"],
+                "node_id": s["node_id"],
+                "slot_kind": s["slot_kind"],
+                "question_kind": s["question_kind"],
+                "min_parts": s["min_parts"],
+                "tier": s["tier"],
+                "band": s["band"],
+                "points": s["points"],
+                "section": s["section"],
+                "section_note": s["section_note"],
+                "is_innovation": s["is_innovation"],
+                "locked": True,
+                "locked_fields": ["node", "question_kind", "points"],
+            }
+            for s in slots
+        ],
+    }
+    draft_res = client.post(DRAFTS, headers=h, json=new_payload)
+    assert draft_res.status_code == 200, draft_res.text
+    _verify_physics_innovation_paper(draft_res.json(), slots)
+
+    dispatch_payload = {k: v for k, v in new_payload.items() if k != "stage"}
+    dispatch_payload.update(student_id=student["id"], mode="single")
+    disp_res = client.post(API + "/papers", headers=h, json=dispatch_payload)
+    assert disp_res.status_code == 200, disp_res.text
+    _verify_physics_innovation_paper(disp_res.json()[0], slots)
+
+    # 3) Legacy client sending raw slot_kind="experiment" & omitting question_kind/min_parts/slot_id
+    legacy_slots = [
+        {
+            "node_id": s["node_id"],
+            "slot_kind": "experiment" if s["question_kind"] == "experiment" else s["slot_kind"],
+            "tier": s["tier"],
+            "band": s["band"],
+            "points": s["points"],
+            "section": s["section"],
+            "section_note": s["section_note"],
+            "is_innovation": s["is_innovation"],
+        }
+        for s in slots
+    ]
+    legacy_draft = client.post(DRAFTS, headers=h, json={**base_req, "planned_slots": legacy_slots})
+    assert legacy_draft.status_code == 200, legacy_draft.text
+    _verify_physics_innovation_paper(legacy_draft.json(), slots)
+
+    legacy_disp = client.post(
+        API + "/papers",
+        headers=h,
+        json={**{k: v for k, v in base_req.items() if k != "stage"}, "student_id": student["id"], "mode": "single", "planned_slots": legacy_slots},
+    )
+    assert legacy_disp.status_code == 200, legacy_disp.text
+    _verify_physics_innovation_paper(legacy_disp.json()[0], slots)
+
+    # 4) Renamed section title (no "实验" word!) + swapped slot order still preserves experiment & grading contract
+    renamed_swapped = [dict(new_payload["planned_slots"][i]) for i in [1, 2, 0, 3, 4, 5]]
+    for s in renamed_swapped:
+        if s["question_kind"] == "experiment":
+            s["section"] = "一、随堂探究题"
+    swapped_res = client.post(DRAFTS, headers=h, json={**base_req, "planned_slots": renamed_swapped})
+    assert swapped_res.status_code == 200, swapped_res.text
+    _verify_physics_innovation_paper(swapped_res.json(), [slots[i] for i in [1, 2, 0, 3, 4, 5]])
+
+    # 5) Contradictory enums & unknown locked_fields are cleanly rejected with 422
+    bad_combo = [dict(x) for x in new_payload["planned_slots"]]
+    bad_combo[0]["slot_kind"] = "choice"
+    bad_combo[0]["question_kind"] = "experiment"
+    assert client.post(DRAFTS, headers=h, json={**base_req, "planned_slots": bad_combo}).status_code == 422
+
+    bad_lock = [dict(x) for x in new_payload["planned_slots"]]
+    bad_lock[0]["locked_fields"] = ["invalid_field"]
+    assert client.post(DRAFTS, headers=h, json={**base_req, "planned_slots": bad_lock}).status_code == 422
+
+    # 6) Standard physics blueprint plan -> draft stays intact (15 items, 100 pts)
+    std_req = {"stage": "senior", "subject": "physics", "blueprint": "gaokao_physics_std", "book_from": 1, "book": 6}
+    std_plan = client.post(API + "/papers/plan", headers=h, json=std_req)
+    assert std_plan.status_code == 200, std_plan.text
+    std_draft = client.post(DRAFTS, headers=h, json={**std_req, "planned_slots": std_plan.json()["slots"]})
+    assert std_draft.status_code == 200, std_draft.text
+    assert len(std_draft.json()["items"]) == 15 and std_draft.json()["total"] == 100

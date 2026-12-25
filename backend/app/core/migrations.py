@@ -18,9 +18,28 @@ _REVIEW_QUEUE_MIGRATIONS = {
     "lapses": "INTEGER NOT NULL DEFAULT 0",
 }
 
+_QUESTION_RECORD_MIGRATIONS = {
+    "family_id": "TEXT",
+    "slot_id": "TEXT",
+    "hint_used": "INTEGER NOT NULL DEFAULT 0",
+}
+
+_TENANT_MIGRATIONS = {
+    "ai_execution_mode": "TEXT NOT NULL DEFAULT 'agent_first'",
+    "preferred_agent": "TEXT NOT NULL DEFAULT 'antigravity'",
+}
+
 
 COLUMN_MIGRATIONS = {
+    "tenants": _TENANT_MIGRATIONS,
     "knowledge_cards": _KNOWLEDGE_CARD_MIGRATIONS,
     "mistake_review_queue": _REVIEW_QUEUE_MIGRATIONS,
-    **{name: {"revision": "INTEGER NOT NULL DEFAULT 1"} for name in _REVISION_TABLES},
+    "question_records": _QUESTION_RECORD_MIGRATIONS,
+    **{
+        name: {
+            "revision": "INTEGER NOT NULL DEFAULT 1",
+            "manifest_version": "TEXT",
+        }
+        for name in _REVISION_TABLES
+    },
 }

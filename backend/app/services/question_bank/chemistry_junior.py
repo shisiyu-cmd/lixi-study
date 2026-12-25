@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import random
 
-from .common import mb, mk, pair, sq
+from .common import mb, mk, mp, pair, sq
 
 
 # ---------------- JC-01 原子结构、化合价与化学式 ----------------
@@ -599,6 +599,64 @@ def _jc23_h(rng: random.Random):
     )
 
 
+def _jc23_essay_2(rng: random.Random):
+    k = rng.choice([1, 2, 3])
+    m_a = round(10.6 * k, 1)
+    m_b = round(8.4 * k, 1)
+    m_co2 = round(4.4 * k, 1)
+    hcl_a = round(7.3 * k, 2)
+    hcl_b = round(3.65 * k, 2)
+    stem = (
+        "农技站检测两包失去标签的白色化肥样品（分别为 $\\text{NH}_4\\text{Cl}$ 与 $\\text{K}_2\\text{SO}_4$），"
+        f"同时比较甲（纯 $\\text{{Na}}_2\\text{{CO}}_3$，质量 ${m_a:g}\\text{{ g}}$）与乙（纯 $\\text{{NaHCO}}_3$，质量 ${m_b:g}\\text{{ g}}$）"
+        "与足量稀盐酸反应的性质。（相对原子质量：H—1，C—12，N—14，O—16，Na—23，Cl—35.5，K—39，S—32）"
+    )
+    subs = [
+        sq(
+            "写出鉴别 $\\text{NH}_4\\text{Cl}$ 与 $\\text{K}_2\\text{SO}_4$ 的一种化学实验方法、现象及结论，并指明它们所属的化肥类别。",
+            "分别取样加熟石灰研磨（或加 NaOH 溶液微热），产生有刺激性气味气体的是 NH₄Cl，无明显现象的是 K₂SO₄（或加 BaCl₂ 溶液产生白色沉淀的是 K₂SO₄）；NH₄Cl 为氮肥，K₂SO₄ 为钾肥。",
+            3,
+            "text",
+            rubric=[
+                ("给出正确鉴别试剂与操作", 1),
+                ("现象与结论一一对应准确", 1),
+                ("准确判断 NH₄Cl 为氮肥、K₂SO₄ 为钾肥", 1),
+            ],
+        ),
+        sq(
+            f"分别向 ${m_a:g}\\text{{ g}}$ 纯 $\\text{{Na}}_2\\text{{CO}}_3$ 与 ${m_b:g}\\text{{ g}}$ 纯 $\\text{{NaHCO}}_3$ 中加入足量稀盐酸至完全反应，求两份样品各自生成 $\\text{{CO}}_2$ 的质量以及各自消耗 $\\text{{HCl}}$ 溶质的质量。",
+            f"两份样品均生成 CO₂ {m_co2:g} g；Na₂CO₃ 消耗 HCl {hcl_a:g} g，NaHCO₃ 消耗 HCl {hcl_b:g} g。",
+            4,
+            "text",
+            rubric=[
+                ("正确写出两个反应的化学方程式", 1),
+                (f"求得两份样品均生成 CO₂ {m_co2:g} g", 1),
+                (f"求得 Na₂CO₃ 消耗 HCl {hcl_a:g} g", 1),
+                (f"求得 NaHCO₃ 消耗 HCl {hcl_b:g} g", 1),
+            ],
+        ),
+        sq(
+            "① 若改取等质量的纯 $\\text{Na}_2\\text{CO}_3$ 与纯 $\\text{NaHCO}_3$ 分别与足量稀盐酸反应，哪一种产生的 $\\text{CO}_2$ 更多？结合第（2）问数据说明理由；② 有农户想把 $\\text{NH}_4\\text{Cl}$ 与草木灰（主要成分 $\\text{K}_2\\text{CO}_3$，水溶液呈碱性）混合施用以同时补充氮、钾元素，该做法是否合理？请说明依据并给出改进建议。",
+            "① 等质量时 NaHCO₃ 产生的 CO₂ 更多（生成等量 CO₂ 所需 NaHCO₃ 质量更小，84 < 106）；② 不合理，草木灰呈碱性，与铵态氮肥 NH₄Cl 混合会放出氨气（NH₃）降低肥效，应分时分开施用或改用尿素等非铵态氮肥。",
+            5,
+            "text",
+            rubric=[
+                ("判断等质量时 NaHCO₃ 产生 CO₂ 更多并结合相对分子质量或第(2)问数据说明", 2),
+                ("指出混施不合理及草木灰与铵态氮肥反应放出 NH₃ 导致氮元素流失", 2),
+                ("提出可行改进建议（分开分时施用或改用尿素等）", 1),
+            ],
+        ),
+    ]
+    sol = (
+        "（1）铵盐与碱反应放出有刺激性气味的氨气（使湿润红色石蕊试纸变蓝），故取样加熟石灰研磨（或加 NaOH 溶液加热），有刺激性气味气体的是 NH₄Cl（氮肥），无明显现象的是 K₂SO₄（钾肥）；也可用 BaCl₂ 溶液检验 SO₄²⁻ 白色沉淀区分。"
+        f"（2）由 $\\text{{Na}}_2\\text{{CO}}_3+2\\text{{HCl}}=2\\text{{NaCl}}+\\text{{H}}_2\\text{{O}}+\\text{{CO}}_2\\uparrow$（106∶73∶44）得 ${m_a:g}\\text{{ g}}$ $\\text{{Na}}_2\\text{{CO}}_3$ 消耗 HCl ${hcl_a:g}\\text{{ g}}$、生成 $\\text{{CO}}_2$ ${m_co2:g}\\text{{ g}}$；"
+        f"由 $\\text{{NaHCO}}_3+\\text{{HCl}}=\\text{{NaCl}}+\\text{{H}}_2\\text{{O}}+\\text{{CO}}_2\\uparrow$（84∶36.5∶44）得 ${m_b:g}\\text{{ g}}$ $\\text{{NaHCO}}_3$ 消耗 HCl ${hcl_b:g}\\text{{ g}}$、同样生成 $\\text{{CO}}_2$ ${m_co2:g}\\text{{ g}}$。"
+        f"（3）① 由（2）知，生成等量 ${m_co2:g}\\text{{ g}}$ $\\text{{CO}}_2$ 仅需 ${m_b:g}\\text{{ g}}$ $\\text{{NaHCO}}_3$，少于所需的 ${m_a:g}\\text{{ g}}$ $\\text{{Na}}_2\\text{{CO}}_3$（相对式量 $84<106$），因此足量稀盐酸条件下等质量的 $\\text{{NaHCO}}_3$ 产 $\\text{{CO}}_2$ 更多；"
+        "② 不合理。草木灰主要成分 $\\text{K}_2\\text{CO}_3$ 溶液显碱性，与铵态氮肥 $\\text{NH}_4\\text{Cl}$ 混用会发生反应放出 $\\text{NH}_3$，造成氮肥失效；应将二者错开时间分开施用，或用尿素代替铵态氮肥。"
+    )
+    return mp(stem, subs, sol, tags=["科学探究", "证据推理"])
+
+
 # ---------------- JC-24 粗盐提纯与除杂顺序 ----------------
 def _jc24_m(rng: random.Random):
     return mk(
@@ -709,3 +767,4 @@ _EXP = [
 ]
 for _code, _fn in _EXP:
     TEMPLATES.append((_code, "medium", 1, 60, "experiment", "", _fn))
+TEMPLATES.append(("JC-23", "hard", 2, 42, "essay_multi_part", "", _jc23_essay_2))

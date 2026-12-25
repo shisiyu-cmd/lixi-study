@@ -62,6 +62,14 @@ from app.services.variants import (
 from app.services.diagnosis.engine import recompute_student_mastery
 from app.services.diagnosis.mastery import confirmed_submission_clause
 from app.services.diagnosis.practice import practice_points
+from app.services.paper_plan import (
+    compatible_innovation_count,
+    compute_module_summary,
+    expand_blueprint_sections,
+    normalize_planned_slot,
+    validate_generated_items,
+    validate_planned_slots_feasibility,
+)
 from app.seeds.knowledge_graph import SUBJECT_LABELS
 
 router = APIRouter(prefix="/api/v1")
@@ -73,14 +81,19 @@ def search(subject: SubjectType, stage: StageType, book: int = 6, q: str = "", d
 
 
 class PlannedSlot(BaseModel):
+    slot_id: str | None = None
     node_id: int
-    slot_kind: Literal["choice", "blank", "essay"] | None = None
+    slot_kind: Literal["choice", "blank", "essay", "experiment"] | None = None
+    question_kind: Literal["single_choice", "multi_choice", "blank", "experiment", "essay_multi_part"] | None = None
+    min_parts: int | None = Field(default=None, ge=0, le=10)
     tier: Literal["basic", "medium", "hard"] | None = None
     band: int | None = Field(default=None, ge=35, le=90)
     points: int | None = Field(default=None, ge=1, le=100)
     section: str | None = None
     section_note: str | None = None
     is_innovation: bool = False
+    locked: bool = False
+    locked_fields: list[str] = Field(default_factory=list)
 
 
 class Blueprint(BaseModel):
@@ -95,6 +108,7 @@ class Blueprint(BaseModel):
     node_id: int | None = None
     node_ids: list[int] | None = None
     weak_practice: bool = False
+    practice_purpose: Literal["auto", "consolidation", "transfer", "error_retest"] = "auto"
     choice: bool = False
     total: int | None = Field(default=None, ge=1, le=200)
     blueprint: str | None = None
@@ -102,6 +116,7 @@ class Blueprint(BaseModel):
     choice_count: int | None = Field(default=None, ge=0, le=30)
     blank_count: int | None = Field(default=None, ge=0, le=30)
     essay_count: int | None = Field(default=None, ge=0, le=20)
+    module_quota_mode: Literal["count", "score"] = "count"
     use_ai_variants: bool = False
     include_innovation: bool = False
     innovation_ratio: float = Field(default=0.0, ge=0.0, le=0.5)
@@ -117,10 +132,19 @@ from app.api.paper_helpers import _QTYPE_LABELS, _difficulty_of, _public_item, _
 
 
 def summary(p, role):
+    from app.services.paper_snapshot import compute_manifest_version, ensure_item_identities
+
     draft = isinstance(p, PaperDraft)
     show = role == "teacher" or p.submission_id
     db = object_session(p)
     meta = db.get(Publication, p.exam_id) if p.exam.source_mode == "custom" else None
+    raw_items = ensure_item_identities(list(p.items or []))
+    mv = getattr(p, "manifest_version", None) or compute_manifest_version(
+        raw_items,
+        title=p.exam.title,
+        stage=p.exam.stage,
+        subject=p.exam.subject,
+    )
     return dict(
         id=p.id,
         exam=p.exam_id,
@@ -131,13 +155,14 @@ def summary(p, role):
         subject=p.exam.subject,
         stage=p.exam.stage,
         submission=p.submission_id,
-        choice=all(i["choices"] for i in p.items) and all(i.get("question_kind") != "multi_choice" for i in p.items),
-        omr_available=not draft and omr.supports_card(p.items),
+        choice=all(i["choices"] for i in raw_items) and all(i.get("question_kind") != "multi_choice" for i in raw_items),
+        omr_available=not draft and omr.supports_card(raw_items),
         due=meta.due if meta else None,
         status="draft" if draft else (db.get(ExamSubmission, p.submission_id).status if p.submission_id else "open"),
         total=p.total_score,
         revision=int(getattr(p, "revision", 1) or 1),
-        items=[_public_item(omr.printable_item(item), show) for item in p.items],
+        manifest_version=mv,
+        items=[_public_item(omr.printable_item(item), show) for item in raw_items],
     )
 
 
@@ -179,6 +204,8 @@ def presentation_payload(p) -> dict:
 
 def clone_as_private_draft(db: Session, p, tenant_id: int, user_id: int, suffix: str = "（副本）") -> PaperDraft:
     """Clone any accessible paper/draft into a fresh private draft owned by user_id."""
+    from app.services.paper_snapshot import stamp_paper_manifest
+
     cloned_items = [dict(it) for it in (p.items or [])]
     total = sum(int(it.get("points", 5)) for it in cloned_items)
     base_title = p.exam.title or "专项练习"
@@ -193,6 +220,7 @@ def clone_as_private_draft(db: Session, p, tenant_id: int, user_id: int, suffix:
         total_score=total,
     )
     draft = PaperDraft(exam=exam, items=cloned_items, revision=1)
+    stamp_paper_manifest(draft)
     db.add(draft)
     db.commit()
     db.refresh(draft)
@@ -200,7 +228,16 @@ def clone_as_private_draft(db: Session, p, tenant_id: int, user_id: int, suffix:
 
 
 def _commit_with_revision(db: Session, p, new_items: list[dict], expected_revision: int | None):
-    """Atomically verify expected_revision (when provided), update items, and bump revision in one transaction."""
+    """Atomically verify expected_revision (when provided), update items, stamp manifest_version, and bump revision."""
+    from app.services.paper_snapshot import compute_manifest_version, ensure_item_identities
+
+    stamped_items = ensure_item_identities(new_items)
+    new_mv = compute_manifest_version(
+        stamped_items,
+        title=p.exam.title,
+        stage=p.exam.stage,
+        subject=p.exam.subject,
+    )
     model_cls = PaperDraft if isinstance(p, PaperDraft) else Paper
     pk_col = PaperDraft.exam_id if isinstance(p, PaperDraft) else Paper.id
     pk_val = p.exam_id if isinstance(p, PaperDraft) else p.id
@@ -209,7 +246,7 @@ def _commit_with_revision(db: Session, p, new_items: list[dict], expected_revisi
         stmt = (
             update(model_cls)
             .where(pk_col == pk_val, model_cls.revision == expected_revision)
-            .values(items=new_items, revision=expected_revision + 1)
+            .values(items=stamped_items, revision=expected_revision + 1, manifest_version=new_mv)
         )
         res = db.execute(stmt)
         if res.rowcount == 0:
@@ -224,11 +261,11 @@ def _commit_with_revision(db: Session, p, new_items: list[dict], expected_revisi
         stmt = (
             update(model_cls)
             .where(pk_col == pk_val)
-            .values(items=new_items, revision=cur_rev + 1)
+            .values(items=stamped_items, revision=cur_rev + 1, manifest_version=new_mv)
         )
         db.execute(stmt)
     if isinstance(p, PaperDraft) or not db.query(Paper.id).filter(Paper.exam_id == p.exam_id, Paper.id != p.id).first():
-        p.exam.total_score = sum(int(it.get("points", 5)) for it in new_items)
+        p.exam.total_score = sum(int(it.get("points", 5)) for it in stamped_items)
     db.commit()
     db.expire(p)
     db.refresh(p)
@@ -411,50 +448,12 @@ def filter_pool(db, stage: str, subject: str, b: Blueprint):
 
 
 def _slot_section_meta(b: Blueprint, bp: dict | None, slots: list[str] | None, count: int, default_total: int):
-    """Compute per-slot (slot_kind, section, section_note, points) matching generate()."""
-    sec_specs = bp.get("sections") if bp else None
-    explicit_sections: list[tuple[str, str, str, int | None]] = []
-    if sec_specs:
-        for sec in sec_specs:
-            sec_title = str(sec.get("title", ""))
-            sec_note = str(sec.get("note", ""))
-            sec_slot = str(sec.get("slot", "choice"))
-            sec_pts = sec.get("points") or []
-            sec_cnt = int(sec.get("count", len(sec_pts) or 1))
-            for j in range(sec_cnt):
-                pt = int(sec_pts[j]) if j < len(sec_pts) else None
-                explicit_sections.append((sec_slot, sec_title, sec_note, pt))
-
-    if explicit_sections and len(explicit_sections) >= count:
-        effective_slots = [x[0] for x in explicit_sections[:count]]
-        allocated = [x[3] for x in explicit_sections[:count]]
-        if any(p is None for p in allocated):
-            allocated = _allocate_points(effective_slots, default_total or 100)
-        sections = [(x[1], x[2]) for x in explicit_sections[:count]]
-        return effective_slots, [int(p) for p in allocated], sections
-
-    effective_slots = list(slots) if slots else [("choice" if b.choice else "blank") for _ in range(count)]
-    if len(effective_slots) < count:
-        effective_slots.extend(["choice" if b.choice else "blank"] * (count - len(effective_slots)))
-    effective_slots = effective_slots[:count]
-    allocated = (
-        _allocate_points(effective_slots, default_total)
-        if (slots and default_total)
-        else [max(1, int(round((default_total or 5 * count) / max(1, count))))] * count
-    )
-    section_titles = {"choice": "一、选择题", "blank": "二、填空题", "essay": "三、解答题"}
-    section_notes = {
-        "choice": "在每小题给出的四个选项中，只有一项是符合题目要求的。",
-        "blank": "请把最简结果（必要时带标准物理/化学单位）填写在题中横线上。",
-        "essay": "解答应写出必要的文字说明、方程式和重要演算步骤。",
-    }
-    has_mixed = len(set(effective_slots)) > 1
-    sections = []
-    for sk in effective_slots:
-        s_name = section_titles[sk] if (has_mixed or sk == "essay" or slots) else ""
-        s_note = section_notes[sk] if s_name else ""
-        sections.append((s_name, s_note))
-    return effective_slots, [int(p) for p in allocated], sections
+    """Compute normalized per-slot metadata matching generate() and paper_plan contracts."""
+    expanded = expand_blueprint_sections(bp, slots, count, default_total, b.choice)
+    effective_slots = [x["slot_kind"] for x in expanded]
+    allocated = [int(x["points"]) for x in expanded]
+    sections = [(x["section"], x["section_note"]) for x in expanded]
+    return effective_slots, allocated, sections, expanded
 
 
 def build_paper_plan(
@@ -475,6 +474,7 @@ def build_paper_plan(
     inn_only = bool(bp and bp.get("innovation_only"))
     inn_codes = {row[2] for row in list_innovation_pool(stage=stage, subject=b.subject)}
 
+    pre_expanded = expand_blueprint_sections(bp, slots, b.count, default_total, b.choice)
     selection = plan(
         pool,
         b.count,
@@ -483,46 +483,95 @@ def build_paper_plan(
         module_weights=mod_weights,
         preferred_codes=(inn_codes if inn_only else None),
         plan_seed=int(getattr(b, "plan_seed", 0) or 0),
+        module_quota_mode=str(getattr(b, "module_quota_mode", "count") or "count"),
+        slot_points=[int(x["points"]) for x in pre_expanded],
     )
     if sec_specs:
-        selection = ensure_section_slots(selection, pool, sec_specs)
+        selection = ensure_section_slots(
+            selection,
+            pool,
+            sec_specs,
+            innovation_only=inn_only,
+            stage=stage,
+            subject=b.subject,
+        )
     selection = order_selection_by_slots(selection, slots=slots, section_specs=sec_specs)
 
-    effective_slots, allocated, sections = _slot_section_meta(b, bp, slots, len(selection), default_total)
+    effective_slots, allocated, sections, expanded_meta = _slot_section_meta(
+        b, bp, slots, len(selection), default_total
+    )
 
     eff_inn_ratio = b.innovation_ratio if b.innovation_ratio > 0 else (0.2 if b.include_innovation else 0.0)
     inn_slot_set: set[int] = set()
+    plan_warnings: list[str] = []
     if inn_only or eff_inn_ratio > 0:
         n_sel = len(selection)
         target_inn = n_sel if inn_only else max(1, min(n_sel, round(n_sel * min(0.5, eff_inn_ratio))))
         non_mc = [
             i
             for i in range(n_sel)
-            if not ("多项选择" in sections[i][0] or "多选" in sections[i][0])
+            if expanded_meta[i]["question_kind"] != "multi_choice"
         ]
-        # Prefer back-most essay -> blank -> choice slots whose locked node has an innovation template
-        essay_back = [i for i in reversed(non_mc) if effective_slots[i] == "essay" and selection[i][0].code in inn_codes]
-        other_back = [i for i in reversed(non_mc) if effective_slots[i] != "essay" and selection[i][0].code in inn_codes]
+        # Only mark slots whose assigned node has a genuinely slot-compatible innovation template!
+        compat_counts = {
+            i: compatible_innovation_count(
+                stage,
+                b.subject,
+                selection[i][0].code,
+                expanded_meta[i]["slot_kind"],
+                expanded_meta[i]["question_kind"],
+                innovation_only=inn_only,
+            )
+            for i in non_mc
+        }
+        essay_back = [i for i in reversed(non_mc) if effective_slots[i] == "essay" and compat_counts[i] > 0]
+        other_back = [i for i in reversed(non_mc) if effective_slots[i] != "essay" and compat_counts[i] > 0]
         ordered_inn = essay_back + other_back
-        if inn_only:
-            extra_back = [i for i in reversed(non_mc) if i not in ordered_inn]
-            ordered_inn = ordered_inn + extra_back
-        for i in ordered_inn[:target_inn]:
-            inn_slot_set.add(i)
+        used_per_key: Counter[tuple[str, str, str]] = Counter()
+        for i in ordered_inn:
+            if len(inn_slot_set) >= target_inn:
+                break
+            key = (selection[i][0].code, expanded_meta[i]["slot_kind"], expanded_meta[i]["question_kind"])
+            if used_per_key[key] < compat_counts[i]:
+                inn_slot_set.add(i)
+                used_per_key[key] += 1
+        if inn_only and len(inn_slot_set) < n_sel:
+            missing_idx = next(i for i in range(n_sel) if i not in inn_slot_set)
+            nd_miss = selection[missing_idx][0]
+            raise ValueError(
+                f"第 {missing_idx + 1} 题（{nd_miss.code} {nd_miss.name}）在当前教材范围内缺少兼容创新题，请扩大范围或改用普通组卷"
+            )
+        if not inn_only and len(inn_slot_set) < target_inn:
+            if len(inn_slot_set) == 0:
+                plan_warnings.append(
+                    f"当前题型与教材范围内暂无兼容的创新题（目标 {target_inn} 道），本次将全部使用常规母题。"
+                )
+            else:
+                plan_warnings.append(
+                    f"当前题型与教材范围最多可安排 {len(inn_slot_set)} 道兼容创新题（目标 {target_inn} 道），其余题位保持常规母题。"
+                )
 
     book_titles = PEP_BOOK_TITLES.get((stage, b.subject), {})
     title, _ = paper_details(b, bp, slots)
     slot_rows = []
-    for idx, ((nd, band), sk, pts, (s_name, s_note)) in enumerate(
-        zip(selection, effective_slots, allocated, sections)
+    for idx, ((nd, band), sk, pts, (s_name, s_note), meta) in enumerate(
+        zip(selection, effective_slots, allocated, sections, expanded_meta)
     ):
         bk = book_of(nd)
+        qk = meta["question_kind"]
+        has_compat_inn = compatible_innovation_count(
+            stage, b.subject, nd.code, sk, qk, innovation_only=inn_only
+        ) > 0
         slot_rows.append(
             {
                 "index": idx,
+                "slot_id": meta["slot_id"],
                 "section": s_name,
                 "section_note": s_note,
                 "slot_kind": sk,
+                "question_kind": qk,
+                "grading_kind": meta["grading_kind"],
+                "min_parts": int(meta["min_parts"]),
                 "node_id": nd.id,
                 "code": nd.code,
                 "name": nd.name,
@@ -534,6 +583,9 @@ def build_paper_plan(
                 "points": int(pts),
                 "is_innovation": idx in inn_slot_set,
                 "has_innovation_template": nd.code in inn_codes,
+                "has_compatible_innovation": has_compat_inn,
+                "locked": False,
+                "locked_fields": [],
             }
         )
     return {
@@ -546,30 +598,47 @@ def build_paper_plan(
         "book": b.book,
         "available_books": [{"book": k, "title": v} for k, v in sorted(book_titles.items())],
         "slots": slot_rows,
+        "module_summary": compute_module_summary(slot_rows),
+        "plan_warnings": plan_warnings,
     }
 
 
-def _section_specs_from_planned(planned_slots: list[PlannedSlot], effective_slots: list[str], explicit_points: list[int]):
-    """Group contiguous planned slots into section_specs so generate() preserves exact titles/notes/points."""
+def _section_specs_from_planned(norm_specs: list[dict]):
+    """Group contiguous normalized planned slots into section_specs preserving titles, notes, points, and per-slot question_kind."""
     section_titles = {"choice": "一、选择题", "blank": "二、填空题", "essay": "三、解答题"}
     section_notes = {
         "choice": "在每小题给出的四个选项中，只有一项是符合题目要求的。",
         "blank": "请把最简结果（必要时带标准物理/化学单位）填写在题中横线上。",
         "essay": "解答应写出必要的文字说明、方程式和重要演算步骤。",
     }
-    has_named = any(bool(sl.section) for sl in planned_slots)
+    effective_slots = [s["slot_kind"] for s in norm_specs]
+    has_named = any(bool(s.get("section")) for s in norm_specs)
     has_mixed = len(set(effective_slots)) > 1
-    if not has_named and not has_mixed and "essay" not in effective_slots:
+    has_special_qk = any(s["question_kind"] in ("experiment", "multi_choice", "essay_multi_part") for s in norm_specs)
+    if not has_named and not has_mixed and "essay" not in effective_slots and not has_special_qk:
         return None
     specs: list[dict] = []
-    for sl, sk, pts in zip(planned_slots, effective_slots, explicit_points):
-        title = (sl.section or "").strip() or section_titles.get(sk, "一、练习题")
-        note = (sl.section_note or "").strip() or section_notes.get(sk, "")
+    for s in norm_specs:
+        sk = s["slot_kind"]
+        pts = int(s["points"])
+        qk = s["question_kind"]
+        title = (s.get("section") or "").strip() or section_titles.get(sk, "一、练习题")
+        note = (s.get("section_note") or "").strip() or section_notes.get(sk, "")
         if specs and specs[-1]["slot"] == sk and specs[-1]["title"] == title:
             specs[-1]["count"] += 1
             specs[-1]["points"].append(pts)
+            specs[-1]["slot_question_kinds"].append(qk)
         else:
-            specs.append({"slot": sk, "title": title, "note": note, "count": 1, "points": [pts]})
+            specs.append(
+                {
+                    "slot": sk,
+                    "title": title,
+                    "note": note,
+                    "count": 1,
+                    "points": [pts],
+                    "slot_question_kinds": [qk],
+                }
+            )
     return specs
 
 
@@ -661,63 +730,63 @@ def build_items(
         if b.planned_slots:
             if len(b.planned_slots) < 1 or len(b.planned_slots) > 30:
                 raise HTTPException(422, "命题计划题量须在 1~30 题之间")
+            pool_by_id = {n.id: n for n in pool}
             catalog_by_id = {n.id: n for n in (full_catalog or pool)}
             default_sk = "choice" if b.choice else ("essay" if b.paper_format == "all_essay" else "blank")
+            bp_meta_list = (
+                expand_blueprint_sections(bp, slots, len(b.planned_slots), default_total, b.choice)
+                if bp
+                else None
+            )
             selection = []
-            explicit_slots: list[str] = []
-            explicit_points: list[int] = []
+            norm_specs: list[dict] = []
             locked_inn_indices: list[int] = []
             band_shift = int(target) - int(b.target)
+            sec_counts: Counter[tuple[str, str]] = Counter()
             for idx, sl in enumerate(b.planned_slots):
                 nd = catalog_by_id.get(sl.node_id)
                 if not nd:
                     raise HTTPException(422, "命题计划中包含非当前学段/学科的知识点")
-                if not (b.book_from <= book_of(nd) <= b.book):
-                    raise HTTPException(422, "命题计划中的知识点超出当前教材范围")
+                if nd.id not in pool_by_id or not (b.book_from <= book_of(nd) <= b.book):
+                    raise HTTPException(422, "命题计划中的知识点超出当前教材或选题范围")
+                bp_meta = bp_meta_list[idx] if (bp_meta_list and idx < len(bp_meta_list)) else None
+                raw_dict = sl.model_dump()
+                sec_key = (str(raw_dict.get("slot_kind") or default_sk), str(raw_dict.get("section") or ""))
+                sec_pos = sec_counts[sec_key]
+                sec_counts[sec_key] += 1
+                spec = normalize_planned_slot(
+                    raw_dict,
+                    idx,
+                    default_slot_kind=(slots[idx] if slots and idx < len(slots) else default_sk),
+                    blueprint_meta=bp_meta,
+                    code=nd.code,
+                    section_pos=sec_pos,
+                )
+                if inn_only:
+                    spec["is_innovation"] = True
                 base_band = sl.band if sl.band is not None else _tier_band(sl.tier)
                 eff_band = max(35, min(90, int(base_band) + band_shift))
                 selection.append((nd, eff_band))
-                sk = sl.slot_kind or (slots[idx] if slots and idx < len(slots) else default_sk)
-                explicit_slots.append(sk)
-                explicit_points.append(int(sl.points or (12 if sk == "essay" else 5)))
-                if sl.is_innovation:
+                norm_specs.append(spec)
+                if spec["is_innovation"]:
                     locked_inn_indices.append(idx)
-            custom_secs = _section_specs_from_planned(b.planned_slots, explicit_slots, explicit_points)
+
+            validate_planned_slots_feasibility(norm_specs, pool, stage, b.subject, innovation_only=inn_only)
+            explicit_slots = [s["slot_kind"] for s in norm_specs]
+            explicit_qks = [s["question_kind"] for s in norm_specs]
+            explicit_points = [int(s["points"]) for s in norm_specs]
+            custom_secs = _section_specs_from_planned(norm_specs)
             generated_items = generate(
                 selection,
                 target,
                 all(sk == "choice" for sk in explicit_slots),
                 slots=explicit_slots,
+                slot_question_kinds=explicit_qks,
                 total_score=sum(explicit_points),
                 section_specs=custom_secs,
                 duration_min=dur_min,
                 exam_tag=ex_tag,
                 explicit_points=explicit_points,
-            )
-            if locked_inn_indices or inn_only:
-                generated_items = inject_innovation_items(
-                    generated_items,
-                    full_catalog or pool,
-                    stage,
-                    b.subject,
-                    innovation_ratio=eff_inn_ratio,
-                    innovation_only=inn_only,
-                    locked_indices=locked_inn_indices if locked_inn_indices else None,
-                )
-        else:
-            plan_res = build_paper_plan(b, bp, slots, pool, stage, target, default_total, weights)
-            pool_by_id = {n.id: n for n in pool}
-            selection = [(pool_by_id[row["node_id"]], row["band"]) for row in plan_res["slots"]]
-            locked_inn_indices = [row["index"] for row in plan_res["slots"] if row["is_innovation"]]
-            generated_items = generate(
-                selection,
-                target,
-                b.choice,
-                slots=slots,
-                total_score=default_total,
-                section_specs=sec_specs,
-                duration_min=dur_min,
-                exam_tag=ex_tag,
             )
             if locked_inn_indices or inn_only:
                 generated_items = inject_innovation_items(
@@ -728,9 +797,54 @@ def build_items(
                     innovation_ratio=eff_inn_ratio,
                     innovation_only=inn_only,
                     locked_indices=locked_inn_indices if locked_inn_indices else None,
+                    slot_specs=norm_specs,
+                    strict_slot_node=True,
                 )
+            validate_generated_items(generated_items, norm_specs, strict_innovation=True)
+        else:
+            plan_res = build_paper_plan(b, bp, slots, pool, stage, target, default_total, weights)
+            pool_by_id = {n.id: n for n in pool}
+            norm_specs = list(plan_res["slots"])
+            selection = [(pool_by_id[row["node_id"]], row["band"]) for row in norm_specs]
+            locked_inn_indices = [row["index"] for row in norm_specs if row["is_innovation"]]
+            explicit_slots = [row["slot_kind"] for row in norm_specs]
+            explicit_qks = [row["question_kind"] for row in norm_specs]
+            explicit_points = [int(row["points"]) for row in norm_specs]
+            generated_items = generate(
+                selection,
+                target,
+                b.choice,
+                slots=explicit_slots,
+                slot_question_kinds=explicit_qks,
+                total_score=sum(explicit_points),
+                section_specs=sec_specs,
+                duration_min=dur_min,
+                exam_tag=ex_tag,
+                explicit_points=explicit_points,
+            )
+            if locked_inn_indices or inn_only:
+                generated_items = inject_innovation_items(
+                    generated_items,
+                    pool,
+                    stage,
+                    b.subject,
+                    innovation_ratio=eff_inn_ratio,
+                    innovation_only=inn_only,
+                    locked_indices=locked_inn_indices if locked_inn_indices else None,
+                    slot_specs=norm_specs,
+                    strict_slot_node=True,
+                )
+            validate_generated_items(generated_items, norm_specs, strict_innovation=True)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
+    if b.use_ai_variants and allow_ai:
+        from app.services.agent_bridge import has_active_agent_route
+
+        t_obj = db.get(Tenant, tenant_id) if tenant_id else None
+        if t_obj is not None and has_active_agent_route(db, t_obj):
+            # When Agent routing is active, never call cloud API Key during paper assembly;
+            # teacher triggers or receives Agent variants through the Agent job queue.
+            allow_ai = False
     if b.use_ai_variants and allow_ai:
         signals = _mistake_signals(db, student_ids, b.subject, tenant_id)
         node_by_id = {n.id: n for n in pool}
@@ -899,22 +1013,50 @@ def create(
     )
     db.add(exam)
     db.flush()
+    from app.services.diagnosis.transfer import evaluate_transfer_evidence
+    from app.services.paper_snapshot import ensure_item_identities, stamp_paper_manifest
+    from app.services.question_catalog import family_id_of
+    from types import SimpleNamespace
+
     exam_tenant = db.get(Tenant, st.tenant_id)
     cache = {}
     papers = []
+    node_by_id = {n.id: n for n in full_catalog}
     for s in students:
         target = b.target
         if b.mode == "tiers":
             loss = statistics.mean(stats[s.id].values()) if stats[s.id] else 35
             target = 45 if loss <= 20 else 80 if loss >= 45 else 65
         if target not in cache or b.mode == "personal":
-            if b.mode == "personal" and not b.planned_slots:
-                s_pool, s_weights, _, _ = _personal_student_plan_inputs(db, s, b, bp, pool, stats[s.id])
+            b_for_student = b
+            if b.mode == "personal":
+                s_pool, s_weights, weak_in_pool, _ = _personal_student_plan_inputs(db, s, b, bp, pool, stats[s.id])
+                if b.planned_slots and any(sl.locked for sl in b.planned_slots) and any(not sl.locked for sl in b.planned_slots):
+                    # Preserve teacher-locked common class slots while personalizing unlocked slots from student evidence
+                    s_plan = build_paper_plan(
+                        b.model_copy(update={"planned_slots": None}), bp, slots, s_pool, st.stage, target, default_total, s_weights
+                    )
+                    merged_slots = []
+                    for idx_sl, sl in enumerate(b.planned_slots):
+                        if sl.locked or idx_sl >= len(s_plan["slots"]):
+                            merged_slots.append(sl)
+                        else:
+                            row = s_plan["slots"][idx_sl]
+                            merged_slots.append(
+                                sl.model_copy(update={"node_id": row["node_id"], "locked": False})
+                            )
+                    b_for_student = b.model_copy(update={"planned_slots": merged_slots})
+                    locked_nids = {sl.node_id for sl in merged_slots if sl.locked}
+                    s_pool_ids = {n.id for n in s_pool}
+                    s_pool = list(s_pool) + [n for n in pool if n.id in locked_nids and n.id not in s_pool_ids]
+                elif b.planned_slots:
+                    s_pool = pool
+                    s_weights = stats[s.id]
             else:
                 s_pool = pool
-                s_weights = stats[s.id] if b.mode == "personal" else weights
+                s_weights = weights
             generated_items = build_items(
-                db, b, bp, slots, s_pool, st.stage, target, default_total,
+                db, b_for_student, bp, slots, s_pool, st.stage, target, default_total,
                 s_weights,
                 allow_ai=role == "teacher",
                 tenant_id=st.tenant_id,
@@ -923,8 +1065,42 @@ def create(
                 ai_base_url=exam_tenant.vision_base_url if exam_tenant else None,
                 ai_model=exam_tenant.vision_model if exam_tenant else None,
             )
+            generated_items = ensure_item_identities(generated_items)
+            # M3 transfer preference: when practice_purpose == "transfer" (or auto on transfer-ready single/personal nodes),
+            # prefer an unseen family_id for nodes the student has already solved on a single approach.
+            if b.mode in ("single", "personal") and b.practice_purpose in ("transfer", "auto", "error_retest"):
+                ev_map = evaluate_transfer_evidence(db, s, b.subject)
+                dummy_paper = SimpleNamespace(exam=exam)
+                paper_stems = {str(it.get("stem") or "").strip() for it in generated_items if it.get("stem")}
+                paper_keys = {stem_family(st_s) for st_s in paper_stems}
+                for idx_it, it in enumerate(generated_items):
+                    ev = ev_map.get(it.get("node"))
+                    if not ev or not ev.get("solved_family_ids"):
+                        continue
+                    want_transfer = b.practice_purpose == "transfer" or (
+                        b.practice_purpose == "auto" and ev.get("recommended_purpose") == "transfer"
+                    )
+                    if not want_transfer:
+                        continue
+                    cur_fid = it.get("family_id") or family_id_of(it)
+                    if cur_fid in ev["solved_family_ids"]:
+                        nd = node_by_id.get(it["node"])
+                        if not nd:
+                            continue
+                        cand = _pick_same_node_replacement(
+                            db, dummy_paper, nd, str(it.get("tier") or "medium"), it, paper_stems, paper_keys
+                        )
+                        if cand and family_id_of(cand) not in ev["solved_family_ids"]:
+                            cand["slot_id"] = it.get("slot_id") or f"s{idx_it + 1}"
+                            cand["family_id"] = family_id_of(cand)
+                            cand["practice_purpose"] = "transfer"
+                            generated_items[idx_it] = cand
+                            paper_stems.add(str(cand.get("stem") or "").strip())
+                            paper_keys.add(stem_family(str(cand.get("stem") or "")))
             cache[target] = generated_items
-        p = Paper(student_id=s.id, exam_id=exam.id, items=cache[target], token=secrets.token_hex(12))
+        p = Paper(student_id=s.id, exam_id=exam.id, items=ensure_item_identities(cache[target]), token=secrets.token_hex(12))
+        p.exam = exam
+        stamp_paper_manifest(p)
         db.add(p)
         papers.append(p)
     if papers and b.planned_slots:
@@ -958,6 +1134,19 @@ def detail(
 ):
     p, role = access(db, user, tid, pid)
     return summary(p, role)
+
+
+@router.get("/papers/{pid}/manifest")
+def paper_manifest(
+    pid: int, user=Depends(get_current_user), tid: int | None = tenant_header, db: Session = Depends(get_db)
+):
+    from app.services.paper_snapshot import paper_manifest_payload
+
+    p, role = access(db, user, tid, pid)
+    if role != "teacher":
+        raise HTTPException(403, "仅老师可查看试卷版本与题卡坐标清单")
+    enr = db.get(Enrollment, p.student_id)
+    return paper_manifest_payload(p, enr.sid if enr else "________")
 
 
 def _preview_access(db, user, tid, pid, kind):
@@ -1458,6 +1647,76 @@ class ReplaceItemBody(BaseModel):
     expected_revision: int | None = None
 
 
+class CandidatePreviewBody(BaseModel):
+    mode: Literal["same_node", "same_module", "renumber", "ai_variant"] = "same_node"
+    tier: Literal["basic", "medium", "hard"] | None = None
+    limit: int = Field(default=3, ge=1, le=5)
+    allow_seen: bool = False
+    allow_cross_tier: bool = False
+    expected_revision: int | None = None
+
+
+class ApplyCandidateBody(BaseModel):
+    candidate_id: str = Field(min_length=4, max_length=64)
+    expected_revision: int = Field(ge=1)
+    operation_id: str | None = Field(default=None, max_length=64)
+
+
+@router.post("/papers/{pid}/items/{item_ref}/candidates")
+def preview_paper_candidates(
+    pid: int,
+    item_ref: str,
+    body: CandidatePreviewBody,
+    user=Depends(get_current_user),
+    tid: int | None = tenant_header,
+    db: Session = Depends(get_db),
+):
+    from app.services.replacements import preview_candidates
+
+    p, role = access(db, user, tid, pid, write=True)
+    if role != "teacher":
+        raise HTTPException(403, "仅老师可预览替换候选")
+    return preview_candidates(
+        db,
+        p,
+        tenant_id=p.exam.tenant_id,
+        actor_id=user.id,
+        item_ref=item_ref,
+        mode=body.mode,
+        tier=body.tier,
+        limit=body.limit,
+        allow_seen=body.allow_seen,
+        allow_cross_tier=body.allow_cross_tier,
+        expected_revision=body.expected_revision,
+    )
+
+
+@router.post("/papers/{pid}/items/{item_ref}/apply-candidate")
+def apply_paper_candidate(
+    pid: int,
+    item_ref: str,
+    body: ApplyCandidateBody,
+    user=Depends(get_current_user),
+    tid: int | None = tenant_header,
+    db: Session = Depends(get_db),
+):
+    from app.services.replacements import apply_candidate
+
+    p, role = access(db, user, tid, pid, write=True)
+    if role != "teacher":
+        raise HTTPException(403, "仅老师可应用替换候选")
+    return apply_candidate(
+        db,
+        p,
+        tenant_id=p.exam.tenant_id,
+        actor_id=user.id,
+        item_ref=item_ref,
+        candidate_id=body.candidate_id,
+        expected_revision=body.expected_revision,
+        operation_id=body.operation_id,
+    )
+
+
 @router.post("/papers/{pid}/items/{index}/replace")
 def replace_item(
     pid: int,
@@ -1507,6 +1766,11 @@ def replace_question(db, p, index, body):
         if not supports_ai_variant(old):
             raise HTTPException(422, "AI 智能变式支持单选题和数值填空题，已保留原题。")
         tenant = db.get(Tenant, p.exam.tenant_id)
+        if tenant is not None and (tenant.ai_execution_mode or "agent_first") == "agent_only":
+            from app.services.agent_bridge import selected_agent_info
+
+            _, pref_name, _ = selected_agent_info(tenant)
+            raise HTTPException(422, f"当前为「仅用 Agent」模式（目标：{pref_name}），请点击「请 {pref_name} 变式」通过 Agent 通道生成。")
         students = [p.student_id] if isinstance(p, Paper) else []
         signals = _mistake_signals(db, students, node.subject, p.exam.tenant_id)
         try:
@@ -1922,7 +2186,7 @@ def specification(db, p):
     )
 
 
-def grade(db, p, user, answers, confidence=None, image=None, *, role="student", pages=None, commit=True):
+def grade(db, p, user, answers, confidence=None, image=None, *, role="student", pages=None, commit=True, hints_used=None):
     if len(answers) != len(p.items):
         raise HTTPException(422, "答案数量不符")
     manual = any(i.get("kind") == "manual" for i in p.items)
@@ -1979,6 +2243,8 @@ def grade(db, p, user, answers, confidence=None, image=None, *, role="student", 
         )
         base_expl = explanation(item)
         diag_note = f"【自动判分诊断】{error}　" if (not human and not ok and error) else ""
+        from app.services.question_catalog import family_id_of
+
         qr = QuestionRecord(
             submission_id=sub.id,
             order_index=i + 1,
@@ -1994,6 +2260,9 @@ def grade(db, p, user, answers, confidence=None, image=None, *, role="student", 
             error_type=None if ok else err_type,
             ai_analysis=diag_note + base_expl,
             confidence=0 if needs_review else confidence[i] if confidence else 1,
+            family_id=str(item.get("family_id") or family_id_of(item)),
+            slot_id=str(item.get("slot_id") or f"s{i + 1}"),
+            hint_used=bool(hints_used[i]) if hints_used and i < len(hints_used) else False,
         )
         qr.knowledge_links.append(QuestionKnowledgeLink(knowledge_node_id=item["node"]))
         if human:
@@ -2035,6 +2304,7 @@ def grade(db, p, user, answers, confidence=None, image=None, *, role="student", 
 
 class Answers(BaseModel):
     answers: list[str] = Field(max_length=60)
+    hints_used: list[bool] | None = Field(default=None, max_length=60)
 
 
 @router.post("/papers/{pid}/submit")
@@ -2050,7 +2320,7 @@ def submit(
         raise HTTPException(403, "请使用本人学生账号作答")
     if any(not a.strip() for a in payload.answers):
         raise HTTPException(422, "请完成所有题目后再提交")
-    return grade(db, p, user, payload.answers)
+    return grade(db, p, user, payload.answers, hints_used=payload.hints_used)
 
 
 @router.post("/omr")
@@ -2067,15 +2337,26 @@ def batch(
     bind = db.get_bind()
 
     def stream():
+        from app.services.paper_snapshot import compute_manifest_version, ensure_item_identities
+
         with ThreadPoolExecutor(max_workers=4) as pool, Session(bind, autoflush=False) as db:
-            jobs = {pool.submit(omr.scan_aligned, raw): name for name, raw in data}
+            jobs = {pool.submit(omr.scan_aligned_versioned, raw): name for name, raw in data}
             for job in as_completed(jobs):
                 try:
-                    token, aligned, img = job.result()
+                    token, card_mv, aligned, img = job.result()
                     p = db.query(Paper).filter_by(token=token).first()
                     if not p or not omr.supports_card(p.items) or p.exam.tenant_id != tenant_id:
                         raise ValueError("卷号不匹配")
                     access(db, user, tenant_id, p.id, True)
+                    if card_mv:
+                        cur_mv = p.manifest_version or compute_manifest_version(
+                            ensure_item_identities(list(p.items or [])),
+                            title=p.exam.title,
+                            stage=p.exam.stage,
+                            subject=p.exam.subject,
+                        )
+                        if card_mv != cur_mv:
+                            raise ValueError("题卡版本与当前试卷不一致，已阻止自动确认，请核对最新印前版本后重扫")
                     n = len(p.items)
                     multi_indices = {
                         idx
@@ -2103,47 +2384,10 @@ def batch(
 
 @router.get("/analytics/exams/{exam_id}")
 def paper_stats(exam_id: int, ctx=Depends(get_active_teacher_tenant), db: Session = Depends(get_db)):
+    from app.services.paper_snapshot import class_item_statistics
+
     exam = db.get(Exam, exam_id)
-    if not exam or exam.tenant_id != ctx[0].id or exam.source_mode not in ("class", "custom"):
+    if not exam or exam.tenant_id != ctx[0].id or exam.source_mode not in ("class", "custom", "tiers", "personal"):
         raise HTTPException(404, "请选择同一份整班试卷")
     ids = select(Student.id).where(allowed(db, ctx[1], exam.subject, active=False))
-    submissions = (
-        db.query(ExamSubmission)
-        .options(joinedload(ExamSubmission.questions))
-        .filter(
-            ExamSubmission.student_id.in_(ids),
-            ExamSubmission.exam_id == exam_id,
-            ExamSubmission.status == "confirmed",
-        )
-        .order_by(ExamSubmission.total_obtained.desc())
-        .all()
-    )
-    n = len(submissions)
-    if not n:
-        return dict(count=0, items=[], alpha=None)
-    k = len(submissions[0].questions)
-    totals = [s.total_obtained for s in submissions]
-    variance = statistics.pvariance(totals)
-    group = max(1, round(n * 0.27))
-    result = []
-    variances = 0
-    for i in range(k):
-        qs = [s.questions[i] for s in submissions]
-        rates = [q.obtained_score / q.max_score for q in qs]
-        variances += statistics.pvariance(q.obtained_score for q in qs)
-        result.append(
-            dict(
-                number=i + 1,
-                p=round(statistics.mean(rates), 3),
-                d=round(statistics.mean(rates[:group]) - statistics.mean(rates[-group:]), 3)
-                if n > 1 and variance
-                else None,
-                choices=Counter(
-                    q.student_answer_summary or "空白"
-                    for q in qs
-                    if not q.is_correct and q.question_type == "choice"
-                ),
-            )
-        )
-    alpha = round(k / (k - 1) * (1 - variances / variance), 3) if k > 1 and variance else None
-    return dict(count=n, items=result, alpha=alpha)
+    return class_item_statistics(db, exam, ids)

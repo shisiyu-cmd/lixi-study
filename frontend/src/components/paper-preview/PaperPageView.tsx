@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Props } from '../ExamPaperPreview'
-import type { PaperItem } from '../../features/exam-studio/models'
+import type { PaperItem, ReplaceMode } from '../../features/exam-studio/models'
 import { face, paperSpec, type Layout } from '../../features/exam-studio/paperSpecs'
 import { paginatePaper } from '../../features/exam-studio/paginatePaper'
 import { PaperCover } from './PaperCover'
@@ -13,6 +13,7 @@ type PageProps = Props & {
   layout: Layout
   viewMode: 'student' | 'key'
   bookLabelOf: (item: PaperItem) => string
+  onOpenCandidates?: (idx: number, mode: ReplaceMode, tier?: string) => void
   selectedIndex?: number
   onSelectQuestion?: (idx: number) => void
   initialPage?: number

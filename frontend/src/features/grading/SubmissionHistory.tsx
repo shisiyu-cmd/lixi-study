@@ -84,7 +84,11 @@ export function SubmissionHistory(model: ReturnType<typeof useGrading>) {
                       {sub.total_obtained.toFixed(1)} / {sub.total_max.toFixed(0)}
                     </td>
                     <td data-label="状态" className="px-4 py-3 text-xs">
-                      {sub.status === 'review_needed' ? (
+                      {sub.status === 'pending_agent' ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 font-medium">
+                          等待 Agent 识图批改
+                        </span>
+                      ) : sub.status === 'review_needed' ? (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 font-medium">
                           待校对 ({sub.low_confidence_count})
                         </span>

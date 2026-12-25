@@ -35,17 +35,43 @@ def centers(i, total: int = 20):
     return [(325 + 185 * j, 460 + 55 * i) for j in range(4)]
 
 
+def parse_qr_payload(raw: str) -> tuple[str, str | None]:
+    """Parse OMR QR payload supporting both legacy bare ``token`` and versioned ``token:mv_xxx``."""
+    text = (raw or "").strip()
+    if ":" in text:
+        tok, mv = text.split(":", 1)
+        tok = tok.strip()
+        mv = mv.strip() or None
+        return tok, mv
+    return text, None
+
+
 def card(paper, sid):
+    from app.services.paper_snapshot import compute_manifest_version, ensure_item_identities
+
     img = Image.new("L", (W, H), 255)
     draw = ImageDraw.Draw(img)
     for x, y in CORNERS:
         draw.rectangle([x - 18, y - 18, x + 18, y + 18], fill=0)
-    qr = qrcode.make(paper.token).convert("L").resize((280, 280), Image.Resampling.NEAREST)
+    mv = getattr(paper, "manifest_version", None)
+    if not mv:
+        exam = getattr(paper, "exam", None)
+        mv = compute_manifest_version(
+            ensure_item_identities(list(paper.items or [])),
+            title=getattr(exam, "title", "") if exam else "",
+            stage=getattr(exam, "stage", "") if exam else "",
+            subject=getattr(exam, "subject", "") if exam else "",
+        )
+    qr_payload = f"{paper.token}:{mv}" if mv else paper.token
+    qr = qrcode.make(qr_payload).convert("L").resize((280, 280), Image.Resampling.NEAREST)
     img.paste(qr, (820, 100))
     font = ImageFont.load_default(size=34)
+    small_font = ImageFont.load_default(size=22)
     draw.text((150, 155), f"SID   {sid}", font=font, fill=0)
     draw.text((150, 225), f"PAPER    {paper.id}", font=font, fill=0)
     draw.text((150, 295), "NAME    ___________________", font=font, fill=0)
+    if mv:
+        draw.text((150, 342), f"VER      {mv}", font=small_font, fill=0)
     total = len(paper.items)
     _check_count(total)
     if total > 20:
@@ -183,15 +209,24 @@ def scan(data, *, total: int = 20, multi_choice_indices: set[int] | None = None)
     Perspective-align A4 OMR sheet and detect bubble marks using local row-adaptive contrast
     thresholding so real phone photos under dim/uneven lighting scan reliably.
     """
-    token, aligned = _align_and_decode_token(data)
+    raw_qr, aligned = _align_and_decode_token(data)
+    token, _ = parse_qr_payload(raw_qr)
     answers, confidence = read_bubbles(aligned, total=total, multi_choice_indices=multi_choice_indices)
     return token, answers, confidence, cv2.imencode(".jpg", aligned)[1].tobytes()
 
 
 def scan_aligned(data):
-    """Align sheet and decode QR token once so callers can look up paper item count & multi-choice indices."""
-    token, aligned = _align_and_decode_token(data)
+    """Align sheet and decode bare QR token once so legacy callers preserve exact contract."""
+    raw_qr, aligned = _align_and_decode_token(data)
+    token, _ = parse_qr_payload(raw_qr)
     return token, aligned, cv2.imencode(".jpg", aligned)[1].tobytes()
+
+
+def scan_aligned_versioned(data):
+    """Align sheet and return ``(token, manifest_version, aligned_img, jpg_bytes)`` for version-checked OMR."""
+    raw_qr, aligned = _align_and_decode_token(data)
+    token, card_mv = parse_qr_payload(raw_qr)
+    return token, card_mv, aligned, cv2.imencode(".jpg", aligned)[1].tobytes()
 
 
 def question_title(i, item, *, show_tier: bool = False):

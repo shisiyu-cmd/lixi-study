@@ -39,6 +39,8 @@ class Tenant(Base):
     tenant_type: Mapped[str] = mapped_column(String(20), nullable=False, default="tutor")  # tutor | school
     vision_base_url: Mapped[str | None] = mapped_column(String(255), nullable=True)
     vision_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    ai_execution_mode: Mapped[str] = mapped_column(String(24), nullable=False, default="agent_first")  # agent_first | agent_only | api_first
+    preferred_agent: Mapped[str] = mapped_column(String(40), nullable=False, default="antigravity")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     memberships: Mapped[list["TenantMembership"]] = relationship(back_populates="tenant", cascade="all, delete-orphan")
@@ -215,6 +217,9 @@ class QuestionRecord(Base):
     ai_analysis: Mapped[str | None] = mapped_column(Text, nullable=True)
     confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.9)
     teacher_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    family_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    slot_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    hint_used: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     evidence: Mapped["Evidence"] = relationship(lazy="selectin")
     appeals: Mapped[list["Appeal"]] = relationship(lazy="selectin")

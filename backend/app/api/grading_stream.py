@@ -41,11 +41,19 @@ from app.models.entities import (
     TenantMembership,
 )
 from app.models.learning import (
+    AgentJob,
     Evidence,
     FreeExamMasterCache,
     Paper,
 )
 from app.schemas.schemas import SubjectType
+from app.services.agent_bridge import (
+    build_agent_prompt_for_job,
+    enqueue_agent_job,
+    has_active_agent_route,
+    selected_agent_info,
+    serialize_job,
+)
 from app.services.diagnosis.engine import recompute_student_mastery
 from app.services.image_tools import erase_handwriting_file
 from app.services.layout import detect_figure_regions_file
@@ -333,6 +341,8 @@ def batch_free_photo_upload(
         round(float(total_score), 1), model or settings.VISION_MODEL, fingerprint,
     ]).encode()).hexdigest()[:32]
     bind = db.get_bind()
+    use_agent_batch = (not demo_mode) and has_active_agent_route(db, tenant)
+    pref_agent_batch, pref_name_batch, _ = selected_agent_info(tenant)
 
     def _preprocess_and_parse(
         st_id: int, fname: str | None, ext: str | None, raw_bytes: bytes | None, cached_master: list[dict] | None
@@ -362,6 +372,9 @@ def batch_free_photo_upload(
 
         if not demo_mode and not proc_imgs:
             raise ValueError("未提取到有效试卷页面")
+
+        if use_agent_batch:
+            return rel_urls, None, False, [str(p) for p in proc_imgs]
 
         if not demo_mode:
             if not settings.VISION_API_KEY.strip():
@@ -396,7 +409,7 @@ def batch_free_photo_upload(
                 if sim >= 0.72 and score_close:
                     q.knowledge_codes = m["knowledge_codes"]
                     used = True
-        return rel_urls, parsed, used
+        return rel_urls, parsed, used, [str(p) for p in proc_imgs]
 
     def stream():
         try:
@@ -406,11 +419,12 @@ def batch_free_photo_upload(
                 ).first()
                 master = cache.questions if cache else None
                 exam_id = original_id
+                sdb_tenant = sdb.get(Tenant, tenant_id)
 
                 def persist(st_id, get_result):
                     nonlocal exam_id, master
                     try:
-                        rel_urls, parsed, used = get_result()
+                        rel_urls, parsed, used, local_paths = get_result()
                         # The request session can be closed by the time the stream writes.
                         # Read current membership and grants inside the submission transaction.
                         membership = sdb.query(TenantMembership).filter_by(
@@ -431,35 +445,77 @@ def batch_free_photo_upload(
                             )
                             sdb.add(exam)
                             sdb.flush()
-                        sub = ExamSubmission(
-                            tenant_id=tenant_id, exam_id=exam_id or exam.id, student_id=st_id,
-                            uploaded_by=uploader_id, uploader_role="teacher", status="review_needed",
-                            raw_images=rel_urls, ai_summary=parsed.summary,
-                            parser_provider=parsed.parser_provider + ("+cached-master" if used else ""),
-                        )
-                        _store_submission(sdb, sub, parsed, node_code_to_id, task_id)
-                        saved.add(st_id)
-                        exam_id = sub.exam_id
-                        if not master and st_id == sid_list[0]:
-                            master = [
-                                dict(question_no=q.question_no, stem_latex=q.stem_latex,
-                                     max_score=q.max_score, knowledge_codes=q.knowledge_codes)
-                                for q in parsed.questions
-                            ]
-                            # Concurrent identical requests may populate the cache first.
-                            try:
-                                sdb.add(FreeExamMasterCache(
-                                    tenant_id=tenant_id, cache_key=cache_key, title=title.strip(),
-                                    stage=stage, subject=subject, questions=master,
-                                ))
-                                sdb.commit()
-                            except Exception:
-                                sdb.rollback()
-                        event = dict(
-                            student_id=st_id, student_name=student.name, submission_id=sub.id,
-                            score=f"{sub.total_obtained:.1f}/{sub.total_max:.0f}",
-                            status=sub.status, cache_reused=used,
-                        )
+                        if parsed is None and use_agent_batch and sdb_tenant is not None:
+                            sub = ExamSubmission(
+                                tenant_id=tenant_id, exam_id=exam_id or exam.id, student_id=st_id,
+                                uploaded_by=uploader_id, uploader_role="teacher", status="pending_agent",
+                                raw_images=rel_urls, total_obtained=0.0, total_max=total_score,
+                                ai_summary=f"已自动派发给 {pref_name_batch} 识图批改，完成后将进入待复核队列。",
+                                parser_provider=f"agent:{pref_agent_batch}:pending",
+                            )
+                            sdb.add(sub)
+                            sdb.flush()
+                            job = enqueue_agent_job(
+                                sdb,
+                                tenant=sdb_tenant,
+                                created_by=uploader_id,
+                                subject=subject,
+                                job_type="grade_submission",
+                                resource_kind="submission",
+                                resource_id=sub.id,
+                                payload={
+                                    "submission_id": sub.id,
+                                    "exam_id": sub.exam_id,
+                                    "exam_title": title.strip(),
+                                    "stage": stage,
+                                    "subject": subject,
+                                    "expected_total_score": total_score,
+                                    "raw_images": rel_urls,
+                                    "local_image_paths": local_paths,
+                                    "knowledge_nodes": [{"code": n.code, "name": n.name} for n in kg_nodes],
+                                },
+                                commit=False,
+                            )
+                            if task_id:
+                                record_batch_result(sdb, task_id, st_id, submission_id=sub.id)
+                            sdb.commit()
+                            saved.add(st_id)
+                            exam_id = sub.exam_id
+                            event = dict(
+                                student_id=st_id, student_name=student.name, submission_id=sub.id,
+                                score="待 Agent 批改", status="pending_agent", cache_reused=False,
+                                agent_job_id=job.id, target_agent_name=pref_name_batch,
+                            )
+                        else:
+                            sub = ExamSubmission(
+                                tenant_id=tenant_id, exam_id=exam_id or exam.id, student_id=st_id,
+                                uploaded_by=uploader_id, uploader_role="teacher", status="review_needed",
+                                raw_images=rel_urls, ai_summary=parsed.summary,
+                                parser_provider=parsed.parser_provider + ("+cached-master" if used else ""),
+                            )
+                            _store_submission(sdb, sub, parsed, node_code_to_id, task_id)
+                            saved.add(st_id)
+                            exam_id = sub.exam_id
+                            if not master and st_id == sid_list[0]:
+                                master = [
+                                    dict(question_no=q.question_no, stem_latex=q.stem_latex,
+                                         max_score=q.max_score, knowledge_codes=q.knowledge_codes)
+                                    for q in parsed.questions
+                                ]
+                                # Concurrent identical requests may populate the cache first.
+                                try:
+                                    sdb.add(FreeExamMasterCache(
+                                        tenant_id=tenant_id, cache_key=cache_key, title=title.strip(),
+                                        stage=stage, subject=subject, questions=master,
+                                    ))
+                                    sdb.commit()
+                                except Exception:
+                                    sdb.rollback()
+                            event = dict(
+                                student_id=st_id, student_name=student.name, submission_id=sub.id,
+                                score=f"{sub.total_obtained:.1f}/{sub.total_max:.0f}",
+                                status=sub.status, cache_reused=used,
+                            )
                     except Exception as exc:
                         sdb.rollback()
                         message = "解析失败，请检查文件或视觉识别配置"
@@ -544,6 +600,56 @@ async def grade_essay_step_photo(
     from app.services.ai_providers import resolve_provider_runtime
 
     tenant = db.get(Tenant, paper.student.tenant_id)
+    if tenant is not None and photo and has_active_agent_route(db, tenant):
+        pref_agent, pref_name, _ = selected_agent_info(tenant)
+        settings = get_settings()
+        step_dir = settings.upload_path / f"tenant_{tenant.id}" / "step_checks"
+        step_dir.mkdir(parents=True, exist_ok=True)
+        saved_step = step_dir / f"step_{uuid.uuid4().hex[:12]}.jpg"
+        saved_step.write_bytes(photo)
+        rel_url = f"/uploads/{saved_step.relative_to(settings.upload_path).as_posix()}"
+        job = enqueue_agent_job(
+            db,
+            tenant=tenant,
+            created_by=user.id,
+            subject=paper.exam.subject,
+            job_type="step_check",
+            resource_kind="paper",
+            resource_id=paper.id,
+            slot_index=item_index,
+            payload={
+                "paper_id": paper.id,
+                "slot_index": item_index,
+                "stem": item.get("stem", ""),
+                "solution": item.get("solution", ""),
+                "rubric": rubric,
+                "step_image_url": rel_url,
+                "local_image_path": str(saved_step),
+            },
+        )
+        job_out = serialize_job(job)
+        job_out["prompt"] = build_agent_prompt_for_job(job)
+        pending_hits = [
+            {
+                "name": r.get("name", f"步骤{i+1}"),
+                "points": float(r.get("points", 2)),
+                "status": "pending",
+                "evidence": f"已派发给 {pref_name} 对照采分点核对…",
+            }
+            for i, r in enumerate(rubric)
+        ]
+        return {
+            "provider": f"agent:{pref_agent}:queued",
+            "auto_graded": False,
+            "agent_queued": True,
+            "agent_job": job_out,
+            "student_steps_summary": f"已按全局设置发送给 {pref_name} 核对手写解题步骤，完成后将自动刷新。",
+            "hits": pending_hits,
+            "earned_score": None,
+            "max_score": round(max_pts, 1),
+            "coaching_tip": "等待外部 Agent 对照采分点核验完毕后展示逐条反馈。",
+        }
+
     _, base_url, api_key, resolved_model = resolve_provider_runtime(
         base_url_override=tenant.vision_base_url if tenant else None,
         model_override=tenant.vision_model if tenant else None,
@@ -642,6 +748,25 @@ async def grade_essay_step_photo(
     }
 
 
+@router.get("/papers/{pid}/step-check-jobs/{job_id}")
+def get_step_check_job_status(
+    pid: int,
+    job_id: int,
+    user=Depends(get_current_user),
+    tid: int | None = tenant_header,
+    db: Session = Depends(get_db),
+):
+    """Scoped status endpoint allowing student/parent/teacher to poll ONLY their own paper's step_check job."""
+    paper = db.get(Paper, pid)
+    if not paper:
+        raise HTTPException(404, "试卷不存在")
+    assert_student_access(db, user, paper.student_id, tid, paper.exam.subject, write=False)
+    job = db.get(AgentJob, job_id)
+    if not job or job.tenant_id != paper.student.tenant_id or job.job_type != "step_check" or job.resource_id != paper.id:
+        raise HTTPException(404, "核对任务不存在")
+    return serialize_job(job)
+
+
 @router.post("/submissions/upload-stream")
 async def upload_submission_stream(
     student_id: int = Form(...),
@@ -703,6 +828,8 @@ async def upload_submission_stream(
     node_code_to_id = {n.code: n.id for n in kg_nodes}
     tenant_base = tenant.vision_base_url if tenant else None
     tenant_model = tenant.vision_model if tenant else None
+    use_agent_stream = (not demo_mode) and has_active_agent_route(db, tenant)
+    pref_agent_stream, pref_name_stream, _ = selected_agent_info(tenant)
 
     def event_stream():
         yield "data: " + json.dumps({"stage": "preprocess", "progress": 20, "message": "正在自动裁边纠偏与高清预处理..."}, ensure_ascii=False) + "\n\n"
@@ -740,10 +867,84 @@ async def upload_submission_stream(
                 ensure_ascii=False,
             ) + "\n\n"
 
+            if use_agent_stream and tenant is not None and processed_images:
+                for p in processed_images:
+                    try:
+                        erase_handwriting_file(p, p.with_name(p.stem + "_clean.jpg"))
+                    except Exception:
+                        pass
+                rel_urls = [f"/uploads/{p.relative_to(settings.upload_path).as_posix()}" for p in processed_images]
+                exam = Exam(
+                    tenant_id=student.tenant_id,
+                    classroom_id=student.classroom_id,
+                    title=title.strip(),
+                    stage=student.stage,
+                    subject=subject,
+                    source_mode="free_photo",
+                    exam_date=parsed_date,
+                    total_score=total_score,
+                    created_by=user.id,
+                )
+                db.add(exam)
+                db.flush()
+                sub = ExamSubmission(
+                    tenant_id=student.tenant_id,
+                    exam_id=exam.id,
+                    student_id=student.id,
+                    uploaded_by=user.id,
+                    uploader_role=role_used,
+                    status="pending_agent",
+                    raw_images=rel_urls,
+                    total_obtained=0.0,
+                    total_max=total_score,
+                    ai_summary=f"已自动派发给 {pref_name_stream} 识图批改，完成后将进入教师待复核队列。",
+                    parser_provider=f"agent:{pref_agent_stream}:pending",
+                )
+                db.add(sub)
+                db.flush()
+                job = enqueue_agent_job(
+                    db,
+                    tenant=tenant,
+                    created_by=user.id,
+                    subject=subject,
+                    job_type="grade_submission",
+                    resource_kind="submission",
+                    resource_id=sub.id,
+                    payload={
+                        "submission_id": sub.id,
+                        "exam_id": exam.id,
+                        "exam_title": title.strip(),
+                        "stage": student.stage,
+                        "subject": subject,
+                        "expected_total_score": total_score,
+                        "raw_images": rel_urls,
+                        "local_image_paths": [str(p) for p in processed_images],
+                        "knowledge_nodes": [{"code": n.code, "name": n.name} for n in kg_nodes],
+                    },
+                    commit=False,
+                )
+                db.commit()
+                committed = True
+                yield "data: " + json.dumps(
+                    {
+                        "stage": "done",
+                        "progress": 100,
+                        "submission_id": sub.id,
+                        "status": "pending_agent",
+                        "agent_job_id": job.id,
+                        "target_agent_name": pref_name_stream,
+                        "score": "待 Agent 批改",
+                        "question_count": 0,
+                        "message": f"已按全局设置派发给 {pref_name_stream} 识图批改，完成后将自动提交教师复核。",
+                    },
+                    ensure_ascii=False,
+                ) + "\n\n"
+                return
+
             if not demo_mode:
                 try:
                     if not processed_images or not settings.VISION_API_KEY.strip():
-                        raise HTTPException(422, "请上传有效页面并配置视觉识别服务")
+                        raise HTTPException(422, "请上传有效页面并在「账号与设置」接入 Agent 或配置视觉识别服务")
                     reserve_vision(db, student.tenant_id, len(processed_images))
                 except HTTPException as exc:
                     yield "data: " + json.dumps({"stage": "error", "message": exc.detail}, ensure_ascii=False) + "\n\n"

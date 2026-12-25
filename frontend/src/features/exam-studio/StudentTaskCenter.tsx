@@ -64,7 +64,7 @@ export function StudentTaskCenter(
 
   return (
     <>
-      {opened && teacher && ['class', 'custom'].includes(opened.mode) && (
+      {opened && teacher && ['class', 'custom', 'tiers', 'personal'].includes(opened.mode) && (
         <Card>
           <ExamStats id={opened.exam} />
         </Card>
@@ -84,6 +84,17 @@ export function StudentTaskCenter(
           busy={busy}
           catalog={catalog || []}
           onReplace={replaceItem}
+          onPreviewCandidates={model.previewCandidates}
+          onApplyCandidate={model.applyCandidate}
+          agentMode={model.agentBridge.ai_execution_mode}
+          preferredAgent={model.agentBridge.preferred_agent}
+          preferredAgentName={model.agentBridge.preferred_agent_name}
+          agentCatalog={model.agentBridge.agent_catalog}
+          paperAgentJobs={model.paperAgentJobs}
+          onRequestAgentVariant={model.requestAgentVariant}
+          onCancelAgentJob={model.cancelAgentJob}
+          onSwitchPreferredAgent={model.switchPreferredAgent}
+          onRefreshAgentJobs={model.refreshPaperAgentJobs}
           onMove={moveItem}
           onPoints={changePoints}
           onDelete={deleteItem}
@@ -316,6 +327,23 @@ export function StudentTaskCenter(
                               try {
                                 const chk = await api.gradeStepPhoto(opened.id, i, file)
                                 setStepChecks((prev) => ({ ...prev, [i]: { busy: false, ...chk } }))
+                                if (chk.agent_queued && chk.agent_job) {
+                                  const jobId = chk.agent_job.id
+                                  const pid = opened.id
+                                  const poll = window.setInterval(async () => {
+                                    try {
+                                      const st = await api.getStepCheckJob(pid, jobId)
+                                      if (st.status === 'completed' && st.result) {
+                                        window.clearInterval(poll)
+                                        setStepChecks((prev) => ({ ...prev, [i]: { busy: false, ...st.result! } }))
+                                      } else if (st.status === 'cancelled') {
+                                        window.clearInterval(poll)
+                                      }
+                                    } catch {
+                                      window.clearInterval(poll)
+                                    }
+                                  }, 2500)
+                                }
                               } catch (err) {
                                 setStepChecks((prev) => ({
                                   ...prev,
@@ -436,7 +464,7 @@ export function StudentTaskCenter(
                     (a, i) => !a.trim() && !(opened.items[i].kind === 'manual' && attachments.length),
                   )
                 }
-                onClick={submit}
+                onClick={() => submit(opened.items.map((_, idx) => (hintStep[idx] || 0) > 0))}
               >
                 确认交卷
               </Button>

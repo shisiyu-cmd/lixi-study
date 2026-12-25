@@ -6,12 +6,34 @@ import type { useStudio } from './useStudio'
 export type PracticePoint = Pick<
   StudentDiagnosisReport['weak_points'][number],
   'knowledge_node_id' | 'code' | 'name' | 'mastery_score' | 'attempt_count' | 'correct_count' | 'top_error_type'
-> & { recently_correct?: boolean }
+> & {
+  recently_correct?: boolean
+  distinct_families_correct?: number
+  independent_correct_count?: number
+  assisted_correct_count?: number
+  same_family_repeat_correct?: boolean
+  transfer_verified?: boolean
+  retest_due?: boolean
+  next_retest_date?: string | null
+  last_evidence_date?: string | null
+  evidence_status?: 'focus' | 'observe' | 'retest_due'
+  recommended_purpose?: 'consolidation' | 'transfer' | 'error_retest'
+  reason_text?: string
+}
+
+const PURPOSE_LABELS: Record<string, string> = {
+  auto: '智能匹配',
+  consolidation: '同法巩固',
+  transfer: '迁移检测',
+  error_retest: '错因复测',
+}
 
 export function WeakPointPicker({ model }: { model: ReturnType<typeof useStudio> }) {
   const {
     recipient,
     weakPractice,
+    practicePurpose,
+    setPracticePurpose,
     pointQuery,
     refreshPoints,
     chooseWeakPoints,
@@ -60,8 +82,7 @@ export function WeakPointPicker({ model }: { model: ReturnType<typeof useStudio>
       ) : (
         <>
           <p className="text-xs leading-5 text-slate-600">
-            按已确认作答的掌握度和题量综合排序。
-            {data.some((p) => p.recently_correct) && '近期连对的考点仅供手选巩固。'}
+            仅依据已确认且无未决申诉的作答排序；两种不同问法独立答对才转入观察。
             {!weakPractice && (model.blueprint ? '选点后切换为 3 题专项练习。' : '选点后仅练所选考点。')}
           </p>
           <div className="max-h-56 space-y-1.5 overflow-y-auto">
@@ -93,18 +114,40 @@ export function WeakPointPicker({ model }: { model: ReturnType<typeof useStudio>
                       {checked && <Check className="size-3" />}
                     </span>
                     <strong className="min-w-0 flex-1">{point.name}</strong>
+                    {point.evidence_status === 'retest_due' && (
+                      <span className="rounded-full bg-rose-50 border border-rose-200 px-1.5 py-0.2 text-[10px] text-rose-700">
+                        到期复测
+                      </span>
+                    )}
+                    {point.evidence_status === 'observe' && (
+                      <span className="rounded-full bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 text-[10px] text-emerald-700">
+                        观察期
+                      </span>
+                    )}
+                    {point.same_family_repeat_correct && !point.transfer_verified && (
+                      <span className="rounded-full bg-amber-50 border border-amber-200 px-1.5 py-0.2 text-[10px] text-amber-800">
+                        待迁移
+                      </span>
+                    )}
                     <span className="font-semibold tabular-nums text-teal-800">{point.mastery_score}%</span>
                   </span>
                   <span className="mt-1 block text-[11px] leading-4 text-slate-600">
                     {point.code} · 答对 {point.correct_count}/{point.attempt_count} 题
-                    {point.recently_correct && ' · 近期连对，待巩固'}
+                    {(point.distinct_families_correct ?? 0) > 0 && ` · 独立过关 ${point.distinct_families_correct} 种问法`}
+                    {point.recently_correct && ' · 已过迁移'}
                     {point.attempt_count === 1 && ' · 仅 1 次记录'}
                     {checked && count != null && (
                       <strong className="ml-1 text-teal-800">本次 {count} 题</strong>
                     )}
                   </span>
-                  {point.top_error_type && (
-                    <span className="block text-[11px] text-slate-600">常见错因 · {point.top_error_type}</span>
+                  {point.reason_text ? (
+                    <span className="mt-0.5 block text-[11px] leading-4 text-slate-500">
+                      推荐依据：{point.reason_text}
+                    </span>
+                  ) : (
+                    point.top_error_type && (
+                      <span className="block text-[11px] text-slate-600">常见错因 · {point.top_error_type}</span>
+                    )
                   )}
                 </button>
               )
@@ -123,6 +166,25 @@ export function WeakPointPicker({ model }: { model: ReturnType<typeof useStudio>
       )}
       {weakPractice && (
         <>
+          <div className="flex flex-wrap items-center gap-1 pt-0.5" role="group" aria-label="专项训练目的">
+            <span className="text-[11px] font-medium text-teal-900 mr-1">训练目的：</span>
+            {(['auto', 'consolidation', 'transfer', 'error_retest'] as const).map((pKey) => (
+              <button
+                key={pKey}
+                type="button"
+                disabled={busy}
+                aria-pressed={practicePurpose === pKey}
+                onClick={() => setPracticePurpose(pKey)}
+                className={`rounded-full px-2 py-0.5 text-[11px] border transition-colors ${
+                  practicePurpose === pKey
+                    ? 'border-teal-700 bg-teal-700 text-white font-medium'
+                    : 'border-teal-200 bg-white text-teal-900 hover:border-teal-400'
+                }`}
+              >
+                {PURPOSE_LABELS[pKey]}
+              </button>
+            ))}
+          </div>
           <div className="flex items-center justify-between gap-2 text-xs text-teal-900">
             <strong>已选 {selected.length} 项 · 每项至少 1 题</strong>
             <button

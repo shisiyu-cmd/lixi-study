@@ -1,5 +1,7 @@
-import { Loader2, Sparkles } from 'lucide-react'
+import { Bot, Loader2, Sparkles } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { Button, FileDrop, Input, Select } from '../../components/ui'
+import { api } from '../../lib/api'
 import { STAGE_LABELS, SUBJECT_META, type SubjectType } from '../../types'
 
 import { SUBJECTS } from './subjects'
@@ -23,16 +25,37 @@ export function SingleUpload(model: ReturnType<typeof useGrading>) {
     uploading,
     handleUpload,
   } = model
+  const [agentInfo, setAgentInfo] = useState<{ active: boolean; name: string } | null>(null)
+  useEffect(() => {
+    const refresh = () => {
+      api
+        .getAgentBridgeConfig()
+        .then((c) => setAgentInfo({ active: Boolean(c.global_routing_active), name: c.preferred_agent_name }))
+        .catch(() => {})
+    }
+    refresh()
+    window.addEventListener('lixi:agent-config-changed', refresh)
+    return () => window.removeEventListener('lixi:agent-config-changed', refresh)
+  }, [])
 
   return (
     <>
       <form onSubmit={handleUpload} className="space-y-4">
-        <div>
-          <h2 className="text-base font-semibold text-slate-900">自由拍卷上传与 AI 智能解析</h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            图片或 PDF
-            将发送给已配置的视觉服务，请先遮盖个人信息。识别后由老师确认成绩，并自动生成去手写空白卷。
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">自由拍卷上传与 AI 智能解析</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {agentInfo?.active
+                ? `已按全局设置路由至「${agentInfo.name}」识图批改（免 API Key），识别完成后自动进入待复核队列并生成去手写空白卷。`
+                : '图片或 PDF 将发送给已配置的视觉服务或所选 Agent，请先遮盖个人信息。识别后由老师确认成绩，并自动生成去手写空白卷。'}
+            </p>
+          </div>
+          {agentInfo?.active && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 text-teal-800 border border-teal-200 px-2.5 py-1 text-[11px] font-semibold">
+              <Bot className="w-3.5 h-3.5" />
+              全局 Agent：{agentInfo.name.split('（')[0]}
+            </span>
+          )}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
@@ -112,7 +135,7 @@ export function SingleUpload(model: ReturnType<typeof useGrading>) {
             ) : (
               <>
                 <Sparkles className="w-4 h-4" />
-                开始智能解析
+                {agentInfo?.active ? `交由 ${agentInfo.name.split('（')[0]} 识图批改` : '开始智能解析'}
               </>
             )}
           </Button>

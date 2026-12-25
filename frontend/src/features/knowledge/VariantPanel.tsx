@@ -1,4 +1,5 @@
-import { Loader2, ShieldCheck, Sparkles } from 'lucide-react'
+import { Bot, Check, Copy, Loader2, ShieldCheck, Sparkles } from 'lucide-react'
+import { useState } from 'react'
 import { VectorFigure } from '../../components/FigureBox'
 import { MathText } from '../../components/MathText'
 import { Button, Input, Pressable, TierBadge } from '../../components/ui'
@@ -12,6 +13,7 @@ export function VariantPanel({
   variantBusy,
   variant,
   variantErr,
+  pendingVariantJob,
   generateAIVariant,
   sm,
 }: Pick<
@@ -23,9 +25,11 @@ export function VariantPanel({
   | 'variantBusy'
   | 'variant'
   | 'variantErr'
+  | 'pendingVariantJob'
   | 'generateAIVariant'
   | 'sm'
 >) {
+  const [copiedJob, setCopiedJob] = useState(false)
   return (
     <div className="p-5 sm:p-6 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
@@ -82,6 +86,31 @@ export function VariantPanel({
           </Button>
         </div>
       </div>
+
+      {pendingVariantJob && (
+        <div role="status" className="rounded-xl border border-teal-200 bg-teal-50/85 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-teal-950">
+          <div className="flex items-center gap-2">
+            <Bot className="w-4 h-4 text-teal-700 shrink-0" />
+            <span>
+              已派发给全局 Agent「{pendingVariantJob.target_agent_name}」生成情境变式（任务 #{pendingVariantJob.id}），通过本地验算后将自动替换下方预览。
+            </span>
+          </div>
+          <Button
+            variant="glass"
+            size="sm"
+            type="button"
+            onClick={() => {
+              void navigator.clipboard?.writeText(pendingVariantJob.prompt).then(() => {
+                setCopiedJob(true)
+                window.setTimeout(() => setCopiedJob(false), 1600)
+              })
+            }}
+          >
+            {copiedJob ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+            {copiedJob ? '已复制指令' : '复制任务指令'}
+          </Button>
+        </div>
+      )}
 
       {variantErr && (
         <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-3">

@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "lixi-studio": {
+      "command": "python",
+      "args": ["${PLUGIN_ROOT}/mcp_server.py"],
+      "env": {
+        "LIXI_API_URL": "http://127.0.0.1:8000",
+        "LIXI_AGENT_TOKEN": "<请在理析学情→账号与设置→Agent优先接入中心签发并粘贴 lxag_... 令牌>",
+        "LIXI_AGENT_KIND": "antigravity"
+      }
+    }
+  }
+}

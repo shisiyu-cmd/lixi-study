@@ -216,8 +216,14 @@ def dispatch(pk: int, body: Dispatch, ctx=Depends(get_active_teacher_tenant), db
             due=body.due,
         )
     )
+    from app.services.paper_snapshot import ensure_item_identities, stamp_paper_manifest
+
+    frozen_items = ensure_item_identities([dict(it) for it in (master.items or [])])
     for student in members:
-        db.add(Paper(student_id=student.id, exam_id=exam.id, items=master.items, token=secrets.token_hex(12)))
+        p = Paper(student_id=student.id, exam_id=exam.id, items=frozen_items, token=secrets.token_hex(12))
+        p.exam = exam
+        stamp_paper_manifest(p)
+        db.add(p)
     try:
         db.commit()
     except IntegrityError:

@@ -53,6 +53,7 @@ export function useKnowledgeLibrary() {
   const [rawText, setRawText] = useState('')
   const [distillBusy, setDistillBusy] = useState(false)
   const [distillMsg, setDistillMsg] = useState('')
+  const [pendingDistillJob, setPendingDistillJob] = useState<{ id: number; target_agent_name: string; prompt: string } | null>(null)
 
   // AI verified variant generator state
   const [variantTier, setVariantTier] = useState<'basic' | 'medium' | 'hard'>('medium')
@@ -60,6 +61,7 @@ export function useKnowledgeLibrary() {
   const [variantBusy, setVariantBusy] = useState(false)
   const [variant, setVariant] = useState<AIVariantResult | null>(null)
   const [variantErr, setVariantErr] = useState('')
+  const [pendingVariantJob, setPendingVariantJob] = useState<{ id: number; target_agent_name: string; prompt: string } | null>(null)
 
   const { data, error } = useData<KP[]>(
     '/catalog?stage=' + stage + '&subject=' + sub + '&book=' + book + '&q=' + encodeURIComponent(q),
@@ -275,13 +277,62 @@ export function useKnowledgeLibrary() {
     setDistillOpen(true)
   }
 
+  useEffect(() => {
+    if (!pendingDistillJob) return
+    let alive = true
+    const timer = window.setInterval(async () => {
+      try {
+        const j = await api.getAgentJob(pendingDistillJob.id)
+        if (!alive) return
+        if (j.status === 'completed') {
+          setPendingDistillJob(null)
+          setNonce((x) => x + 1)
+        } else if (j.status === 'cancelled') {
+          setPendingDistillJob(null)
+        }
+      } catch {
+        // ignore
+      }
+    }, 2500)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [pendingDistillJob?.id])
+
+  useEffect(() => {
+    if (!pendingVariantJob) return
+    let alive = true
+    const timer = window.setInterval(async () => {
+      try {
+        const j = await api.getAgentJob(pendingVariantJob.id)
+        if (!alive) return
+        if (j.status === 'completed' && j.result && (j.result as { variant?: AIVariantResult }).variant) {
+          setVariant((j.result as { variant: AIVariantResult }).variant)
+          setPendingVariantJob(null)
+        } else if (j.status === 'cancelled') {
+          setPendingVariantJob(null)
+        }
+      } catch {
+        // ignore
+      }
+    }, 2500)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [pendingVariantJob?.id])
+
   async function submitDistill(e: React.FormEvent) {
     e.preventDefault()
     if (!activeNode || rawText.trim().length < 10) return
     setDistillBusy(true)
     setDistillMsg('')
     try {
-      await action('/knowledge/distill', {
+      const res = await action<{
+        agent_queued?: boolean
+        agent_job?: { id: number; target_agent_name: string; prompt: string }
+      }>('/knowledge/distill', {
         node_id: activeNode.id,
         textbook_book: tbBook.trim(),
         section_title: secTitle.trim() || activeNode.chapter,
@@ -289,7 +340,12 @@ export function useKnowledgeLibrary() {
       })
       setRawText('')
       setDistillOpen(false)
-      setNonce((x) => x + 1)
+      if (res?.agent_queued && res.agent_job) {
+        setPendingDistillJob(res.agent_job)
+        window.dispatchEvent(new CustomEvent('lixi:agent-job-created'))
+      } else {
+        setNonce((x) => x + 1)
+      }
     } catch (err) {
       setDistillMsg((err as Error).message)
     } finally {
@@ -302,12 +358,21 @@ export function useKnowledgeLibrary() {
     setVariantBusy(true)
     setVariantErr('')
     try {
-      const res = await action<AIVariantResult>('/papers/ai-variant', {
+      const res = await action<
+        AIVariantResult & {
+          agent_queued?: boolean
+          agent_job?: { id: number; target_agent_name: string; prompt: string }
+        }
+      >('/papers/ai-variant', {
         node_id: activeNode.id,
         tier: variantTier,
         choice: variantChoice,
       })
       setVariant(res)
+      if (res.agent_queued && res.agent_job) {
+        setPendingVariantJob(res.agent_job)
+        window.dispatchEvent(new CustomEvent('lixi:agent-job-created'))
+      }
     } catch (err) {
       setVariantErr((err as Error).message)
     } finally {
@@ -353,6 +418,8 @@ export function useKnowledgeLibrary() {
     setRawText,
     distillBusy,
     distillMsg,
+    pendingDistillJob,
+    setPendingDistillJob,
     variantTier,
     setVariantTier,
     variantChoice,
@@ -360,6 +427,8 @@ export function useKnowledgeLibrary() {
     variantBusy,
     variant,
     variantErr,
+    pendingVariantJob,
+    setPendingVariantJob,
     allModules,
     filteredData,
     activeNode,

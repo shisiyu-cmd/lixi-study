@@ -395,6 +395,13 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
               {planError}
             </p>
           )}
+          {!!planData?.plan_warnings?.length && (
+            <div className="text-xs text-amber-800 bg-amber-50/80 border border-amber-200 rounded-lg px-2.5 py-1.5 space-y-0.5" role="status">
+              {planData.plan_warnings.map((w, wi) => (
+                <p key={wi}>{w}</p>
+              ))}
+            </div>
+          )}
 
           {mode === 'personal' && !planDirty && !selectedNodeIds.length && planData?.student_plans?.length ? (
             <div
@@ -446,7 +453,13 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                     <span className="font-mono font-bold text-slate-800">第 {idx + 1} 题</span>
                     <span className="rounded-full bg-white border border-slate-200 px-1.5 py-0.2 text-slate-600">
-                      {sl.section ? sl.section.replace(/^[一二三四]、/, '') : slotKindLabel[sl.slot_kind] || sl.slot_kind}
+                      {sl.question_kind === 'experiment'
+                        ? '实验'
+                        : sl.question_kind === 'multi_choice'
+                          ? '多选'
+                          : sl.section
+                            ? sl.section.replace(/^[一二三四]、/, '')
+                            : slotKindLabel[sl.slot_kind] || sl.slot_kind}
                     </span>
                     <span className="rounded-full bg-teal-50 border border-teal-200/80 px-2 py-0.2 text-teal-800 font-medium">
                       {sl.book_title}
@@ -455,6 +468,11 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
                     {sl.is_innovation && (
                       <span className="rounded-full bg-indigo-50 border border-indigo-200 px-1.5 py-0.2 text-indigo-700 font-medium">
                         创新
+                      </span>
+                    )}
+                    {sl.locked && (
+                      <span className="rounded-full bg-amber-50 border border-amber-200 px-1.5 py-0.2 text-amber-800 font-medium">
+                        已锁定
                       </span>
                     )}
                     <span className="ml-auto tabular-nums text-slate-500">

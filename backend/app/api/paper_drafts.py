@@ -9,7 +9,9 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.api.deps import check_subject, get_active_teacher_tenant
 from app.api.papers import (
+    ApplyCandidateBody,
     Blueprint,
+    CandidatePreviewBody,
     PaperItemsUpdate,
     ReplaceItemBody,
     build_items,
@@ -89,6 +91,14 @@ def draft_presentation(draft=Depends(draft_by_id)):
     return presentation_payload(draft)
 
 
+@router.get("/{pid}/manifest")
+def draft_manifest(draft=Depends(draft_by_id)):
+    """Content version & print/OMR coordinate manifest for a private draft."""
+    from app.services.paper_snapshot import paper_manifest_payload
+
+    return paper_manifest_payload(draft, "________")
+
+
 @router.post("/{pid}/clone-draft")
 def clone_draft(
     draft=Depends(draft_by_id),
@@ -146,7 +156,10 @@ def create_draft(
         title=title,
         total_score=total,
     )
+    from app.services.paper_snapshot import stamp_paper_manifest
+
     draft = PaperDraft(exam=exam, items=items)
+    stamp_paper_manifest(draft)
     db.add(draft)
     db.commit()
     return summary(draft, "teacher")
@@ -157,6 +170,55 @@ def edit(
     body: PaperItemsUpdate, draft=Depends(draft_by_id), db: Session = Depends(get_db)
 ):
     return revise_questions(db, draft, body)
+
+
+@router.post("/{pid}/items/{item_ref}/candidates")
+def preview_draft_candidates(
+    item_ref: str,
+    body: CandidatePreviewBody,
+    draft=Depends(draft_by_id),
+    ctx=Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    from app.services.replacements import preview_candidates
+
+    tenant, member = ctx
+    return preview_candidates(
+        db,
+        draft,
+        tenant_id=tenant.id,
+        actor_id=member.user_id,
+        item_ref=item_ref,
+        mode=body.mode,
+        tier=body.tier,
+        limit=body.limit,
+        allow_seen=body.allow_seen,
+        allow_cross_tier=body.allow_cross_tier,
+        expected_revision=body.expected_revision,
+    )
+
+
+@router.post("/{pid}/items/{item_ref}/apply-candidate")
+def apply_draft_candidate(
+    item_ref: str,
+    body: ApplyCandidateBody,
+    draft=Depends(draft_by_id),
+    ctx=Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    from app.services.replacements import apply_candidate
+
+    tenant, member = ctx
+    return apply_candidate(
+        db,
+        draft,
+        tenant_id=tenant.id,
+        actor_id=member.user_id,
+        item_ref=item_ref,
+        candidate_id=body.candidate_id,
+        expected_revision=body.expected_revision,
+        operation_id=body.operation_id,
+    )
 
 
 @router.post("/{pid}/items/{index}/replace")

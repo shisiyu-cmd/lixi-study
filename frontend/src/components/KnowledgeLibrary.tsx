@@ -3,6 +3,8 @@ import {
   Beaker,
   BookMarked,
   BookOpen,
+  Bot,
+  Copy,
   Filter,
   GitBranch,
   Lightbulb,
@@ -60,6 +62,8 @@ export function KnowledgeLibrary({
     setRawText,
     distillBusy,
     distillMsg,
+    pendingDistillJob,
+    setPendingDistillJob,
     allModules,
     activeNode,
     activeCard,
@@ -70,6 +74,30 @@ export function KnowledgeLibrary({
   } = model
   return (
     <div className="space-y-4">
+      {pendingDistillJob && (
+        <div role="status" className="rounded-2xl border border-teal-200 bg-teal-50/90 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-teal-950">
+          <div className="flex items-center gap-2">
+            <Bot className="w-4 h-4 text-teal-700 shrink-0" />
+            <span>
+              教材精讲卡蒸馏任务 #{pendingDistillJob.id} 已派发给全局 Agent「{pendingDistillJob.target_agent_name}」（免 API Key），提炼回写后将自动刷新卡片。
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="glass"
+              size="sm"
+              type="button"
+              onClick={() => void navigator.clipboard?.writeText(pendingDistillJob.prompt).catch(() => {})}
+            >
+              <Copy className="w-3 h-3" />
+              复制任务指令
+            </Button>
+            <Button variant="ghost" size="sm" type="button" onClick={() => setPendingDistillJob(null)}>
+              隐藏
+            </Button>
+          </div>
+        </div>
+      )}
       {/* Unified Editorial Command Bar */}
       <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">

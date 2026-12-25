@@ -1,0 +1,9 @@
+# 复制到 ~/.codex/config.toml（将路径改为你的理析学情项目绝对路径）
+[mcp_servers.lixi_studio]
+command = "python"
+args = ["agent-bridge/mcp_server.py"]
+
+[mcp_servers.lixi_studio.env]
+LIXI_API_URL = "http://127.0.0.1:8000"
+LIXI_AGENT_TOKEN = "<请粘贴在理析学情设置页签发的 lxag_... 令牌>"
+LIXI_AGENT_KIND = "codex"

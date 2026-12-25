@@ -13,6 +13,13 @@ from app.api.learning import tenant_header
 from app.core.database import get_db
 from app.models.entities import KnowledgeNode
 from app.schemas.schemas import StageType, SubjectType
+from app.services.agent_bridge import (
+    build_agent_prompt_for_job,
+    enqueue_agent_job,
+    has_active_agent_route,
+    selected_agent_info,
+    serialize_job,
+)
 from app.services.ai_variant import generate_verified_ai_variant
 from app.services.tiered_bank import EXAM_BLUEPRINTS
 
@@ -52,12 +59,49 @@ def create_ai_verified_variant(
         raise HTTPException(404, "知识点不存在")
     base_url_override = None
     model_override = None
+    tenant = None
+    member = None
     try:
-        tenant, _ = get_active_teacher_tenant(user, tid, db)
+        tenant, member = get_active_teacher_tenant(user, tid, db)
         base_url_override = tenant.vision_base_url
         model_override = tenant.vision_model
     except HTTPException:
         pass
+    if tenant is not None and member is not None and has_active_agent_route(db, tenant):
+        pref_agent, _, _ = selected_agent_info(tenant)
+        job = enqueue_agent_job(
+            db,
+            tenant=tenant,
+            created_by=member.user_id,
+            subject=node.subject,
+            job_type="ai_variant",
+            resource_kind="node",
+            resource_id=node.id,
+            payload={
+                "node_id": node.id,
+                "node_code": node.code,
+                "node_name": node.name,
+                "stage": node.stage,
+                "subject": node.subject,
+                "tier": body.tier,
+                "choice": body.choice,
+                "question_kind": "single_choice" if body.choice else "blank",
+                "points": 5,
+            },
+        )
+        job_out = serialize_job(job)
+        job_out["prompt"] = build_agent_prompt_for_job(job)
+        baseline = generate_verified_ai_variant(
+            db,
+            node,
+            tier=body.tier,
+            choice=body.choice,
+            use_ai=False,
+        )
+        baseline["provider"] = f"agent:{pref_agent}:queued"
+        baseline["agent_queued"] = True
+        baseline["agent_job"] = job_out
+        return baseline
     return generate_verified_ai_variant(
         db,
         node,

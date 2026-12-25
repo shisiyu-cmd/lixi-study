@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import type { Props } from '../ExamPaperPreview'
-import type { PaperItem } from '../../features/exam-studio/models'
+import type { PaperItem, ReplaceMode } from '../../features/exam-studio/models'
 import { TierBadge } from '../ui'
 import { ReplacementActions } from './ReplacementActions'
 
@@ -15,11 +15,21 @@ export function QuestionTools({
   bookLabelOf,
   paper,
   busy,
+  agentMode,
+  preferredAgentName,
+  onRequestAgentVariant,
   onReplace,
+  onOpenCandidates,
   onPoints,
   onMove,
   onDelete,
-}: Props & { target: Target; pin: () => void; close: () => void; bookLabelOf: (item: PaperItem) => string }) {
+}: Props & {
+  target: Target
+  pin: () => void
+  close: () => void
+  bookLabelOf: (item: PaperItem) => string
+  onOpenCandidates?: (idx: number, mode: ReplaceMode, tier?: string) => void
+}) {
   const ref = useRef<HTMLDivElement>(null)
   const { idx, el } = target
   const item = paper.items[idx]
@@ -93,7 +103,31 @@ export function QuestionTools({
         <TierBadge tier={item.tier || 'basic'} />
       </div>
       <div className="flex flex-wrap items-center justify-start gap-1.5">
-        <ReplacementActions compact item={item} index={idx} busy={busy} onReplace={onReplace} />
+        <ReplacementActions
+          compact
+          item={item}
+          index={idx}
+          busy={busy}
+          agentMode={agentMode}
+          preferredAgentName={preferredAgentName}
+          onRequestAgentVariant={
+            onRequestAgentVariant
+              ? (i) => {
+                  close()
+                  onRequestAgentVariant(i)
+                }
+              : undefined
+          }
+          onReplace={onReplace}
+          onOpenCandidates={
+            onOpenCandidates
+              ? (i, m, t) => {
+                  close()
+                  onOpenCandidates(i, m, t)
+                }
+              : undefined
+          }
+        />
         <button
           type="button"
           disabled={busy || idx === 0}

@@ -20,8 +20,8 @@ SRC = Path(__file__).resolve().parent
 ROOT = SRC.parent
 OUT = ROOT / "output" / "desktop"
 PRODUCT_NAME = "理析学情"
-PRODUCT_VERSION = "1.1.4"
-SCHEMA_VERSION = 2
+PRODUCT_VERSION = "1.1.5"
+SCHEMA_VERSION = 4
 VERSION = "1.0.4402.50"
 SHA256 = "ce932a5fc2e49a050839434eec3d31f8ff0b7cb8e2ffcc79cb541b256f4b1f2b"
 CSC = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
@@ -278,6 +278,13 @@ def main():
     print(folder, flush=True)
     shutil.copytree(OUT / "web", folder / "web")
     backend(folder / "backend")
+    bridge_src = ROOT / "agent-bridge"
+    if bridge_src.is_dir():
+        shutil.copytree(
+            bridge_src,
+            folder / "agent-bridge",
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
     runtime(folder / "runtime")
     build_info = generate_build_info(folder)
     tools = folder / "tools"

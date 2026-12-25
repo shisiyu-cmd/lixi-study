@@ -822,6 +822,38 @@ def _jp29_exp(rng: random.Random):
     )
 
 
+def _jp29_exp_2(rng: random.Random):
+    U_src, U_rated, I_rated, R_rated, U_low = rng.choice(
+        [
+            (4.5, 2.5, 0.25, 10, 1.8),
+            (6.0, 2.5, 0.25, 10, 2.0),
+            (6.0, 3.0, 0.30, 10, 2.2),
+            (4.5, 3.0, 0.25, 12, 2.0),
+        ]
+    )
+    return mb(
+        f"用伏安法测量额定电压为 ${U_rated:g}\\text{{ V}}$ 的小灯泡在不同电压下的电阻，电源电压恒为 $U={U_src:g}\\text{{ V}}$，小灯泡与滑动变阻器串联（如图）。闭合开关后电压表示数为 ${U_low:g}\\text{{ V}}$；调节滑动变阻器使小灯泡正常发光时，电流表示数为 ${I_rated:.2f}\\text{{ A}}$。",
+        [
+            sq("小灯泡正常发光时的电阻为多少？（Ω）", str(R_rated), 3, "number", unit="Ω"),
+            sq(
+                f"要使电压表示数由 ${U_low:g}\\text{{ V}}$ 调到 ${U_rated:g}\\text{{ V}}$，滑动变阻器接入电路的阻值应____（选填“变大”或“变小”）",
+                "变小|减小",
+                2,
+                "text",
+            ),
+            sq(
+                "实验中测得多组数据，发现小灯泡越亮时算出的电阻值越大，这是因为灯丝电阻随____升高而增大（选填“温度”或“电压”）",
+                "温度",
+                3,
+                "text",
+            ),
+        ],
+        f"（1）小灯泡正常发光时 $U_{{灯}}={U_rated:g}\\text{{ V}}$、$I={I_rated:.2f}\\text{{ A}}$，故 $R_{{灯}}=\\dfrac{{U}}{{I}}=\\dfrac{{{U_rated:g}}}{{{I_rated:.2f}}}={R_rated}\\ \\Omega$；（2）串联分压中要增大小灯泡两端电压，需减小滑动变阻器分压，故接入阻值应变小；（3）灯丝为金属导体，发光越亮温度越高，电阻随温度升高而增大，因此不能取不同亮度下电阻的平均值。",
+        tags=["科学探究", "科学思维"],
+        fig=_fig("circuit", U=U_src),
+    )
+
+
 # ---------------- JP-30 家庭电路、电磁波与电能 ----------------
 def _jp30_m(rng: random.Random):
     P, t, ans = rng.choice([(500, 2, 1.0), (1000, 2, 2.0), (2000, 3, 6.0), (1500, 2, 3.0)])
@@ -885,3 +917,4 @@ _EXP = [
 ]
 for _code, _fn in _EXP:
     TEMPLATES.append((_code, "medium", 1, 62, "experiment", "", _fn))
+TEMPLATES.append(("JP-29", "hard", 2, 55, "experiment", "", _jp29_exp_2))

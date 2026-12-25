@@ -1,4 +1,4 @@
-import { BookmarkPlus, Plus, Sparkles, Pencil, Trash2 } from 'lucide-react'
+import { BookmarkPlus, Bot, Check, Copy, Plus, Sparkles, Pencil, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { VectorFigure } from '../../components/FigureBox'
 import { MathText } from '../../components/MathText'
@@ -61,6 +61,14 @@ export function InnovationAndBankModal({
     sourceNodeCode: string
     savedId: number | null
   } | null>(null)
+  const [pendingInnJob, setPendingInnJob] = useState<{
+    id: number
+    target_agent_name: string
+    prompt: string
+    reqNode: KP
+    reqType: typeof innType
+  } | null>(null)
+  const [copiedInnPrompt, setCopiedInnPrompt] = useState(false)
   const genAbort = useRef<AbortController | null>(null)
   const genSeq = useRef(0)
 
@@ -69,8 +77,58 @@ export function InnovationAndBankModal({
     genAbort.current?.abort()
     genAbort.current = null
     setPreviewSnap(null)
+    setPendingInnJob(null)
     setActiveOp((cur) => (cur === 'generating' ? 'idle' : cur))
   }, [])
+
+  useEffect(() => {
+    if (!pendingInnJob) return
+    let alive = true
+    const timer = window.setInterval(async () => {
+      try {
+        const j = await api.getAgentJob(pendingInnJob.id)
+        if (!alive) return
+        if (j.status === 'completed' && j.result && (j.result as { item?: unknown }).item) {
+          const r = j.result as {
+            item: PaperItem
+            verified?: boolean
+            needs_teacher_review?: boolean
+            node_matched?: boolean
+            type_matched?: boolean
+            source_node_code?: string
+          }
+          setPreviewSnap({
+            item: r.item,
+            targetNodeId: pendingInnJob.reqNode.id,
+            targetNodeCode: pendingInnJob.reqNode.code,
+            targetNodeName: pendingInnJob.reqNode.name,
+            targetStage: stage,
+            targetSubject: subject,
+            requestedType: pendingInnJob.reqType,
+            verified: Boolean(r.verified ?? true),
+            needsReview: Boolean(r.needs_teacher_review ?? true),
+            isFallback: false,
+            fallbackReason: '',
+            verifyError: '',
+            nodeMatched: Boolean(r.node_matched ?? true),
+            typeMatched: Boolean(r.type_matched ?? true),
+            sourceNodeCode: r.source_node_code || pendingInnJob.reqNode.code,
+            savedId: null,
+          })
+          setPendingInnJob(null)
+          toast(`${j.claimed_by_agent || j.target_agent_name} 已生成并通过校验，请核对后存入校本题库`, 'success')
+        } else if (j.status === 'cancelled') {
+          setPendingInnJob(null)
+        }
+      } catch {
+        // ignore transient errors
+      }
+    }, 2500)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [pendingInnJob, stage, subject, toast])
 
   useEffect(() => () => genAbort.current?.abort(), [])
   useEffect(() => {
@@ -184,6 +242,18 @@ export function InnovationAndBankModal({
         controller.signal,
       )
       if (seq !== genSeq.current || controller.signal.aborted) return
+      if (res.agent_queued && res.agent_job) {
+        setPendingInnJob({
+          id: res.agent_job.id,
+          target_agent_name: res.agent_job.target_agent_name,
+          prompt: res.agent_job.prompt,
+          reqNode,
+          reqType,
+        })
+        window.dispatchEvent(new CustomEvent('lixi:agent-job-created'))
+        toast(`已派发给全局所选 Agent「${res.agent_job.target_agent_name}」合成创新题（任务 #${res.agent_job.id}），回写后将自动显示预览`, 'info')
+        return
+      }
       const item = res.item as unknown as PaperItem
       setPreviewSnap({
         item,
@@ -397,6 +467,44 @@ export function InnovationAndBankModal({
                       : '先预览核对考点、答案、配图与解析，再决定是否存入校本题库'}
               </span>
             </div>
+
+            {pendingInnJob && (
+              <div role="status" className="rounded-xl border border-teal-200 bg-teal-50/85 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-teal-950">
+                <div className="flex items-center gap-2">
+                  <Bot className="w-4 h-4 text-teal-700 shrink-0" />
+                  <span>
+                    已派发创新题合成任务 #{pendingInnJob.id} 给「{pendingInnJob.target_agent_name}」（免 API Key），Agent 提交后此处将自动加载预览。
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="glass"
+                    size="sm"
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(pendingInnJob.prompt).then(() => {
+                        setCopiedInnPrompt(true)
+                        window.setTimeout(() => setCopiedInnPrompt(false), 1600)
+                      })
+                    }}
+                  >
+                    {copiedInnPrompt ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    {copiedInnPrompt ? '已复制指令' : '复制任务指令'}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    type="button"
+                    onClick={async () => {
+                      await api.cancelAgentJob(pendingInnJob.id).catch(() => {})
+                      setPendingInnJob(null)
+                    }}
+                  >
+                    取消
+                  </Button>
+                </div>
+              </div>
+            )}
 
             {previewSnap && (() => {
               const { item: preview } = previewSnap

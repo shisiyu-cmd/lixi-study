@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "lixi-studio": {
+      "command": "python",
+      "args": ["agent-bridge/mcp_server.py"],
+      "env": {
+        "LIXI_API_URL": "http://127.0.0.1:8000",
+        "LIXI_AGENT_TOKEN": "<请粘贴在理析学情设置页签发的 lxag_... 令牌>",
+        "LIXI_AGENT_KIND": "gemini"
+      }
+    }
+  }
+}

@@ -34,6 +34,13 @@ from app.models.learning import Assignment, Paper, TeacherQuestionBankItem
 from app.schemas.schemas import StageType, SubjectType
 from app.core.rate_limit import ai_innovate_limiter
 from app.models.learning import AuditLog
+from app.services.agent_bridge import (
+    build_agent_prompt_for_job,
+    enqueue_agent_job,
+    has_active_agent_route,
+    selected_agent_info,
+    serialize_job,
+)
 from app.services.ai_variant import generate_innovative_question
 from app.services.audit import record_audit
 from app.services.diagrams import build_question_figure
@@ -420,6 +427,43 @@ def synthesize_innovative_question(
     if not node:
         raise HTTPException(404, "知识点不存在")
     _check_subject(db, ctx, node.subject)
+    if has_active_agent_route(db, tenant):
+        pref_agent, _, _ = selected_agent_info(tenant)
+        job = enqueue_agent_job(
+            db,
+            tenant=tenant,
+            created_by=user.id,
+            subject=node.subject,
+            job_type="innovate_question",
+            resource_kind="node",
+            resource_id=node.id,
+            payload={
+                "node_id": node.id,
+                "node_code": node.code,
+                "node_name": node.name,
+                "stage": node.stage,
+                "subject": node.subject,
+                "innovation_type": body.innovation_type,
+                "background_material": body.background_material.strip(),
+            },
+        )
+        job_out = serialize_job(job)
+        job_out["prompt"] = build_agent_prompt_for_job(job)
+        return {
+            "agent_queued": True,
+            "agent_job": job_out,
+            "provider": f"agent:{pref_agent}:queued",
+            "item": None,
+            "saved_id": None,
+            "verified": False,
+            "needs_teacher_review": True,
+            "is_fallback": False,
+            "fallback_reason": "",
+            "verify_error": "",
+            "node_matched": True,
+            "type_matched": True,
+            "source_node_code": node.code,
+        }
     from app.services.ai_providers import resolve_provider_runtime
 
     _, _, resolved_api_key, _ = resolve_provider_runtime(
@@ -652,6 +696,48 @@ def ai_pregrade_subjective_submission(
     assert_student_access(db, user, sub.student_id, tid, sub.exam.subject, write=True)
     if sub.status != "review_needed":
         raise HTTPException(409, "仅待复核试卷可以生成核验建议")
+    detail = _serialize_submission(sub)
+    if mode == "model" and has_active_agent_route(db, tenant):
+        if (sub.parser_provider or "").lower().startswith(("demo", "seed-demo")):
+            raise HTTPException(422, "演示答卷仅提供本地核验清单")
+        local_hints = review_hints(detail.questions, "checklist", tenant.vision_model, lambda: None)
+        prompts = []
+        for q in detail.questions:
+            if q.teacher_verified or q.appeal or q.question_type not in {
+                "essay", "essay_multi_part", "calculation", "manual", "experiment", "解答题", "计算题", "实验题"
+            }:
+                continue
+            ans = (q.student_answer_summary or "").strip()
+            steps = [h["name"] for h in q.rubric if h.get("name")]
+            if ans not in {"", "未作答", "空白"} and steps:
+                prompts.append({"id": q.id, "stem": q.stem_latex, "answer": ans, "steps": steps})
+        job_out = None
+        if prompts:
+            job = enqueue_agent_job(
+                db,
+                tenant=tenant,
+                created_by=user.id,
+                subject=sub.exam.subject,
+                job_type="review_hints",
+                resource_kind="submission",
+                resource_id=sub.id,
+                payload={
+                    "submission_id": sub.id,
+                    "exam_title": sub.exam.title,
+                    "questions": prompts,
+                },
+            )
+            job_out = serialize_job(job)
+            job_out["prompt"] = build_agent_prompt_for_job(job)
+        return {
+            "mode": "agent",
+            "agent_queued": bool(job_out),
+            "agent_job": job_out,
+            "pregraded_questions": len(local_hints),
+            "flagged_steps": sum(len(rows) for rows in local_hints.values()),
+            "suggestions": local_hints,
+            "submission": detail,
+        }
     if mode == "model":
         from app.services.ai_providers import resolve_provider_runtime
 
@@ -660,11 +746,10 @@ def ai_pregrade_subjective_submission(
             model_override=tenant.vision_model,
         )
         if not resolved_api_key:
-            raise HTTPException(422, "尚未配置模型，可使用本地核验清单")
+            raise HTTPException(422, "尚未配置模型，请在「账号与设置」接入 Agent 或使用本地核验清单")
         if (sub.parser_provider or "").lower().startswith(("demo", "seed-demo")):
             raise HTTPException(422, "演示答卷仅提供本地核验清单")
     # Never assign scores, replace Evidence or resolve appeals from this endpoint.
-    detail = _serialize_submission(sub)
     suggestions = review_hints(
         detail.questions,
         mode,

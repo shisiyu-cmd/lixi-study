@@ -12,8 +12,14 @@ from app.api.deps import get_active_teacher_tenant, owner
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.models.entities import Tenant, TenantMembership
-from app.models.learning import Quota
+from app.models.learning import AgentToken, Quota
 from app.schemas.schemas import TenantAISettingsUpdate
+from app.services.agent_bridge import (
+    detect_local_agent_clis,
+    has_active_agent_route,
+    selected_agent_info,
+    serialize_token,
+)
 from app.services.ai_providers import (
     fetch_available_models,
     resolve_provider_runtime,
@@ -46,6 +52,8 @@ def get_ai_settings(
         model_override=tenant.vision_model,
     )
     return {
+        "ai_execution_mode": tenant.ai_execution_mode or "agent_first",
+        "preferred_agent": tenant.preferred_agent or "antigravity",
         "calls": usage.calls if usage else 0,
         "pages": usage.pages if usage else 0,
         "limit": settings.VISION_MONTHLY_LIMIT,
@@ -105,10 +113,39 @@ def update_ai_settings(
 @router.post("/system/test-vision")
 def test_vision(
     payload: TenantAISettingsUpdate | None = Body(default=None),
+    force_api: bool = False,
     db: Session = Depends(get_db),
     ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
 ):
     tenant, _ = owner(ctx)
+    if not force_api and payload is None and has_active_agent_route(db, tenant):
+        pref_id, pref_name, mode = selected_agent_info(tenant)
+        active_tokens = (
+            db.query(AgentToken)
+            .filter(AgentToken.tenant_id == tenant.id, AgentToken.revoked.is_(False))
+            .all()
+        )
+        matching = [serialize_token(t) for t in active_tokens if pref_id == "any" or t.agent_kind == pref_id]
+        online = [t for t in matching if t["online"]]
+        clis = detect_local_agent_clis()
+        cli_ready = bool(clis.get(pref_id))
+        if online:
+            return {
+                "ok": True,
+                "mode": "agent",
+                "message": f"所选 Agent「{pref_name}」已在线连接（活跃令牌 {len(online)} 个），全站 7 项 AI 调用均自动走该 Agent（免 API Key）。",
+            }
+        if matching or cli_ready:
+            return {
+                "ok": True,
+                "mode": "agent",
+                "message": f"所选 Agent「{pref_name}」已启用（已签发令牌 {len(matching)} 个），全站 AI 任务将自动派发到该 Agent 队列并等待其通过 MCP/HTTP 回写。",
+            }
+        return {
+            "ok": False,
+            "mode": "agent",
+            "message": f"当前为「{mode}」模式（目标 Agent：{pref_name}），尚未签发该 Agent 令牌，请点击上方「签发 Agent 令牌」完成接入。",
+        }
     base_override = tenant.vision_base_url
     model_override = tenant.vision_model
     if payload is not None:

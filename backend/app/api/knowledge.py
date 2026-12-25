@@ -8,12 +8,19 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_active_teacher_tenant
+from app.api.deps import check_subject, get_active_teacher_tenant
 from app.core.database import get_db
 from app.schemas.schemas import KnowledgeGraphOut, KnowledgeNodeOut
 from app.seeds.knowledge_graph import SUBJECT_ERROR_TYPES
 from app.models.entities import KnowledgeEdge, KnowledgeNode
 from app.models.learning import KnowledgeCard
+from app.services.agent_bridge import (
+    build_agent_prompt_for_job,
+    enqueue_agent_job,
+    has_active_agent_route,
+    selected_agent_info,
+    serialize_job,
+)
 from app.services.distiller import distill_textbook_section
 from app.services.knowledge_extras import list_experiments
 from app.services.tiered_bank import available_tiers_for_code
@@ -51,9 +58,44 @@ def distill_knowledge(
     ctx=Depends(get_active_teacher_tenant),
     db: Session = Depends(get_db),
 ):
+    tenant, member = ctx
     node = db.get(KnowledgeNode, body.node_id)
     if not node:
         raise HTTPException(404, "知识点不存在")
+    check_subject(db, member, node.subject)
+    if not body.offline_only and has_active_agent_route(db, tenant):
+        pref_agent, _, _ = selected_agent_info(tenant)
+        job = enqueue_agent_job(
+            db,
+            tenant=tenant,
+            created_by=member.user_id,
+            subject=node.subject,
+            job_type="distill_card",
+            resource_kind="node",
+            resource_id=node.id,
+            payload={
+                "node_id": node.id,
+                "node_code": node.code,
+                "node_name": node.name,
+                "stage": node.stage,
+                "subject": node.subject,
+                "textbook_book": body.textbook_book.strip(),
+                "section_title": body.section_title.strip(),
+                "raw_text": body.raw_text.strip()[:6000],
+            },
+        )
+        job_out = serialize_job(job)
+        job_out["prompt"] = build_agent_prompt_for_job(job)
+        return {
+            "node_id": node.id,
+            "code": node.code,
+            "name": node.name,
+            "textbook_book": body.textbook_book.strip(),
+            "section_title": body.section_title.strip(),
+            "provider": f"agent:{pref_agent}:queued",
+            "agent_queued": True,
+            "agent_job": job_out,
+        }
     return distill_textbook_section(
         db,
         node,

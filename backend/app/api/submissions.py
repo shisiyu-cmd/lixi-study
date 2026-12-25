@@ -28,6 +28,11 @@ from app.models.entities import (
 )
 from app.models.learning import Evidence, Event, Share
 from app.schemas.schemas import SubmissionListItem, SubmissionOut, SubmissionReviewRequest
+from app.services.agent_bridge import (
+    enqueue_agent_job,
+    has_active_agent_route,
+    selected_agent_info,
+)
 from app.services.audit import record_audit
 from app.services.diagnosis.engine import recompute_student_mastery
 from app.services.parser.vision_parser import PageLimitError, preprocess_uploaded_files
@@ -50,13 +55,16 @@ def upload_and_parse_exam(
     db: Session = Depends(get_db),
 ):
     student, role_used = assert_student_access(db, user, student_id, x_tenant_id, subject, write=True)
+    tenant = db.query(Tenant).filter(Tenant.id == student.tenant_id).first()
+    use_agent = (not demo_mode) and has_active_agent_route(db, tenant)
     if demo_mode and (files or role_used == "student" or get_settings().APP_ENV != "development"):
         raise HTTPException(422, "演示模式仅限本地无图体验")
-    if not demo_mode and (not files or not get_settings().VISION_API_KEY.strip()):
+    if not demo_mode and not files:
         raise HTTPException(422, "请上传试卷并在服务端配置视觉识别，或明确选择演示模式")
+    if not demo_mode and not use_agent and not get_settings().VISION_API_KEY.strip():
+        raise HTTPException(422, "请上传试卷并在「账号与设置」接入 Agent 或配置视觉识别，或明确选择演示模式")
     if len(files) > 20 or sum(f.size or 0 for f in files) > 50 * 1024**2:
         raise HTTPException(413, "每次最多上传 20 个文件、共 50 MB")
-    tenant = db.query(Tenant).filter(Tenant.id == student.tenant_id).first()
 
     parsed_date = date.today()
     if exam_date_str:
@@ -119,82 +127,142 @@ def upload_and_parse_exam(
         )
         node_by_code = {n.code: n for n in kg_nodes}
 
-        if not demo_mode:
-            reserve_vision(db, student.tenant_id, len(processed_images))
-        parsed = _parse_or_error(
-            image_paths=processed_images,
-            stage=student.stage,
-            subject=subject,
-            knowledge_nodes=kg_nodes,
-            exam_title=title.strip(),
-            expected_total_score=total_score,
-            base_url_override=tenant.vision_base_url if tenant else None,
-            model_override=tenant.vision_model if tenant else None,
-            force_demo=demo_mode,
-        )
-        require_complete_scan(parsed, demo_mode)
+        if use_agent and tenant is not None:
+            pref_agent, pref_name, _ = selected_agent_info(tenant)
+            from app.services.image_tools import erase_handwriting_file
 
-        exam = Exam(
-            tenant_id=student.tenant_id,
-            classroom_id=student.classroom_id,
-            title=title.strip(),
-            stage=student.stage,
-            subject=subject,
-            source_mode="free_photo",
-            exam_date=parsed_date,
-            total_score=parsed.total_max,
-            created_by=user.id,
-        )
-        db.add(exam)
-        db.flush()
-
-        submission = ExamSubmission(
-            tenant_id=student.tenant_id,
-            exam_id=exam.id,
-            student_id=student.id,
-            uploaded_by=user.id,
-            uploader_role=role_used,
-            status="review_needed",
-            raw_images=rel_image_urls,
-            total_obtained=sum(q.obtained_score for q in parsed.questions),
-            total_max=sum(q.max_score for q in parsed.questions),
-            ai_summary=parsed.summary,
-            parser_provider=parsed.parser_provider,
-        )
-        db.add(submission)
-        db.flush()
-
-        for q in parsed.questions:
-            qr = QuestionRecord(
-                submission_id=submission.id,
-                order_index=q.order_index,
-                question_no=q.question_no,
-                question_type=q.question_type,
-                stem_latex=q.stem_latex,
-                figure_desc=q.figure_desc,
-                student_answer_summary=q.student_answer_summary,
-                max_score=q.max_score,
-                obtained_score=q.obtained_score,
-                is_correct=q.is_correct,
-                error_type=q.error_type,
-                ai_analysis=q.ai_analysis,
-                confidence=q.confidence,
-                teacher_verified=False,
+            for p in processed_images:
+                try:
+                    erase_handwriting_file(p, p.with_name(p.stem + "_clean.jpg"))
+                except Exception:
+                    pass
+            exam = Exam(
+                tenant_id=student.tenant_id,
+                classroom_id=student.classroom_id,
+                title=title.strip(),
+                stage=student.stage,
+                subject=subject,
+                source_mode="free_photo",
+                exam_date=parsed_date,
+                total_score=total_score,
+                created_by=user.id,
             )
-            db.add(qr)
+            db.add(exam)
             db.flush()
-            if q.rubric or q.box or q.red_score is not None:
-                db.add(Evidence(question_id=qr.id, hits=q.rubric, box=q.box, page=q.page, red_score=q.red_score))
-            valid_link_nodes = [node_by_code[c] for c in dict.fromkeys(q.knowledge_codes) if c in node_by_code]
-            link_weights = (
-                [1.0] if len(valid_link_nodes) == 1
-                else [0.7, 0.3] if len(valid_link_nodes) == 2
-                else [0.6] + [round(0.4 / max(1, len(valid_link_nodes) - 1), 3)] * (len(valid_link_nodes) - 1)
+            submission = ExamSubmission(
+                tenant_id=student.tenant_id,
+                exam_id=exam.id,
+                student_id=student.id,
+                uploaded_by=user.id,
+                uploader_role=role_used,
+                status="pending_agent",
+                raw_images=rel_image_urls,
+                total_obtained=0.0,
+                total_max=total_score,
+                ai_summary=f"已按全局设置自动派发给 {pref_name} 识图批改，完成后将进入待复核队列。",
+                parser_provider=f"agent:{pref_agent}:pending",
             )
-            for node, lw in zip(valid_link_nodes, link_weights):
-                db.add(QuestionKnowledgeLink(question_record_id=qr.id, knowledge_node_id=node.id, weight=lw))
+            db.add(submission)
+            db.flush()
+            enqueue_agent_job(
+                db,
+                tenant=tenant,
+                created_by=user.id,
+                subject=subject,
+                job_type="grade_submission",
+                resource_kind="submission",
+                resource_id=submission.id,
+                payload={
+                    "submission_id": submission.id,
+                    "exam_id": exam.id,
+                    "exam_title": title.strip(),
+                    "stage": student.stage,
+                    "subject": subject,
+                    "expected_total_score": total_score,
+                    "raw_images": rel_image_urls,
+                    "local_image_paths": [str(p) for p in processed_images],
+                    "knowledge_nodes": [{"code": n.code, "name": n.name} for n in kg_nodes],
+                },
+                commit=False,
+            )
+            db.commit()
+        else:
+            if not demo_mode:
+                reserve_vision(db, student.tenant_id, len(processed_images))
+            parsed = _parse_or_error(
+                image_paths=processed_images,
+                stage=student.stage,
+                subject=subject,
+                knowledge_nodes=kg_nodes,
+                exam_title=title.strip(),
+                expected_total_score=total_score,
+                base_url_override=tenant.vision_base_url if tenant else None,
+                model_override=tenant.vision_model if tenant else None,
+                force_demo=demo_mode,
+            )
+            require_complete_scan(parsed, demo_mode)
 
-        db.commit()
+            exam = Exam(
+                tenant_id=student.tenant_id,
+                classroom_id=student.classroom_id,
+                title=title.strip(),
+                stage=student.stage,
+                subject=subject,
+                source_mode="free_photo",
+                exam_date=parsed_date,
+                total_score=parsed.total_max,
+                created_by=user.id,
+            )
+            db.add(exam)
+            db.flush()
+
+            submission = ExamSubmission(
+                tenant_id=student.tenant_id,
+                exam_id=exam.id,
+                student_id=student.id,
+                uploaded_by=user.id,
+                uploader_role=role_used,
+                status="review_needed",
+                raw_images=rel_image_urls,
+                total_obtained=sum(q.obtained_score for q in parsed.questions),
+                total_max=sum(q.max_score for q in parsed.questions),
+                ai_summary=parsed.summary,
+                parser_provider=parsed.parser_provider,
+            )
+            db.add(submission)
+            db.flush()
+
+            for q in parsed.questions:
+                qr = QuestionRecord(
+                    submission_id=submission.id,
+                    order_index=q.order_index,
+                    question_no=q.question_no,
+                    question_type=q.question_type,
+                    stem_latex=q.stem_latex,
+                    figure_desc=q.figure_desc,
+                    student_answer_summary=q.student_answer_summary,
+                    max_score=q.max_score,
+                    obtained_score=q.obtained_score,
+                    is_correct=q.is_correct,
+                    error_type=q.error_type,
+                    ai_analysis=q.ai_analysis,
+                    confidence=q.confidence,
+                    teacher_verified=False,
+                )
+                db.add(qr)
+                db.flush()
+                if q.rubric or q.box or q.red_score is not None:
+                    db.add(Evidence(question_id=qr.id, hits=q.rubric, box=q.box, page=q.page, red_score=q.red_score))
+                valid_link_nodes = [node_by_code[c] for c in dict.fromkeys(q.knowledge_codes) if c in node_by_code]
+                link_weights = (
+                    [1.0] if len(valid_link_nodes) == 1
+                    else [0.7, 0.3] if len(valid_link_nodes) == 2
+                    else [0.6] + [round(0.4 / max(1, len(valid_link_nodes) - 1), 3)] * (len(valid_link_nodes) - 1)
+                )
+                for node, lw in zip(valid_link_nodes, link_weights):
+                    db.add(QuestionKnowledgeLink(question_record_id=qr.id, knowledge_node_id=node.id, weight=lw))
+
+            db.commit()
     except Exception:
         db.rollback()
         shutil.rmtree(batch_root, ignore_errors=True)
@@ -342,6 +410,8 @@ def review_submission(
     student, role = assert_student_access(db, user, sub.student_id, x_tenant_id, sub.exam.subject, write=True)
     if role != "teacher":
         raise HTTPException(403, "仅任课老师可复核分数")
+    if sub.status == "pending_agent" and not sub.questions:
+        raise HTTPException(409, "等待所选 Agent 完成识图批改后才可复核确认")
     q_map = {q.id: q for q in sub.questions}
 
     ids = {q.id for q in payload.questions}

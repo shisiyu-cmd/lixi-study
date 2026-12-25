@@ -45,6 +45,7 @@ def _candidate_question_bank_templates(
     rng,
     seen: set[str],
     allow_basic_structured: bool = False,
+    question_kind: str | None = None,
 ) -> list:
     """Return all eligible Phase-2 structured templates for ``code`` ordered by best tier fit.
 
@@ -52,7 +53,9 @@ def _candidate_question_bank_templates(
     so the basic tier still uses foundational BANK variants first.
     """
     title = section_title or ""
-    if not allow_basic_structured and band > 72 and not any(word in title for word in ("多项选择", "多选", "实验")):
+    is_explicit_special = question_kind in ("multi_choice", "experiment")
+    is_title_special = question_kind is None and any(word in title for word in ("多项选择", "多选", "实验"))
+    if not allow_basic_structured and band > 72 and not (is_explicit_special or is_title_special):
         return []
     pool = question_bank_templates().get(code, [])
     if not pool:
@@ -63,6 +66,27 @@ def _candidate_question_bank_templates(
         items = list(items)
         rng.shuffle(items)  # Stable sort below only randomizes ties within the same tier.
         return sorted(items, key=lambda t: t.tier != tier_pref)
+
+    if question_kind == "multi_choice":
+        return tier_sorted([t for t in pool if t.question_style == "multi_choice"])
+    if question_kind == "experiment":
+        return tier_sorted([t for t in pool if t.question_style == "experiment"])
+    if question_kind == "essay_multi_part":
+        mp = [t for t in pool if t.question_style == "essay_multi_part"]
+        num = [t for t in pool if t.question_style in ("number", "calculation")]
+        return tier_sorted(mp) + tier_sorted(num)
+    if question_kind == "single_choice":
+        eligible = [t for t in pool if t.question_style in ("number", "calculation")]
+        eligible.extend(
+            t for t in pool if t.question_style == "single_choice"
+            and getattr(getattr(t.generator, "__self__", None), "stem", None) not in seen
+        )
+        return tier_sorted(eligible)
+    if question_kind == "blank":
+        out = tier_sorted([t for t in pool if t.question_style in ("number", "calculation")])
+        if allow_text:
+            out.extend(tier_sorted([t for t in pool if t.question_style == "text"]))
+        return out
 
     if slot_kind == "choice":
         if "多项选择" in title or "多选" in title:
@@ -109,31 +133,180 @@ def _mixed_chemistry_problem(code, title, position):
             or code.startswith("JC-") and "定量计算" in title and "实验" in title and position == 2)
 
 
-def ensure_section_slots(selection, pool, section_specs):
-    """Swap planned nodes so blueprint experiment / multi-choice sections are backed by real templates."""
-    if not section_specs:
-        return selection
-    flat: list[tuple[str, str]] = []
+def _flatten_section_slots(section_specs: list[dict]) -> list[tuple[str, str, str | None]]:
+    from app.services.paper_plan.contracts import LEGACY_SLOT_KIND_ALIASES
+
+    flat: list[tuple[str, str, str | None]] = []
     for sec in section_specs:
         title = str(sec.get("title", ""))
-        slot = str(sec.get("slot", "choice"))
+        raw_slot = str(sec.get("slot", "choice"))
+        if raw_slot in LEGACY_SLOT_KIND_ALIASES:
+            slot, alias_qk = LEGACY_SLOT_KIND_ALIASES[raw_slot]
+        else:
+            slot, alias_qk = raw_slot, None
         count = int(sec.get("count", len(sec.get("points") or []) or 1))
-        flat.extend([(slot, title)] * count)
+        per_slot_qks = sec.get("slot_question_kinds") or []
+        sec_qk = sec.get("question_kind") or alias_qk
+        for j in range(count):
+            qk = per_slot_qks[j] if j < len(per_slot_qks) and per_slot_qks[j] else sec_qk
+            flat.append((slot, title, qk))
+    return flat
+
+
+def ensure_section_slots(
+    selection,
+    pool,
+    section_specs,
+    *,
+    innovation_only: bool = False,
+    stage: str | None = None,
+    subject: str | None = None,
+    locked_indices: set[int] | None = None,
+):
+    """Swap planned nodes so blueprint experiment / multi-choice / innovation sections are backed by real templates."""
+    if not section_specs:
+        return selection
+    from app.services.paper_plan.contracts import infer_question_kind
+    from app.services.paper_plan.validate import compatible_innovation_codes, compatible_innovation_count
+
+    flat = _flatten_section_slots(section_specs)
     sel = list(selection)
+    locked = set(locked_indices or ())
+
+    # For innovation_only blueprints, assign slots using MRV (most constrained slot type first)
+    # strictly within the authorized pool so every slot has a genuine slot-compatible innovation item.
+    if innovation_only and stage and subject:
+        from collections import Counter
+
+        used_codes: set[str] = set()
+        inn_slot_usage: Counter[tuple[str, str, str]] = Counter()
+        slot_qks: list[str] = []
+        for idx, (slot, title, explicit_qk) in enumerate(flat[: len(sel)]):
+            node, _ = sel[idx]
+            sec_pos = sum(1 for s, t, _ in flat[:idx] if s == slot and t == title)
+            qk = explicit_qk or infer_question_kind(slot, title, code=node.code, section_pos=sec_pos)
+            slot_qks.append(qk)
+            if idx in locked:
+                used_codes.add(node.code)
+                inn_slot_usage[(node.code, slot, qk)] += 1
+
+        unlocked_order = sorted(
+            [i for i in range(min(len(flat), len(sel))) if i not in locked],
+            key=lambda i: (
+                len([
+                    n for n in pool
+                    if n.code in compatible_innovation_codes(stage, subject, flat[i][0], slot_qks[i], innovation_only=True)
+                ]),
+                i,
+            ),
+        )
+        for idx in unlocked_order:
+            slot, title, _ = flat[idx]
+            qk = slot_qks[idx]
+            node, band = sel[idx]
+            compat_codes = compatible_innovation_codes(stage, subject, slot, qk, innovation_only=True)
+            candidates = [
+                n
+                for n in pool
+                if n.code in compat_codes
+                and compatible_innovation_count(stage, subject, n.code, slot, qk, innovation_only=True)
+                > inn_slot_usage[(n.code, slot, qk)]
+            ]
+            if not candidates:
+                raise ValueError(
+                    f"第 {idx + 1} 题（{title or qk}）在当前教材范围内缺少兼容的创新题母题，请扩大教材范围或改用普通组卷"
+                )
+            chosen = min(
+                candidates,
+                key=lambda n: (
+                    n.code in used_codes,
+                    n.code != node.code,
+                    getattr(n, "module", "") != getattr(node, "module", ""),
+                    book_of(n),
+                    getattr(n, "difficulty", 3),
+                    n.code,
+                ),
+            )
+            sel[idx] = (chosen, band)
+            used_codes.add(chosen.code)
+            inn_slot_usage[(chosen.code, slot, qk)] += 1
+
+        # Re-order unlocked contiguous same-(slot, title, qk) groups strictly low->high book
+        subkeys = [(flat[k][0], flat[k][1], slot_qks[k]) for k in range(min(len(flat), len(sel)))]
+        i = 0
+        while i < len(subkeys):
+            key = subkeys[i]
+            j = i + 1
+            while j < len(subkeys) and subkeys[j] == key:
+                j += 1
+            free_idxs = [k for k in range(i, j) if k not in locked]
+            if len(free_idxs) > 1:
+                sec_nodes = sorted((sel[k][0] for k in free_idxs), key=node_progression_key)
+                sec_bands = sorted((sel[k][1] for k in free_idxs), reverse=True)
+                for k, (nd, bd) in zip(free_idxs, zip(sec_nodes, sec_bands)):
+                    sel[k] = (nd, bd)
+            i = j
+        return sel
+
     used = {n.code for n, _ in sel}
     reserved: set[tuple[str, str]] = set()
     lab_index = 0
     essay_index = 0
-    for idx, (slot, title) in enumerate(flat[:len(sel)]):
+    resolved_qks: list[str] = []
+    for idx, (slot, title, explicit_qk) in enumerate(flat[: len(sel)]):
         node, band = sel[idx]
+        sec_pos = sum(1 for s, t, _ in flat[:idx] if s == slot and t == title)
+        qk = explicit_qk or infer_question_kind(slot, title, code=node.code, section_pos=sec_pos)
+        resolved_qks.append(qk)
+        if idx in locked:
+            reserved.add((qk, node.code))
+            continue
         preferred = ()
-        if slot == "essay" and _mixed_chemistry_problem(node.code, title, flat[:idx].count((slot, title))):
+        if explicit_qk is not None:
+            if explicit_qk == "experiment":
+                want = "experiment"
+                if node.code.startswith("SP-"):
+                    preferred = (
+                        ("SP-01", "SP-03", "SP-04", "SP-07", "SP-08", "SP-24")
+                        if lab_index % 2 == 0
+                        else ("SP-10", "SP-28", "SP-14")
+                    )
+                    lab_index += 1
+            elif explicit_qk == "multi_choice":
+                want = "multi_choice"
+            elif explicit_qk == "essay_multi_part":
+                if slot == "essay" and _mixed_chemistry_problem(node.code, title, sec_pos):
+                    want = "essay_multi_part"
+                    preferred = (
+                        ("SC-06", "SC-07", "SC-18")
+                        if node.code.startswith("SC-")
+                        else (
+                            "JC-01", "JC-02", "JC-03", "JC-06", "JC-07", "JC-08", "JC-14",
+                            "JC-15", "JC-16", "JC-18", "JC-21", "JC-22",
+                        )
+                    )
+                elif node.code.startswith(("JP-", "JB-", "SB-", "JC-", "SC-")):
+                    want = "essay_multi_part"
+                elif node.code.startswith(("SM-", "SP-")):
+                    want = "essay_multi_part"
+                    groups = (
+                        (("SM-08", "SM-10"), ("SM-13",), ("SM-38",), ("SM-16", "SM-30"), ("SM-05", "SM-06", "SM-40"))
+                        if node.code.startswith("SM-")
+                        else (("SP-01", "SP-04"), ("SP-23", "SP-10"), ("SP-11", "SP-13"))
+                    )
+                    preferred = groups[essay_index % len(groups)]
+                    essay_index += 1
+                else:
+                    continue
+            else:
+                continue
+        elif slot == "essay" and _mixed_chemistry_problem(node.code, title, sec_pos):
             want = "essay_multi_part"
             preferred = ("SC-06", "SC-07", "SC-18") if node.code.startswith("SC-") else (
                 "JC-01", "JC-02", "JC-03", "JC-06", "JC-07", "JC-08", "JC-14",
                 "JC-15", "JC-16", "JC-18", "JC-21", "JC-22",
             )
-        elif slot in ("blank", "essay") and "实验" in title:
+        elif slot in ("blank", "essay") and "实验" in title and "实验设计" not in title:
             want = "experiment"
             if node.code.startswith("SP-"):
                 preferred = (("SP-01", "SP-03", "SP-04", "SP-07", "SP-08", "SP-24")
@@ -165,8 +338,9 @@ def ensure_section_slots(selection, pool, section_specs):
             eligible = {n.code for n in candidates if not preferred or n.code in preferred}
             available = [
                 j for j, (other, _) in enumerate(sel[:idx + 1])
-                if other.code in eligible and (want, other.code) not in reserved
+                if j not in locked and other.code in eligible and (want, other.code) not in reserved
                 and (j == idx or (flat[j][0] in ("choice", "blank")
+                     and resolved_qks[j] not in ("experiment", "multi_choice")
                      and not any(w in flat[j][1] for w in ("实验", "多项选择", "多选"))))
             ]
             if available:
@@ -188,14 +362,18 @@ def ensure_section_slots(selection, pool, section_specs):
         used.add(chosen.code)
         reserved.add((want, chosen.code))
 
-    # Re-order nodes within every contiguous section (preserving mixed-chemistry sub-groups)
+    # Re-order nodes within every contiguous section (preserving mixed-chemistry sub-groups & explicit question_kind)
     # strictly from low-grade/earlier-book to high-grade/later-book, while keeping monotonically
     # decreasing bands (increasing difficulty).
     subkeys = [
         (
             flat[k][0],
             flat[k][1],
-            flat[k][0] == "essay" and _mixed_chemistry_problem(sel[k][0].code, flat[k][1], flat[:k].count(flat[k])),
+            resolved_qks[k],
+            flat[k][0] == "essay"
+            and _mixed_chemistry_problem(
+                sel[k][0].code, flat[k][1], sum(1 for s, t, _ in flat[:k] if s == flat[k][0] and t == flat[k][1])
+            ),
         )
         for k in range(min(len(flat), len(sel)))
     ]
@@ -205,11 +383,12 @@ def ensure_section_slots(selection, pool, section_specs):
         j = i + 1
         while j < len(subkeys) and subkeys[j] == key:
             j += 1
-        sec_nodes = [sel[k][0] for k in range(i, j)]
-        sec_bands = sorted((sel[k][1] for k in range(i, j)), reverse=True)
-        sec_nodes.sort(key=node_progression_key)
-        for offset, (nd, bd) in enumerate(zip(sec_nodes, sec_bands)):
-            sel[i + offset] = (nd, bd)
+        free_idxs = [k for k in range(i, j) if k not in locked]
+        if len(free_idxs) > 1:
+            sec_nodes = sorted((sel[k][0] for k in free_idxs), key=node_progression_key)
+            sec_bands = sorted((sel[k][1] for k in free_idxs), reverse=True)
+            for k, (nd, bd) in zip(free_idxs, zip(sec_nodes, sec_bands)):
+                sel[k] = (nd, bd)
         i = j
     return sel
 
@@ -220,21 +399,29 @@ def order_selection_by_slots(selection, slots: list[str] | None = None, section_
     if not sel:
         return sel
     if section_specs:
-        groups: list[tuple[str, str]] = []
-        for sec in section_specs:
-            title = str(sec.get("title", ""))
-            slot = str(sec.get("slot", "choice"))
-            count = int(sec.get("count", len(sec.get("points") or []) or 1))
-            groups.extend([(slot, title)] * count)
-        base_keys = groups[: len(sel)]
+        from app.services.paper_plan.contracts import infer_question_kind
+
+        flat = _flatten_section_slots(section_specs)
+        base_keys = flat[: len(sel)]
         if len(base_keys) < len(sel):
-            base_keys.extend([("default", "")] * (len(sel) - len(base_keys)))
+            base_keys.extend([("default", "", None)] * (len(sel) - len(base_keys)))
         keys = [
             (
                 base_keys[k][0],
                 base_keys[k][1],
+                base_keys[k][2]
+                or infer_question_kind(
+                    base_keys[k][0],
+                    base_keys[k][1],
+                    code=sel[k][0].code,
+                    section_pos=sum(1 for s, t, _ in base_keys[:k] if s == base_keys[k][0] and t == base_keys[k][1]),
+                ),
                 base_keys[k][0] == "essay"
-                and _mixed_chemistry_problem(sel[k][0].code, base_keys[k][1], base_keys[:k].count(base_keys[k])),
+                and _mixed_chemistry_problem(
+                    sel[k][0].code,
+                    base_keys[k][1],
+                    sum(1 for s, t, _ in base_keys[:k] if s == base_keys[k][0] and t == base_keys[k][1]),
+                ),
             )
             for k in range(len(sel))
         ]
@@ -965,6 +1152,8 @@ def plan(
     *,
     preferred_codes: set[str] | None = None,
     plan_seed: int = 0,
+    module_quota_mode: str = "count",
+    slot_points: list[int] | None = None,
 ):
     """
     Pedagogically ordered exam planner:
@@ -1043,14 +1232,28 @@ def plan(
         active_mods = {m: w for m, w in module_weights.items() if m in by_mod and w > 0}
         if active_mods:
             w_sum = sum(active_mods.values())
-            raw_q = {m: count * w / w_sum for m, w in active_mods.items()}
-            quotas = {m: int(v) for m, v in raw_q.items()}
-            rem = count - sum(quotas.values())
-            for m in sorted(active_mods, key=lambda k: raw_q[k] - quotas[k], reverse=True):
-                if rem <= 0:
-                    break
-                quotas[m] += 1
-                rem -= 1
+            if module_quota_mode == "score" and slot_points and len(slot_points) >= count:
+                pts_list = sorted((int(p) for p in slot_points[:count]), reverse=True)
+                total_pts = max(1, sum(pts_list))
+                target_pts = {m: total_pts * w / w_sum for m, w in active_mods.items()}
+                assigned_pts = {m: 0.0 for m in active_mods}
+                quotas = {m: 0 for m in active_mods}
+                for pt in pts_list:
+                    pick_m = max(
+                        active_mods,
+                        key=lambda k: (target_pts[k] - assigned_pts[k], active_mods[k]),
+                    )
+                    quotas[pick_m] += 1
+                    assigned_pts[pick_m] += pt
+            else:
+                raw_q = {m: count * w / w_sum for m, w in active_mods.items()}
+                quotas = {m: int(v) for m, v in raw_q.items()}
+                rem = count - sum(quotas.values())
+                for m in sorted(active_mods, key=lambda k: raw_q[k] - quotas[k], reverse=True):
+                    if rem <= 0:
+                        break
+                    quotas[m] += 1
+                    rem -= 1
             used_ids: set[int] = set()
             for m, q_cnt in quotas.items():
                 pool_m = by_mod[m]
@@ -1217,6 +1420,7 @@ def generate(
     choice,
     *,
     slots: list[str] | None = None,
+    slot_question_kinds: list[str | None] | None = None,
     total_score: float | None = None,
     section_specs: list[dict] | None = None,
     duration_min: int | None = None,
@@ -1226,6 +1430,8 @@ def generate(
     allow_basic_structured: bool = False,
     accept_stem: Callable[[str], bool] | None = None,
 ):
+    from app.services.paper_plan.contracts import LEGACY_SLOT_KIND_ALIASES
+
     seen = {_stem_key(s) for s in (exclude_stems or ()) if str(s).strip()}
     raw_seen = {str(s).strip() for s in (exclude_stems or ()) if str(s).strip()}
 
@@ -1235,28 +1441,50 @@ def generate(
     result = []
     rng = random.Random()
 
-    explicit_sections: list[tuple[str, str, str, int | None]] = []
+    explicit_sections: list[tuple[str, str, str, int | None, str | None]] = []
     if section_specs:
         for sec in section_specs:
             sec_title = str(sec.get("title", ""))
             sec_note = str(sec.get("note", ""))
-            sec_slot = str(sec.get("slot", "choice"))
+            raw_sec_slot = str(sec.get("slot", "choice"))
+            if raw_sec_slot in LEGACY_SLOT_KIND_ALIASES:
+                sec_slot, alias_qk = LEGACY_SLOT_KIND_ALIASES[raw_sec_slot]
+            else:
+                sec_slot, alias_qk = raw_sec_slot, None
             sec_pts = sec.get("points") or []
             sec_cnt = int(sec.get("count", len(sec_pts) or 1))
+            per_slot_qks = sec.get("slot_question_kinds") or []
+            sec_qk = sec.get("question_kind") or alias_qk
             for j in range(sec_cnt):
                 pt = int(sec_pts[j]) if j < len(sec_pts) else None
-                explicit_sections.append((sec_slot, sec_title, sec_note, pt))
+                qk = per_slot_qks[j] if j < len(per_slot_qks) and per_slot_qks[j] else sec_qk
+                explicit_sections.append((sec_slot, sec_title, sec_note, pt, qk))
 
     if explicit_sections and len(explicit_sections) >= len(nodes):
         effective_slots = [x[0] for x in explicit_sections[: len(nodes)]]
+        effective_qks = [x[4] for x in explicit_sections[: len(nodes)]]
         allocated = [x[3] for x in explicit_sections[: len(nodes)]]
         if any(p is None for p in allocated):
             allocated = _allocate_points(effective_slots, total_score or 100)
     else:
-        effective_slots = list(slots) if slots else [("choice" if choice else "blank") for _ in nodes]
-        if len(effective_slots) < len(nodes):
-            effective_slots.extend(["choice" if choice else "blank"] * (len(nodes) - len(effective_slots)))
+        raw_slots = list(slots) if slots else [("choice" if choice else "blank") for _ in nodes]
+        if len(raw_slots) < len(nodes):
+            raw_slots.extend(["choice" if choice else "blank"] * (len(nodes) - len(raw_slots)))
+        effective_slots = []
+        effective_qks = []
+        for rs in raw_slots[: len(nodes)]:
+            if rs in LEGACY_SLOT_KIND_ALIASES:
+                sk, alias_qk = LEGACY_SLOT_KIND_ALIASES[rs]
+                effective_slots.append(sk)
+                effective_qks.append(alias_qk)
+            else:
+                effective_slots.append(rs)
+                effective_qks.append(None)
         allocated = _allocate_points(effective_slots[: len(nodes)], total_score) if (slots and total_score) else None
+    if slot_question_kinds:
+        for i_qk, qk_val in enumerate(slot_question_kinds[: len(nodes)]):
+            if qk_val is not None:
+                effective_qks[i_qk] = qk_val
     if explicit_points and len(explicit_points) >= len(nodes):
         allocated = [int(p) for p in explicit_points[: len(nodes)]]
 
@@ -1271,6 +1499,7 @@ def generate(
     for idx, candidate in enumerate(nodes):
         node, band = candidate if isinstance(candidate, tuple) else (candidate, target)
         slot_kind = effective_slots[idx]
+        explicit_qk = effective_qks[idx] if idx < len(effective_qks) else None
         is_choice = slot_kind == "choice"
         is_essay = slot_kind == "essay"
         item_points = allocated[idx] if allocated else None
@@ -1283,7 +1512,7 @@ def generate(
 
         # 1) Phase-2 structured question bank (true multi-choice / experiment multi-blank / essay multi-part)
         template_title = section_name or ""
-        if is_essay and explicit_sections and _mixed_chemistry_problem(
+        if explicit_qk is None and is_essay and explicit_sections and _mixed_chemistry_problem(
             node.code, template_title, sum(s[1] == section_name for s in explicit_sections[:idx])
         ):
             template_title = "综合计算题"
@@ -1296,6 +1525,7 @@ def generate(
             rng=rng,
             seen=raw_seen,
             allow_basic_structured=allow_basic_structured,
+            question_kind=explicit_qk,
         )
         qb_tmpl = None
         picked = None
@@ -1330,6 +1560,7 @@ def generate(
                 module=getattr(node, "module", ""),
                 book=book_of(node),
                 tier=slot_tier,
+                template_tier=qb_tmpl.tier,
                 question_kind=qk,
                 competency_tags=list(picked.get("competency_tags") or []),
                 difficulty_p=slot_diff_p,
@@ -1504,6 +1735,7 @@ def generate(
                     module=getattr(node, "module", ""),
                     book=book_of(node),
                     tier=slot_tier,
+                    template_tier=tier_tmpl.tier,
                     difficulty_p=slot_diff_p,
                     stem=stem_out,
                     unit=unit,
@@ -1583,6 +1815,7 @@ def generate(
             module=getattr(node, "module", ""),
             book=book,
             tier=slot_tier,
+            template_tier="basic",
             difficulty_p=slot_diff_p,
             stem=stem_final,
             unit=unit,
@@ -1734,12 +1967,15 @@ def inject_innovation_items(
     innovation_only: bool = False,
     seed: int | None = None,
     locked_indices: list[int] | None = None,
+    slot_specs: list[dict] | None = None,
+    strict_slot_node: bool = True,
 ) -> list[dict]:
     """Blend verified 2024-2026 Zhongkao/Gaokao innovative questions into a generated paper.
 
-    Strictly respects each slot's pre-determined knowledge point (matching exact slot node first)
-    and never downgrades difficulty or scrambles grade/book progression.
+    Strictly respects each slot's pre-determined knowledge point and slot/question compatibility,
+    and NEVER silently swaps to another knowledge point or silently degrades a required slot.
     """
+    from app.services.paper_plan.validate import is_raw_innovation_compatible
     from app.services.question_bank.innovation_bank import pick_innovation_items
 
     if not result:
@@ -1774,44 +2010,49 @@ def inject_innovation_items(
         if injected >= target_cnt:
             break
         base = out[slot_idx]
+        spec = slot_specs[slot_idx] if (slot_specs and slot_idx < len(slot_specs)) else None
         slot_code = str(base.get("code") or "")
         if not slot_code:
             continue
-        # Strictly look up innovation templates on THIS slot's locked knowledge point first!
+        slot_kind = (
+            spec["slot_kind"]
+            if spec
+            else ("choice" if base.get("choices") else ("essay" if base.get("kind") == "manual" else "blank"))
+        )
+        question_kind = (
+            spec["question_kind"]
+            if spec
+            else str(base.get("question_kind") or ("single_choice" if slot_kind == "choice" else "blank"))
+        )
+        if question_kind == "multi_choice":
+            if strict_slot_node and (innovation_only or (spec and spec.get("is_innovation"))):
+                raise ValueError(f"第 {slot_idx + 1} 题（{slot_code}）为多选题，不支持创新题注入")
+            continue
+
+        # Strictly look up innovation templates on THIS slot's locked knowledge point only!
         cands = pick_innovation_items(
             stage,
             subject,
-            10,
+            12,
             seed=rng.randint(1, 10**6),
             preferred_codes={slot_code},
             strict_codes=True,
         )
-        # Filter compatible style (don't overwrite multi_choice slots with non-choice essay, etc.)
-        is_choice_slot = bool(base.get("choices"))
-        is_mc_slot = base.get("question_kind") == "multi_choice"
-        if is_mc_slot:
-            continue
         chosen_raw = None
         for c in cands:
             if str(c.get("stem", "")).strip() in used_stems:
                 continue
-            if is_choice_slot and not c.get("distractors") and not innovation_only:
+            if not is_raw_innovation_compatible(c, slot_kind, question_kind, innovation_only=innovation_only):
                 continue
             chosen_raw = c
             break
-        if chosen_raw is None and innovation_only:
-            # For innovation_only blueprints, allow another node ONLY within the authorized nodes_pool
-            pool_codes = {getattr(nd, "code", "") for nd in (nodes_pool or [])}
-            fallback_cands = pick_innovation_items(
-                stage, subject, 12, seed=rng.randint(1, 10**6), preferred_codes=pool_codes, strict_codes=True
-            )
-            for c in fallback_cands:
-                if str(c.get("stem", "")).strip() not in used_stems:
-                    chosen_raw = c
-                    break
         if chosen_raw is None:
+            if strict_slot_node and (innovation_only or (spec and spec.get("is_innovation"))):
+                raise ValueError(
+                    f"第 {slot_idx + 1} 题（{slot_code}）缺少与题型 {question_kind} 兼容的创新题，已拒绝静默换考点或降级"
+                )
             continue
-        nd = node_by_code.get(chosen_raw.get("code", slot_code))
+        nd = node_by_code.get(slot_code)
         entry = _format_innovation_entry(chosen_raw, base, nd, seed_idx=(seed or 42) + slot_idx)
         out[slot_idx] = entry
         used_stems.add(str(entry["stem"]).strip())

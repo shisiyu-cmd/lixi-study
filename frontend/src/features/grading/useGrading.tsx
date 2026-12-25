@@ -287,6 +287,9 @@ export function useGrading({
         fd.append('files', f)
       }
       const created = await api.uploadSubmission(fd)
+      if (created.status === 'pending_agent') {
+        window.dispatchEvent(new CustomEvent('lixi:agent-job-created'))
+      }
       setTitle('')
       setFiles([])
       await loadList()

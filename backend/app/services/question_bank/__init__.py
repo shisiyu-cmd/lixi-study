@@ -27,6 +27,8 @@ _MODULE_NAMES = [
     "capstones",
     "senior_science_caps",
     "science_caps",
+    "pilot24_extensions",
+    "junior_math_essays",
 ]
 
 

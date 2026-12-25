@@ -1,0 +1,72 @@
+name: CI Regression & Supply Audit
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "**.md"
+      - "LIXI_OPTIMIZATION_PLAN.html"
+
+jobs:
+  backend-tests:
+    name: Backend Pytest & Supply Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Run full isolated pytest suite
+        run: pytest backend/tests -q
+
+      - name: Run 600-paper blueprint & supply audit
+        run: |
+          python -B docs/optimization/audit_supply.py /tmp/audit-ci.json --repeats 10
+          python - <<'PY'
+          import json
+          d = json.load(open("/tmp/audit-ci.json", encoding="utf-8"))
+          bps = d["blueprints"]
+          assert sum(x.get("errors", 0) for x in bps) == 0, "Blueprint errors found"
+          assert sum(x.get("node_changed", 0) for x in bps) == 0, "Silent node drift found"
+          assert sum(x.get("missed_innovation", 0) for x in bps) == 0, "Missed innovation slots found"
+          assert d["api"]["gaokao_physics_innovation"]["draft"] == 200
+          pb = sum(1 for n in d["nodes"] for p in n["probe"].values() if p.get("status") == "ok")
+          assert pb >= 417, f"Expected >= 417 probe_B ok, got {pb}"
+          print(f"CI audit OK: 600/600 runs, 0 errors/drift, probe_B={pb}")
+          PY
+
+  frontend-build:
+    name: Frontend TypeScript & Vite Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install & Build Frontend
+        run: |
+          npm --prefix frontend ci
+          npm --prefix frontend run build

@@ -100,6 +100,7 @@ class Paper(Base):
     exam_id: Mapped[int] = mapped_column(ForeignKey("exams.id"), index=True)
     items: Mapped[list] = mapped_column(JSON)
     revision: Mapped[int] = mapped_column(default=1)
+    manifest_version: Mapped[str | None] = mapped_column(default=None)
     submission_id: Mapped[int | None] = mapped_column(ForeignKey("exam_submissions.id"), unique=True)
     token: Mapped[str] = mapped_column(unique=True)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
@@ -122,6 +123,7 @@ class PaperDraft(Base):
     exam: Mapped["Exam"] = relationship()
     items: Mapped[list] = mapped_column(JSON)
     revision: Mapped[int] = mapped_column(default=1)
+    manifest_version: Mapped[str | None] = mapped_column(default=None)
     submission_id = None
     token = None
 
@@ -366,3 +368,48 @@ class DesktopTask(Base):
     error_summary: Mapped[str] = mapped_column(default="")
     created_at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+
+
+
+class AgentToken(Base):
+    """Scoped, revocable bearer token authenticating an external Agent (Antigravity/Codex/Gemini/Doubao/DeepSeek)."""
+
+    __tablename__ = "agent_tokens"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    agent_kind: Mapped[str] = mapped_column(default="antigravity", index=True)
+    label: Mapped[str] = mapped_column(default="")
+    token_hash: Mapped[str] = mapped_column(unique=True, index=True)
+    token_prefix: Mapped[str] = mapped_column(default="")
+    subjects: Mapped[list] = mapped_column(JSON, default=list)
+    can_write: Mapped[bool] = mapped_column(default=True)
+    revoked: Mapped[bool] = mapped_column(default=False, index=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(default=None)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
+
+
+class AgentJob(Base):
+    """Agent-first collaborative AI task queue shared across the React workbench and any external Agent."""
+
+    __tablename__ = "agent_jobs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    subject: Mapped[str] = mapped_column(default="", index=True)
+    job_type: Mapped[str] = mapped_column(index=True)  # ai_variant | grade_submission | step_check | distill_card
+    target_agent: Mapped[str] = mapped_column(default="any", index=True)
+    status: Mapped[str] = mapped_column(default="pending", index=True)
+    # pending | claimed | completed | rejected | cancelled
+    claimed_by_token_id: Mapped[int | None] = mapped_column(ForeignKey("agent_tokens.id", ondelete="SET NULL"), default=None)
+    claimed_by_agent: Mapped[str] = mapped_column(default="")
+    resource_kind: Mapped[str] = mapped_column(default="")  # draft | paper | submission | node
+    resource_id: Mapped[int | None] = mapped_column(default=None, index=True)
+    slot_index: Mapped[int | None] = mapped_column(default=None)
+    expected_revision: Mapped[int | None] = mapped_column(default=None)
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    result: Mapped[dict | None] = mapped_column(JSON, default=None)
+    validation_error: Mapped[str] = mapped_column(default="")
+    created_at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+    completed_at: Mapped[datetime | None] = mapped_column(default=None)

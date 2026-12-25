@@ -588,14 +588,20 @@ def _fig_circuit(stem: str) -> tuple[str, str]:
         return _svg_wrap(body), f"图：闭合电路（{e_lab}，{r_lab}，外电阻 {load_label}）"
 
     top_right = "R(滑变)" if (is_rheostat or is_ohm_lab) else "R"
+    if is_ohm_lab and not is_senior:
+        src_caption = f"电源 U={_fmt_num(u_v)} V" if u_v is not None else "电源 U"
+        load_caption = "小灯泡 L" if "小灯泡" in text else r0_lab
+    else:
+        src_caption = f"电源（{e_lab}，{r_lab}）"
+        load_caption = r0_lab
     body = (
         '<rect x="58" y="42" width="224" height="106" fill="none" stroke="#0f172a" stroke-width="1.8"/>'
         '<rect x="148" y="139" width="44" height="18" fill="#ffffff"/>'
         '<line x1="163" y1="134" x2="163" y2="162" stroke="#0f172a" stroke-width="2.4"/>'
         '<line x1="177" y1="141" x2="177" y2="155" stroke="#0f172a" stroke-width="3.6"/>'
-        f'<text x="170" y="178" text-anchor="middle" font-size="10" fill="#0f172a">电源（{_esc(e_lab)}，{_esc(r_lab)}）</text>'
+        f'<text x="170" y="178" text-anchor="middle" font-size="10" fill="#0f172a">{_esc(src_caption)}</text>'
         '<rect x="84" y="31" width="60" height="22" fill="#ffffff" stroke="#0f172a" stroke-width="1.8"/>'
-        f'<text x="114" y="46" text-anchor="middle" font-size="10.5" font-weight="bold">{_esc(r0_lab)}</text>'
+        f'<text x="114" y="46" text-anchor="middle" font-size="10.5" font-weight="bold">{_esc(load_caption)}</text>'
         '<rect x="184" y="31" width="68" height="22" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.8"/>'
         f'<text x="218" y="46" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#0f766e">{_esc(top_right)}</text>'
         + (

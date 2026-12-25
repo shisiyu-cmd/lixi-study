@@ -12,8 +12,9 @@ from pathlib import Path
 from typing import Any
 
 PRODUCT_NAME = "理析学情"
-PRODUCT_VERSION = "1.1.4"
-SCHEMA_VERSION = 2
+PRODUCT_VERSION = "1.1.5"
+SCHEMA_VERSION = 4
+COMPATIBLE_APP_MIN = "1.1.0"
 
 DEFAULT_FEATURES: dict[str, bool] = {
     "desktopCommands": True,
@@ -122,4 +123,77 @@ def get_build_info() -> dict[str, Any]:
         "question_bank_packs": bank["pack_count"],
         "runtime_mode": runtime_mode,
         "features": dict(DEFAULT_FEATURES),
+    }
+
+
+
+def _sha256_path(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+@lru_cache(maxsize=1)
+def get_content_manifest() -> dict[str, Any]:
+    """M5 (F1): Single-source content manifest covering open-bank packs, template modules, digests, and counts.
+
+    Never includes host paths, credentials, student data, or private teacher bank items.
+    """
+    from app.services.question_catalog import catalog_summary
+
+    app_dir = Path(__file__).resolve().parents[1]
+    bank_dir = app_dir / "seeds" / "open_bank"
+    qb_dir = app_dir / "services" / "question_bank"
+
+    packs: list[dict[str, Any]] = []
+    if bank_dir.is_dir():
+        for p in sorted(bank_dir.glob("*.jsonl.gz")):
+            st = p.stat()
+            packs.append(
+                {
+                    "filename": p.name,
+                    "size_bytes": int(st.st_size),
+                    "sha256": _sha256_path(p),
+                }
+            )
+
+    modules: list[dict[str, Any]] = []
+    if qb_dir.is_dir():
+        for p in sorted(qb_dir.rglob("*.py")):
+            if "__pycache__" in p.parts:
+                continue
+            rel = p.relative_to(qb_dir).as_posix()
+            modules.append(
+                {
+                    "module": rel,
+                    "size_bytes": int(p.stat().st_size),
+                    "sha256": _sha256_path(p),
+                }
+            )
+
+    counts = catalog_summary()
+    overall = hashlib.sha256(
+        json.dumps(
+            {
+                "schema_version": SCHEMA_VERSION,
+                "packs": packs,
+                "modules": modules,
+                "counts": counts,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+
+    return {
+        "product_name": PRODUCT_NAME,
+        "product_version": PRODUCT_VERSION,
+        "compatible_app_min": COMPATIBLE_APP_MIN,
+        "schema_version": SCHEMA_VERSION,
+        "manifest_digest": overall,
+        "open_bank_packs": packs,
+        "template_modules": modules,
+        "counts": counts,
     }

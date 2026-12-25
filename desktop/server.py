@@ -55,6 +55,8 @@ _EXPECTED_TABLES = {
     "workspace_states",
     "workspace_checkpoints",
     "desktop_tasks",
+    "agent_tokens",
+    "agent_jobs",
 }
 
 
@@ -163,14 +165,33 @@ class PrivateApp:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         headers = dict(scope["headers"])
+        path = scope.get("path", "")
         sec_fetch = headers.get(b"sec-fetch-site", b"")
+        origin = headers.get(b"origin", b"")
         header_ok = hmac.compare_digest(headers.get(b"x-lixi-session", b""), self.key)
         cookie_ok = hmac.compare_digest(_cookie_value(headers, b"lixi_desktop_session"), self.key)
+
+        # Allow scoped local Agent clients (Antigravity / Codex / Gemini / DeepSeek Harness / Doubao)
+        # to call ONLY the Agent Bridge & MCP endpoints using a revocable ``lxag_...`` Bearer token,
+        # while strictly rejecting cross-site browser requests and protecting all desktop UI/API routes.
+        auth_val = headers.get(b"authorization", b"").strip()
+        is_agent_bearer = auth_val.lower().startswith(b"bearer lxag_")
+        is_agent_endpoint = (
+            path == "/mcp"
+            or path in ("/api/v1/agent-bridge/heartbeat", "/api/v1/agent-bridge/jobs/next")
+            or (path.startswith("/api/v1/agent-bridge/jobs/") and (path.endswith("/claim") or path.endswith("/submit")))
+        )
+        is_agent_schema = path in (
+            "/api/v1/agent-bridge/tools-schema",
+            "/api/v1/agent-bridge/openapi-plugin.json",
+        )
+        agent_ok = (not origin) and (not sec_fetch) and ((is_agent_endpoint and is_agent_bearer) or is_agent_schema)
+
         if (
             headers.get(b"host") != self.host
-            or headers.get(b"origin", self.origin) != self.origin
+            or (origin and origin != self.origin)
             or (sec_fetch and sec_fetch not in (b"same-origin", b"none"))
-            or not (header_ok or cookie_ok)
+            or not (header_ok or cookie_ok or agent_ok)
         ):
             return await Response(status_code=403)(scope, receive, send)
 

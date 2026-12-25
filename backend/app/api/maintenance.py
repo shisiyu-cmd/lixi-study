@@ -25,7 +25,7 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.models.entities import Tenant, TenantMembership
 from app.models.learning import AuditLog
-from app.services.build_info import get_build_info
+from app.services.build_info import get_build_info, get_content_manifest
 
 router = APIRouter(prefix="/api/v1")
 
@@ -204,8 +204,10 @@ def _prune_backup_db_to_tenant(conn: sqlite3.Connection, tenant_id: int) -> None
         if tbl in tables:
             conn.execute(f"DELETE FROM {tbl} WHERE {where_sql}", params)
 
-    # 1. Direct tenant-owned tables
+    # 1. Direct tenant-owned tables (always scrub credential tokens from backups)
+    _delete("agent_tokens", "1 = 1")
     for tbl in (
+        "agent_jobs",
         "audit_logs",
         "desktop_tasks",
         "workspace_checkpoints",
@@ -609,3 +611,11 @@ def get_redacted_diagnostics(
             {"action": a, "at": dt.isoformat() if dt else None} for a, dt in recent_audit
         ],
     }
+
+
+@router.get("/system/content-manifest")
+def content_manifest_endpoint(
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+):
+    """Non-sensitive content pack + structured template SHA-256 manifest for offline verification and upgrades."""
+    return get_content_manifest()

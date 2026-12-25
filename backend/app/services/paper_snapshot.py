@@ -1,0 +1,278 @@
+"""M4 (E1 + E2): Frozen content manifest versions, stable slot/family stamping,
+print/OMR coordinate manifests, and same-question (non-merging) class analytics."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import statistics
+from collections import Counter, defaultdict
+from typing import Any
+
+from sqlalchemy.orm import Session, joinedload
+
+from app.models.entities import Exam, ExamSubmission, QuestionRecord
+from app.models.learning import Paper, PaperDraft
+from app.services import omr
+from app.services.question_catalog import family_id_of
+
+
+def ensure_item_identities(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Ensure every paper item carries stable ``slot_id`` and ``family_id`` without rewriting historical stems."""
+    out: list[dict[str, Any]] = []
+    for idx, raw in enumerate(items or []):
+        it = dict(raw)
+        if not it.get("slot_id"):
+            it["slot_id"] = f"s{idx + 1}"
+        if not it.get("family_id"):
+            it["family_id"] = family_id_of(it)
+        out.append(it)
+    return out
+
+
+def compute_manifest_version(
+    items: list[dict[str, Any]],
+    *,
+    title: str = "",
+    stage: str = "",
+    subject: str = "",
+) -> str:
+    """Deterministic short content fingerprint (mv_xxxxxxxxxxxx) bound to ordered items + scoring rules."""
+    canonical_items = []
+    for idx, it in enumerate(items or []):
+        subs = [
+            {
+                "label": s.get("label") or "",
+                "prompt": s.get("prompt") or "",
+                "points": s.get("points"),
+                "answer": s.get("answer") or "",
+            }
+            for s in (it.get("sub_questions") or [])
+        ]
+        canonical_items.append(
+            {
+                "slot_id": str(it.get("slot_id") or f"s{idx + 1}"),
+                "family_id": str(it.get("family_id") or family_id_of(it)),
+                "node": it.get("node"),
+                "code": it.get("code") or "",
+                "kind": it.get("kind") or "",
+                "question_kind": it.get("question_kind") or "",
+                "points": it.get("points"),
+                "stem": it.get("stem") or "",
+                "choices": list(it.get("choices") or []),
+                "key": it.get("key") or "",
+                "sub_questions": subs,
+            }
+        )
+    payload = {
+        "title": title,
+        "stage": stage,
+        "subject": subject,
+        "items": canonical_items,
+    }
+    digest = hashlib.sha256(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:12]
+    return f"mv_{digest}"
+
+
+def stamp_paper_manifest(paper: Paper | PaperDraft) -> str:
+    """Attach stable slot_id/family_id to items and update ``paper.manifest_version``."""
+    stamped = ensure_item_identities(list(paper.items or []))
+    paper.items = stamped
+    exam = getattr(paper, "exam", None)
+    mv = compute_manifest_version(
+        stamped,
+        title=getattr(exam, "title", "") if exam else "",
+        stage=getattr(exam, "stage", "") if exam else "",
+        subject=getattr(exam, "subject", "") if exam else "",
+    )
+    paper.manifest_version = mv
+    return mv
+
+
+def paper_manifest_payload(paper: Paper | PaperDraft, sid: str) -> dict[str, Any]:
+    """Return structured content + OMR coordinate manifest for print/scan reconciliation."""
+    items = ensure_item_identities(list(paper.items or []))
+    mv = paper.manifest_version or compute_manifest_version(
+        items,
+        title=paper.exam.title,
+        stage=paper.exam.stage,
+        subject=paper.exam.subject,
+    )
+    supports_omr = omr.supports_card(items)
+    n = len(items)
+    slots_out = []
+    for idx, it in enumerate(items):
+        row: dict[str, Any] = {
+            "index": idx,
+            "number": idx + 1,
+            "slot_id": it["slot_id"],
+            "family_id": it["family_id"],
+            "code": it.get("code") or "",
+            "question_kind": it.get("question_kind") or ("single_choice" if it.get("choices") else "blank"),
+            "points": int(it.get("points") or 5),
+        }
+        if supports_omr:
+            pts = omr.centers(idx, total=n)
+            row["omr_bubbles"] = [
+                {"choice": "ABCD"[j], "x": x, "y": y, "canvas_w": omr.W, "canvas_h": omr.H}
+                for j, (x, y) in enumerate(pts)
+            ]
+        slots_out.append(row)
+    return {
+        "paper_id": paper.id,
+        "resource_kind": "draft" if isinstance(paper, PaperDraft) else "paper",
+        "sid": sid,
+        "title": paper.exam.title,
+        "stage": paper.exam.stage,
+        "subject": paper.exam.subject,
+        "revision": int(getattr(paper, "revision", 1) or 1),
+        "manifest_version": mv,
+        "total_score": float(paper.total_score),
+        "item_count": n,
+        "supports_omr": supports_omr,
+        "omr_qr_payload": f"{paper.token}:{mv}" if getattr(paper, "token", None) else None,
+        "slots": slots_out,
+    }
+
+
+def _record_identity(q: QuestionRecord) -> str:
+    fid = (getattr(q, "family_id", None) or "").strip()
+    if fid:
+        return fid
+    # Fallback for legacy QuestionRecords created before family_id existed: hash stem so distinct stems never merge!
+    raw = (q.stem_latex or "").strip()
+    if raw:
+        return "stem_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+    return f"legacy_{q.order_index}"
+
+
+def class_item_statistics(db: Session, exam: Exam, allowed_student_ids) -> dict[str, Any]:
+    """Compute class item stats grouped by TRUE question identity (slot + family_id / stem).
+
+    Never blindly merges different questions that happen to share a question number (同号异题).
+    """
+    submissions = (
+        db.query(ExamSubmission)
+        .options(joinedload(ExamSubmission.questions))
+        .filter(
+            ExamSubmission.student_id.in_(allowed_student_ids),
+            ExamSubmission.exam_id == exam.id,
+            ExamSubmission.status == "confirmed",
+        )
+        .order_by(ExamSubmission.total_obtained.desc())
+        .all()
+    )
+    n = len(submissions)
+    if not n:
+        return dict(count=0, items=[], alpha=None, mixed_slots=0)
+
+    max_k = max((len(s.questions) for s in submissions), default=0)
+    totals = [s.total_obtained for s in submissions]
+    variance = statistics.pvariance(totals) if n > 1 else 0.0
+    group = max(1, round(n * 0.27))
+
+    # Map submission_id -> rank in sorted submissions for discrimination index d
+    rank_of = {s.id: idx for idx, s in enumerate(submissions)}
+
+    result: list[dict[str, Any]] = []
+    variances = 0.0
+    all_homogeneous = True
+    mixed_slots = 0
+
+    for i in range(max_k):
+        slot_qs: list[tuple[ExamSubmission, QuestionRecord]] = []
+        for s in submissions:
+            if i < len(s.questions):
+                slot_qs.append((s, s.questions[i]))
+        if not slot_qs:
+            continue
+
+        by_fid: dict[str, list[tuple[ExamSubmission, QuestionRecord]]] = defaultdict(list)
+        for s, q in slot_qs:
+            by_fid[_record_identity(q)].append((s, q))
+
+        is_mixed = len(by_fid) > 1
+        if is_mixed:
+            all_homogeneous = False
+            mixed_slots += 1
+
+        if not is_mixed:
+            only_fid = next(iter(by_fid))
+            qs = [q for _, q in slot_qs]
+            rates = [q.obtained_score / q.max_score for q in qs if q.max_score > 0]
+            if len(qs) == n:
+                variances += statistics.pvariance(q.obtained_score for q in qs)
+            top_rates = [q.obtained_score / q.max_score for s, q in slot_qs if rank_of[s.id] < group and q.max_score > 0]
+            bot_rates = [q.obtained_score / q.max_score for s, q in slot_qs if rank_of[s.id] >= n - group and q.max_score > 0]
+            disc = (
+                round(statistics.mean(top_rates) - statistics.mean(bot_rates), 3)
+                if n > 1 and variance and top_rates and bot_rates
+                else None
+            )
+            result.append(
+                dict(
+                    number=i + 1,
+                    slot_id=getattr(qs[0], "slot_id", None) or f"s{i + 1}",
+                    family_id=only_fid,
+                    same_question=True,
+                    mixed_versions=False,
+                    variant_count=1,
+                    sample_size=len(qs),
+                    p=round(statistics.mean(rates), 3) if rates else 0.0,
+                    d=disc,
+                    choices=Counter(
+                        q.student_answer_summary or "空白"
+                        for q in qs
+                        if not q.is_correct and q.question_type == "choice"
+                    ),
+                )
+            )
+        else:
+            # 同号异题：绝不合并不同题的选项分布与整题区分度，分别输出每个问法变体的独立统计
+            variants_out = []
+            for fid, pairs in sorted(by_fid.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+                qs = [q for _, q in pairs]
+                rates = [q.obtained_score / q.max_score for q in qs if q.max_score > 0]
+                variants_out.append(
+                    {
+                        "family_id": fid,
+                        "sample_size": len(qs),
+                        "p": round(statistics.mean(rates), 3) if rates else 0.0,
+                        "choices": Counter(
+                            q.student_answer_summary or "空白"
+                            for q in qs
+                            if not q.is_correct and q.question_type == "choice"
+                        ),
+                    }
+                )
+            result.append(
+                dict(
+                    number=i + 1,
+                    slot_id=getattr(slot_qs[0][1], "slot_id", None) or f"s{i + 1}",
+                    family_id=None,
+                    same_question=False,
+                    mixed_versions=True,
+                    variant_count=len(by_fid),
+                    sample_size=len(slot_qs),
+                    p=None,
+                    d=None,
+                    choices={},
+                    variants=variants_out,
+                    notice="该题位存在不同题目版本（如换题或每人一卷），已按独立问法拆分统计，未合并选项分布。",
+                )
+            )
+
+    alpha = (
+        round(max_k / (max_k - 1) * (1 - variances / variance), 3)
+        if all_homogeneous and max_k > 1 and variance and all(len(s.questions) == max_k for s in submissions)
+        else None
+    )
+    return dict(
+        count=n,
+        items=result,
+        alpha=alpha,
+        homogeneous=all_homogeneous,
+        mixed_slots=mixed_slots,
+    )

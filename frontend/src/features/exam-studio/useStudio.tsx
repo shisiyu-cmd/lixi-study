@@ -48,6 +48,7 @@ export function useStudio({
       (focusStage ? classes.find((c) => c.stage === focusStage)?.id : undefined) || classes[0]?.id,
     )
   const [weakPractice, setWeakPractice] = useState(Boolean(teacher && !initialPaper && focusStudent?.weak))
+  const [practicePurpose, setPracticePurpose] = useState<'auto' | 'consolidation' | 'transfer' | 'error_retest'>('auto')
   const [pointVersion, refreshPoints] = useState(0)
   const [count, size] = useState(student || weakPractice ? 3 : 5),
     [target, setTarget] = useState(65),
@@ -124,6 +125,19 @@ export function useStudio({
     [result, show] = useState<SubmissionDetail>()
   const [undoStack, setUndoStack] = useState<PaperItem[][]>([])
   const [redoStack, setRedoStack] = useState<PaperItem[][]>([])
+  const [agentBridge, setAgentBridge] = useState<{
+    ai_execution_mode: 'agent_first' | 'agent_only' | 'api_first'
+    preferred_agent: string
+    preferred_agent_name: string
+    agent_catalog: { id: string; name: string }[]
+  }>({
+    ai_execution_mode: 'agent_first',
+    preferred_agent: 'antigravity',
+    preferred_agent_name: 'Antigravity',
+    agent_catalog: [],
+  })
+  const [paperAgentJobs, setPaperAgentJobs] = useState<Awaited<ReturnType<typeof api.listAgentJobs>>>([])
+  const trackedActiveJobIdsRef = useRef<Set<number>>(new Set())
   const [saveStatus, setSaveStatus] = useState<{ state: 'saved' | 'dirty' | 'saving' | 'error'; detail: string }>({
     state: 'saved',
     detail: '当前已保存',
@@ -436,6 +450,8 @@ export function useStudio({
     book,
     selectedIdsKey,
     weakPractice,
+    practicePurpose,
+    setPracticePurpose,
     practiceIssue,
     total,
     blueprint,
@@ -465,6 +481,8 @@ export function useStudio({
               module: kp.module || kp.chapter,
               book: kp.book,
               book_title: kp.book_title || bookTitleOf(prev.stage, prev.subject, kp.book),
+              locked: true,
+              locked_fields: Array.from(new Set([...(sl.locked_fields || []), 'node'])),
             }
           : sl,
       )
@@ -481,9 +499,9 @@ export function useStudio({
       const slots = [...prev.slots]
       let i = 0
       while (i < slots.length) {
-        const secKey = `${slots[i].section}::${slots[i].slot_kind}`
+        const secKey = `${slots[i].section}::${slots[i].slot_kind}::${slots[i].question_kind || ''}`
         let j = i + 1
-        while (j < slots.length && `${slots[j].section}::${slots[j].slot_kind}` === secKey) j++
+        while (j < slots.length && `${slots[j].section}::${slots[j].slot_kind}::${slots[j].question_kind || ''}` === secKey) j++
         const slice = slots.slice(i, j)
         const sortedMeta = [...slice].sort(
           (a, b) =>
@@ -532,6 +550,7 @@ export function useStudio({
       }
       if (teacher) {
         payload.weak_practice = weakPractice
+        payload.practice_purpose = practicePurpose
         payload.choice = paperFormat === 'all_choice'
         payload.total = total || null
         payload.blueprint = blueprint || null
@@ -548,14 +567,19 @@ export function useStudio({
         const useFixedSlots = mode !== 'personal' || planDirty || selectedNodeIds.length > 0
         if (useFixedSlots && planData?.slots?.length) {
           payload.planned_slots = planData.slots.map((sl) => ({
+            slot_id: sl.slot_id || null,
             node_id: sl.node_id,
             slot_kind: sl.slot_kind,
+            question_kind: sl.question_kind || null,
+            min_parts: sl.min_parts ?? null,
             tier: sl.tier,
             band: sl.band,
             points: sl.points,
             section: sl.section || null,
             section_note: sl.section_note || null,
             is_innovation: sl.is_innovation,
+            locked: Boolean(sl.locked),
+            locked_fields: sl.locked_fields || [],
           }))
         }
       }
@@ -577,13 +601,16 @@ export function useStudio({
       wait(false)
     }
   }
-  async function submit() {
+  async function submit(hintsUsed?: boolean[]) {
     if (!opened) return
     wait(true)
     try {
       const res = attachments.length
         ? await submitEntry(opened.id, answers, attachments)
-        : await action<SubmissionDetail>('/papers/' + opened.id + '/submit', { answers })
+        : await action<SubmissionDetail>('/papers/' + opened.id + '/submit', {
+            answers,
+            ...(hintsUsed?.length ? { hints_used: hintsUsed } : {}),
+          })
       show(res)
       reload(v + 1)
       notify(res.status === 'confirmed' ? '已提交，掌握度已更新。' : '已提交，等待老师按步骤评分。')
@@ -667,6 +694,145 @@ export function useStudio({
     lastEditRef.current = exec
     return exec(propagate)
   }
+
+  useEffect(() => {
+    if (!teacher) return
+    let alive = true
+    const loadBridge = () => {
+      api
+        .getAgentBridgeConfig()
+        .then((cfg) => {
+          if (!alive) return
+          setAgentBridge({
+            ai_execution_mode: cfg.ai_execution_mode,
+            preferred_agent: cfg.preferred_agent,
+            preferred_agent_name: cfg.preferred_agent_name,
+            agent_catalog: cfg.agent_catalog.map((a) => ({ id: a.id, name: a.name })),
+          })
+        })
+        .catch(() => {})
+    }
+    loadBridge()
+    window.addEventListener('lixi:agent-config-changed', loadBridge)
+    return () => {
+      alive = false
+      window.removeEventListener('lixi:agent-config-changed', loadBridge)
+    }
+  }, [teacher])
+
+  const refreshPaperAgentJobs = useCallback(async () => {
+    if (!teacher || !opened) {
+      setPaperAgentJobs([])
+      return
+    }
+    const rKind = opened.mode === 'draft' ? 'draft' : 'paper'
+    try {
+      const list = await api.listAgentJobs('all', 25)
+      const mine = list.filter((j) => j.resource_kind === rKind && j.resource_id === opened.id)
+      setPaperAgentJobs(mine)
+      // Detect any previously active job that just completed and auto-sync the paper
+      const justCompleted = mine.find(
+        (j) => j.status === 'completed' && trackedActiveJobIdsRef.current.has(j.id),
+      )
+      trackedActiveJobIdsRef.current = new Set(
+        mine.filter((j) => j.status === 'pending' || j.status === 'claimed').map((j) => j.id),
+      )
+      if (justCompleted) {
+        const latest =
+          opened.mode === 'draft' ? await api.getPaperDraft(opened.id) : await api.getPaper(opened.id)
+        open(latest)
+        onPaperOpened?.(latest)
+        reload((n) => n + 1)
+        const slotLabel =
+          justCompleted.slot_index != null ? `第 ${justCompleted.slot_index + 1} 题` : '当前试卷'
+        setSaveStatus({
+          state: 'saved',
+          detail: `Agent 已验算回写 · v${latest.revision || 1}`,
+        })
+        notify(
+          `${justCompleted.claimed_by_agent || justCompleted.target_agent_name} 提交的${slotLabel}新变式已通过本地验算并自动同步到工作台。`,
+        )
+      }
+    } catch {
+      // ignore transient polling errors
+    }
+  }, [teacher, opened?.id, opened?.mode, onPaperOpened])
+
+  useEffect(() => {
+    trackedActiveJobIdsRef.current = new Set()
+    void refreshPaperAgentJobs()
+  }, [teacher, opened?.id, opened?.mode, refreshPaperAgentJobs])
+
+  const hasActiveAgentJob = paperAgentJobs.some((j) => j.status === 'pending' || j.status === 'claimed')
+  useEffect(() => {
+    if (!teacher || !opened || !hasActiveAgentJob) return
+    const timer = window.setInterval(() => {
+      void refreshPaperAgentJobs()
+    }, 2500)
+    return () => window.clearInterval(timer)
+  }, [teacher, opened?.id, opened?.mode, hasActiveAgentJob, refreshPaperAgentJobs])
+
+  const switchPreferredAgent = useCallback(
+    async (nextAgent: string) => {
+      try {
+        const updated = await api.updateAgentBridgeConfig({
+          ai_execution_mode: agentBridge.ai_execution_mode,
+          preferred_agent: nextAgent,
+        })
+        setAgentBridge((prev) => ({
+          ...prev,
+          preferred_agent: updated.preferred_agent,
+          preferred_agent_name: updated.preferred_agent_name,
+        }))
+        notify(`已将默认承接 Agent 切换为 ${updated.preferred_agent_name}。`)
+      } catch (e) {
+        notify((e as Error).message || '切换默认 Agent 失败')
+      }
+    },
+    [agentBridge.ai_execution_mode],
+  )
+
+  const requestAgentVariant = useCallback(
+    async (idx: number, targetAgentOverride?: string) => {
+      if (!opened) return
+      wait(true)
+      try {
+        const job = await api.createAgentJob({
+          job_type: 'ai_variant',
+          target_agent: targetAgentOverride || agentBridge.preferred_agent,
+          resource_kind: opened.mode === 'draft' ? 'draft' : 'paper',
+          resource_id: opened.id,
+          slot_index: idx,
+          expected_revision: opened.revision,
+        })
+        trackedActiveJobIdsRef.current.add(job.id)
+        setPaperAgentJobs((prev) => [job, ...prev.filter((j) => j.id !== job.id)])
+        window.dispatchEvent(new CustomEvent('lixi:agent-job-created'))
+        notify(
+          `已向 ${job.target_agent_name} 派发第 ${idx + 1} 题变式任务 #${job.id}（免 API Key），通过本地验算后工作台将自动刷新。`,
+        )
+      } catch (e) {
+        notify((e as Error).message || '创建 Agent 变式任务失败')
+      } finally {
+        wait(false)
+      }
+    },
+    [opened, agentBridge.preferred_agent],
+  )
+
+  const cancelAgentJob = useCallback(
+    async (jobId: number) => {
+      try {
+        await api.cancelAgentJob(jobId)
+        trackedActiveJobIdsRef.current.delete(jobId)
+        await refreshPaperAgentJobs()
+        notify(`已取消 Agent 任务 #${jobId}。`)
+      } catch (e) {
+        notify((e as Error).message || '取消任务失败')
+      }
+    },
+    [refreshPaperAgentJobs],
+  )
 
   const reloadLatest = useCallback(async () => {
     if (!opened) return
@@ -755,6 +921,42 @@ export function useStudio({
         ai_variant: 'AI 已生成新题并通过验算，请核对题意和解析。',
         same_module: '已换成同一模块的另一道题。',
       }[mode],
+    )
+  }
+  async function previewCandidates(
+    idx: number,
+    mode: ReplaceMode,
+    opts?: { tier?: string; allow_seen?: boolean; allow_cross_tier?: boolean; limit?: number },
+  ): Promise<import('./models').CandidatePreviewResponse> {
+    if (!opened) throw new Error('请先打开试卷')
+    const itemRef = opened.items[idx]?.slot_id || String(idx)
+    return action<import('./models').CandidatePreviewResponse>(
+      paperPath(opened) + '/items/' + encodeURIComponent(itemRef) + '/candidates',
+      {
+        mode,
+        limit: opts?.limit ?? 3,
+        allow_seen: Boolean(opts?.allow_seen),
+        allow_cross_tier: Boolean(opts?.allow_cross_tier),
+        ...(opts?.tier ? { tier: opts.tier } : {}),
+        ...(opened.revision != null ? { expected_revision: opened.revision } : {}),
+      },
+      'POST',
+    )
+  }
+  async function applyCandidate(idx: number, candidateId: string, expectedRevision: number) {
+    if (!opened) return
+    const itemRef = opened.items[idx]?.slot_id || String(idx)
+    const operationId = `op_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+    return editPaper(
+      paperPath(opened) + '/items/' + encodeURIComponent(itemRef) + '/apply-candidate',
+      {
+        candidate_id: candidateId,
+        expected_revision: expectedRevision,
+        operation_id: operationId,
+      },
+      'POST',
+      '已应用选定候选题目并同步卷面版本。',
+      true,
     )
   }
   function moveItem(idx: number, delta: -1 | 1) {
@@ -851,6 +1053,8 @@ export function useStudio({
     },
     recipient,
     weakPractice,
+    practicePurpose,
+    setPracticePurpose,
     pointQuery,
     practiceIssue,
     chooseWeakPoints,
@@ -926,6 +1130,8 @@ export function useStudio({
     submit,
     files,
     replaceItem,
+    previewCandidates,
+    applyCandidate,
     moveItem,
     changePoints,
     deleteItem,
@@ -947,5 +1153,11 @@ export function useStudio({
     undoCount: undoStack.length,
     redoCount: redoStack.length,
     retryLastEdit,
+    agentBridge,
+    paperAgentJobs,
+    requestAgentVariant,
+    cancelAgentJob,
+    switchPreferredAgent,
+    refreshPaperAgentJobs,
   }
 }

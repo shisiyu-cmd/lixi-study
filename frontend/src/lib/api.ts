@@ -154,6 +154,8 @@ export const api = {
 
   getAISettings: () =>
     request<{
+      ai_execution_mode?: 'agent_first' | 'agent_only' | 'api_first'
+      preferred_agent?: string
       calls: number
       limit: number
       pages: number
@@ -197,11 +199,17 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  testVision: (payload?: { provider_id?: string; vision_base_url?: string; vision_model?: string }) =>
-    request<{ ok: boolean; base_url: string; model: string; message: string }>('/api/v1/system/test-vision', {
-      method: 'POST',
-      ...(payload ? { body: JSON.stringify(payload) } : {}),
-    }),
+  testVision: (
+    payload?: { provider_id?: string; vision_base_url?: string; vision_model?: string },
+    opts?: { forceApi?: boolean },
+  ) =>
+    request<{ ok: boolean; mode?: string; base_url?: string; model?: string; message: string }>(
+      `/api/v1/system/test-vision${opts?.forceApi ? '?force_api=true' : ''}`,
+      {
+        method: 'POST',
+        ...(payload ? { body: JSON.stringify(payload) } : {}),
+      },
+    ),
 
   getKnowledgeGraph: (stage: StageType, subject: SubjectType) =>
     request<KnowledgeGraph>(`/api/v1/knowledge-graph?stage=${stage}&subject=${subject}`),
@@ -251,8 +259,9 @@ export const api = {
     signal?: AbortSignal,
   ) =>
     request<{
-      item: Record<string, unknown>
-      bank_item_id: number | null
+      item: Record<string, unknown> | null
+      bank_item_id?: number | null
+      saved_id?: number | null
       verified?: boolean
       needs_teacher_review?: boolean
       is_fallback?: boolean
@@ -262,6 +271,15 @@ export const api = {
       type_matched?: boolean
       source_node_code?: string
       requires_confirmation?: boolean
+      agent_queued?: boolean
+      agent_job?: {
+        id: number
+        status: 'pending' | 'claimed' | 'completed' | 'cancelled'
+        target_agent: string
+        target_agent_name: string
+        prompt: string
+        result: Record<string, unknown> | null
+      } | null
     }>('/api/v1/my-bank/ai-innovate', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -284,7 +302,22 @@ export const api = {
       body: JSON.stringify({ paper_id, days }),
     }),
   aiPregradeSubmission: (submissionId: number, mode: 'checklist' | 'model') =>
-    request<{ suggestions: Record<number, string[]>; pregraded_questions: number; flagged_steps: number; submission: SubmissionDetail }>(
+    request<{
+      mode?: 'checklist' | 'model' | 'agent'
+      agent_queued?: boolean
+      agent_job?: {
+        id: number
+        status: 'pending' | 'claimed' | 'completed' | 'cancelled'
+        target_agent: string
+        target_agent_name: string
+        prompt: string
+        result: Record<string, unknown> | null
+      } | null
+      suggestions: Record<number, string[]>
+      pregraded_questions: number
+      flagged_steps: number
+      submission: SubmissionDetail
+    }>(
       `/api/v1/submissions/${submissionId}/ai-pregrade?mode=${mode}`,
       { method: 'POST' },
     ),
@@ -435,6 +468,14 @@ export const api = {
     return request<{
       provider: string
       auto_graded?: boolean
+      agent_queued?: boolean
+      agent_job?: {
+        id: number
+        status: 'pending' | 'claimed' | 'completed' | 'cancelled'
+        target_agent: string
+        target_agent_name: string
+        prompt: string
+      } | null
       student_steps_summary: string
       hits: { name: string; points: number; status: 'hit' | 'partial' | 'miss' | 'pending'; evidence: string }[]
       earned_score: number | null
@@ -442,6 +483,21 @@ export const api = {
       coaching_tip: string
     }>(`/api/v1/papers/${pid}/grade-step-photo`, { method: 'POST', body: fd })
   },
+
+  getStepCheckJob: (pid: number, jobId: number) =>
+    request<{
+      id: number
+      status: 'pending' | 'claimed' | 'completed' | 'cancelled'
+      result: {
+        provider: string
+        auto_graded?: boolean
+        student_steps_summary: string
+        hits: { name: string; points: number; status: 'hit' | 'partial' | 'miss' | 'pending'; evidence: string }[]
+        earned_score: number | null
+        max_score: number
+        coaching_tip: string
+      } | null
+    }>(`/api/v1/papers/${pid}/step-check-jobs/${jobId}`),
 
   // --- Desktop Upgrade: Build Info, Paper Recovery, Workspace, Tasks, Presentation & Maintenance ---
 
@@ -714,4 +770,183 @@ export const api = {
       table_counts: Record<string, number>
       recent_action_categories: { action: string; at: string | null }[]
     }>('/api/v1/system/diagnostics'),
+
+  getAgentBridgeConfig: () =>
+    request<{
+      ai_execution_mode: 'agent_first' | 'agent_only' | 'api_first'
+      preferred_agent: string
+      preferred_agent_name: string
+      global_routing_active: boolean
+      routing_matrix: {
+        id: string
+        label: string
+        module: string
+        job_type: string
+        route: 'agent' | 'api_fallback' | 'unconfigured'
+        target_label: string
+        target_agent: string
+      }[]
+      local_clis: Record<string, boolean>
+      agent_catalog: {
+        id: string
+        name: string
+        protocol: string
+        protocols: string[]
+        supports_vision: boolean
+        supports_side_pane: boolean
+        recommended_for: string
+      }[]
+      tokens: {
+        id: number
+        agent_kind: string
+        agent_name: string
+        label: string
+        token_prefix: string
+        subjects: SubjectType[]
+        can_write: boolean
+        revoked: boolean
+        online: boolean
+        last_seen_at: string | null
+        created_at: string | null
+      }[]
+      connected_agent_kinds: string[]
+      pending_jobs_count: number
+      setup_snippets: Record<string, { title: string; format: string; snippet: string }>
+      endpoints: {
+        mcp_http: string
+        openapi_plugin: string
+        tools_schema: string
+      }
+    }>('/api/v1/agent-bridge/config'),
+
+  updateAgentBridgeConfig: (payload: {
+    ai_execution_mode: 'agent_first' | 'agent_only' | 'api_first'
+    preferred_agent: string
+  }) =>
+    request<{
+      ai_execution_mode: 'agent_first' | 'agent_only' | 'api_first'
+      preferred_agent: string
+      preferred_agent_name: string
+    }>('/api/v1/agent-bridge/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  issueAgentToken: (payload: {
+    agent_kind: string
+    label?: string
+    subjects?: SubjectType[]
+    can_write?: boolean
+  }) =>
+    request<{
+      id: number
+      agent_kind: string
+      agent_name: string
+      label: string
+      token_prefix: string
+      subjects: SubjectType[]
+      can_write: boolean
+      revoked: boolean
+      online: boolean
+      last_seen_at: string | null
+      created_at: string | null
+      token: string
+      notice: string
+    }>('/api/v1/agent-bridge/tokens', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  revokeAgentToken: (tokenId: number) =>
+    request<{ id: number; revoked: boolean }>(`/api/v1/agent-bridge/tokens/${tokenId}`, {
+      method: 'DELETE',
+    }),
+
+  listAgentJobs: (status: 'pending' | 'claimed' | 'completed' | 'cancelled' | 'all' = 'all', limit = 30) =>
+    request<
+      {
+        id: number
+        tenant_id: number
+        subject: string
+        job_type: 'ai_variant' | 'grade_submission' | 'review_hints' | 'innovate_question' | 'step_check' | 'distill_card'
+        target_agent: string
+        target_agent_name: string
+        status: 'pending' | 'claimed' | 'completed' | 'cancelled'
+        claimed_by_agent: string | null
+        resource_kind: string
+        resource_id: number | null
+        slot_index: number | null
+        expected_revision: number | null
+        payload: Record<string, unknown>
+        result: Record<string, unknown> | null
+        validation_error: string
+        prompt: string
+        created_at: string | null
+        updated_at: string | null
+        completed_at: string | null
+      }[]
+    >(`/api/v1/agent-bridge/jobs?status=${status}&limit=${limit}`),
+
+  getAgentJob: (jobId: number) =>
+    request<{
+      id: number
+      tenant_id: number
+      subject: string
+      job_type: 'ai_variant' | 'grade_submission' | 'review_hints' | 'innovate_question' | 'step_check' | 'distill_card'
+      target_agent: string
+      target_agent_name: string
+      status: 'pending' | 'claimed' | 'completed' | 'cancelled'
+      claimed_by_agent: string | null
+      resource_kind: string
+      resource_id: number | null
+      slot_index: number | null
+      expected_revision: number | null
+      payload: Record<string, unknown>
+      result: Record<string, unknown> | null
+      validation_error: string
+      prompt: string
+      created_at: string | null
+      updated_at: string | null
+      completed_at: string | null
+    }>(`/api/v1/agent-bridge/jobs/${jobId}`),
+
+  createAgentJob: (payload: {
+    job_type: 'ai_variant' | 'grade_submission' | 'review_hints' | 'innovate_question' | 'step_check' | 'distill_card'
+    target_agent?: string
+    subject?: SubjectType
+    resource_kind?: 'draft' | 'paper' | 'submission' | 'node' | ''
+    resource_id?: number
+    slot_index?: number
+    expected_revision?: number
+    extra_instructions?: string
+  }) =>
+    request<{
+      id: number
+      tenant_id: number
+      subject: string
+      job_type: 'ai_variant' | 'grade_submission' | 'review_hints' | 'innovate_question' | 'step_check' | 'distill_card'
+      target_agent: string
+      target_agent_name: string
+      status: 'pending' | 'claimed' | 'completed' | 'cancelled'
+      claimed_by_agent: string | null
+      resource_kind: string
+      resource_id: number | null
+      slot_index: number | null
+      expected_revision: number | null
+      payload: Record<string, unknown>
+      result: Record<string, unknown> | null
+      validation_error: string
+      prompt: string
+      created_at: string | null
+      updated_at: string | null
+      completed_at: string | null
+    }>('/api/v1/agent-bridge/jobs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  cancelAgentJob: (jobId: number) =>
+    request<{ id: number; status: string }>(`/api/v1/agent-bridge/jobs/${jobId}/cancel`, {
+      method: 'POST',
+    }),
 }

@@ -5,6 +5,7 @@ from app.api.deps import backfill
 from app.api.learning import expire_accounts, router as learning_router
 import asyncio
 from contextlib import suppress
+from app.api.agent_bridge import router as agent_bridge_router
 from app.api.blueprints import router as blueprints_router
 from app.api.classroom_join import router as classroom_join_router
 from app.api.grading_stream import router as grading_stream_router
@@ -93,6 +94,7 @@ app.include_router(classroom_join_router)
 app.include_router(workbench_router)
 app.include_router(workspace_router)
 app.include_router(maintenance_router)
+app.include_router(agent_bridge_router)
 
 
 @app.get("/health")

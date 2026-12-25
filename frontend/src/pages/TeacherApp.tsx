@@ -46,6 +46,7 @@ import { TaskCenterModal, type DesktopTaskRecord } from '../desktop/TaskCenterMo
 import { WorkspaceTabs } from '../desktop/WorkspaceTabs'
 import { buildTabKey, useWorkspaceStore, type WorkspaceTab } from '../desktop/workspaceStore'
 import { AISettingsView } from '../components/AISettingsView'
+import { GlobalAgentBar } from '../components/GlobalAgentBar'
 import { ErrorDistributionChart } from '../components/Charts'
 import { KnowledgeLibrary } from '../components/KnowledgeLibrary'
 import { ClassWeakPointWall } from '../components/KnowledgePointWall'
@@ -881,6 +882,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <GlobalAgentBar onOpenSettings={() => navigate('ai')} />
             {tab === 'papers' && (
               <Button variant="glass" size="sm" type="button" className="hidden md:inline-flex" onClick={() => navigate('papers')}>
                 出卷设置

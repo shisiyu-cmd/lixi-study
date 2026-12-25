@@ -93,6 +93,8 @@ export type SubQuestion = {
 export type ReplaceMode = 'same_node' | 'same_module' | 'renumber' | 'ai_variant'
 
 export type PaperItem = {
+  slot_id?: string
+  family_id?: string
   provider?: string
   external_id?: string
   source_note?: string
@@ -138,9 +140,13 @@ export type PaperItem = {
 }
 export type PlannedSlotItem = {
   index: number
+  slot_id?: string
   section: string
   section_note?: string
   slot_kind: 'choice' | 'blank' | 'essay'
+  question_kind?: 'single_choice' | 'multi_choice' | 'blank' | 'experiment' | 'essay_multi_part'
+  grading_kind?: string
+  min_parts?: number
   node_id: number
   code: string
   name: string
@@ -152,6 +158,9 @@ export type PlannedSlotItem = {
   points: number
   is_innovation: boolean
   has_innovation_template?: boolean
+  has_compatible_innovation?: boolean
+  locked?: boolean
+  locked_fields?: string[]
 }
 export type PaperPlanResponse = {
   title: string
@@ -163,6 +172,14 @@ export type PaperPlanResponse = {
   book: number
   available_books: { book: number; title: string }[]
   slots: PlannedSlotItem[]
+  module_summary?: {
+    module: string
+    count: number
+    points: number
+    count_ratio: number
+    score_ratio: number
+  }[]
+  plan_warnings?: string[]
   personal_auto?: boolean
   student_plans?: {
     student_id: number
@@ -187,6 +204,42 @@ export function bookTitleOf(stage?: StageType, subject?: SubjectType, book?: num
   if (!book) return ''
   const map = stage && subject ? PEP_BOOK_TITLES[`${stage}:${subject}`] : undefined
   return map?.[book] || `第 ${book} 册`
+}
+export type CandidateCard = {
+  candidate_id: string
+  family_id: string
+  source_label: string
+  actual_tier: 'basic' | 'medium' | 'hard'
+  requested_tier: 'basic' | 'medium' | 'hard'
+  tier_matched: boolean
+  focus: string
+  change_summary: string
+  reused_seen: boolean
+  expires_at: string
+  item: PaperItem
+}
+export type CandidatePreviewResponse = {
+  resource: string
+  slot_index: number
+  slot_id: string
+  base_revision: number
+  mode: ReplaceMode
+  current: {
+    code: string
+    name: string
+    module: string
+    family_id: string
+    focus: string
+    tier: string
+    points: number
+    question_kind: string
+  }
+  candidates: CandidateCard[]
+  exhausted: boolean
+  seen_available_count: number
+  cross_tier_available_count?: number
+  reason_code?: string | null
+  message?: string | null
 }
 export type Paper = {
   subject?: SubjectType
