@@ -111,14 +111,17 @@ AGENT_CATALOG: tuple[dict[str, Any], ...] = (
 AGENT_IDS = {a["id"] for a in AGENT_CATALOG}
 AGENT_NAMES = {a["id"]: a["name"] for a in AGENT_CATALOG}
 
+VISION_JOB_TYPES = frozenset({"grade_submission", "step_check"})
+REASONING_JOB_TYPES = frozenset({"ai_variant", "innovate_question", "distill_card", "review_hints"})
+
 GLOBAL_AI_CAPABILITIES: tuple[dict[str, str], ...] = (
-    {"id": "grade_submission", "label": "拍卷识图与批量批改", "module": "拍卷与复核 / 家长上传", "job_type": "grade_submission"},
-    {"id": "review_hints", "label": "复核页采分点 AI 核验", "module": "拍卷与复核", "job_type": "review_hints"},
-    {"id": "ai_variant", "label": "试卷与知识库情境变式", "module": "智能出卷 / 教材知识库", "job_type": "ai_variant"},
-    {"id": "innovate_question", "label": "校本创新题 AI 合成", "module": "校本题库与创新题", "job_type": "innovate_question"},
-    {"id": "distill_card", "label": "教材精讲卡 AI 蒸馏", "module": "教材知识库", "job_type": "distill_card"},
-    {"id": "step_check", "label": "手写解答步骤拍照核对", "module": "学生/家长练习中心", "job_type": "step_check"},
-    {"id": "test_connection", "label": "设置页 AI 连通性检测", "module": "账号与设置", "job_type": "heartbeat"},
+    {"id": "grade_submission", "label": "拍卷识图与批量批改", "module": "拍卷与复核 / 家长上传", "job_type": "grade_submission", "category": "vision"},
+    {"id": "review_hints", "label": "复核页采分点 AI 核验", "module": "拍卷与复核", "job_type": "review_hints", "category": "reasoning"},
+    {"id": "ai_variant", "label": "试卷与知识库情境变式", "module": "智能出卷 / 教材知识库", "job_type": "ai_variant", "category": "reasoning"},
+    {"id": "innovate_question", "label": "校本创新题 AI 合成", "module": "校本题库与创新题", "job_type": "innovate_question", "category": "reasoning"},
+    {"id": "distill_card", "label": "教材精讲卡 AI 蒸馏", "module": "教材知识库", "job_type": "distill_card", "category": "reasoning"},
+    {"id": "step_check", "label": "手写解答步骤拍照核对", "module": "学生/家长练习中心", "job_type": "step_check", "category": "vision"},
+    {"id": "test_connection", "label": "设置页 AI 连通性检测", "module": "账号与设置", "job_type": "heartbeat", "category": "default"},
 )
 
 
@@ -165,25 +168,39 @@ def has_active_agent_route(db: Session, tenant: Tenant | None) -> bool:
     )
 
 
+def resolve_agent_for_job_type(tenant: Tenant | None, job_type: str) -> tuple[str, str]:
+    """Resolve effective ``(agent_id, display_name)`` honoring optional Vision vs Reasoning split."""
+    pref, pref_name, _ = selected_agent_info(tenant)
+    if tenant is None:
+        return pref, pref_name
+    override: str | None = None
+    if job_type in VISION_JOB_TYPES:
+        override = (getattr(tenant, "vision_agent", None) or "").strip() or None
+    elif job_type in REASONING_JOB_TYPES:
+        override = (getattr(tenant, "reasoning_agent", None) or "").strip() or None
+    if override and (override in AGENT_IDS or override == "any"):
+        name = "任意已接入 Agent" if override == "any" else AGENT_NAMES.get(override, override)
+        return override, name
+    return pref, pref_name
+
+
 def get_global_ai_routing_matrix(db: Session, tenant: Tenant, has_api_key: bool) -> list[dict[str, Any]]:
-    """Build the 7-capability global AI routing table displayed in Settings."""
-    pref, pref_name, mode = selected_agent_info(tenant)
+    """Build the 7-capability global AI routing table displayed in Settings (honors Vision/Reasoning split)."""
+    _, _, mode = selected_agent_info(tenant)
     agent_active = has_active_agent_route(db, tenant)
     rows: list[dict[str, Any]] = []
     for cap in GLOBAL_AI_CAPABILITIES:
-        if agent_active:
+        eff_agent, eff_name = resolve_agent_for_job_type(tenant, cap["job_type"])
+        if agent_active or mode == "agent_only":
             route = "agent"
-            target_label = f"→ {pref_name}"
-        elif mode == "agent_only":
-            route = "agent"
-            target_label = f"→ {pref_name}"
+            target_label = f"→ {eff_name}"
         elif has_api_key:
             route = "api_fallback"
             target_label = "→ 传统 API（未签发 Agent 令牌时兜底）" if mode == "agent_first" else "→ 传统 API 优先"
         else:
             route = "unconfigured"
             target_label = "待在上方签发 Agent 令牌或切至「仅用 Agent」"
-        rows.append({**cap, "route": route, "target_label": target_label, "target_agent": pref})
+        rows.append({**cap, "route": route, "target_label": target_label, "target_agent": eff_agent})
     return rows
 
 
@@ -202,11 +219,11 @@ def enqueue_agent_job(
     expected_revision: int | None = None,
     commit: bool = True,
 ) -> AgentJob:
-    """Create and persist a typed AgentJob targeted at the tenant's selected Agent."""
-    pref, _, _ = selected_agent_info(tenant)
-    eff_target = (target_agent or pref or "any").strip()
+    """Create and persist a typed AgentJob targeted at the tenant's selected (or split) Agent."""
+    resolved_id, _ = resolve_agent_for_job_type(tenant, job_type)
+    eff_target = (target_agent or resolved_id or "any").strip()
     if eff_target not in AGENT_IDS and eff_target != "any":
-        eff_target = pref
+        eff_target = resolved_id
     job = AgentJob(
         tenant_id=tenant.id,
         created_by=created_by,
@@ -463,50 +480,16 @@ def build_agent_setup_snippets(base_url: str, token_placeholder: str = "<你的_
 
 
 def build_agent_prompt_for_job(job: AgentJob) -> str:
-    """Render a crisp, self-contained instruction string that any Agent can execute immediately."""
-    p = job.payload or {}
-    if job.job_type == "ai_variant":
-        return (
-            f"请处理理析学情变式出题任务 #{job.id}（学科：{job.subject}，考点：{p.get('node_code', '')} {p.get('node_name', '')}，"
-            f"难度：{p.get('tier', 'medium')}，题型：{p.get('question_kind', 'single_choice')}，分值：{p.get('points', 5)} 分）。\n"
-            f"原题：{p.get('original_stem', '按指定考点与难度独立创作新情境变式')}\n"
-            f"要求：保留同一考点与难度，设计全新的现实情境或推理方式，禁止只改数字；"
-            f"单选题必须提供 4 个互异选项且答案明确；完成后调用 lixi_submit_variant(job_id={job.id}, ...) 提交并通过本地验算。"
-        )
-    if job.job_type == "grade_submission":
-        imgs = p.get("local_image_paths") or p.get("raw_images") or []
-        return (
-            f"请处理理析学情拍卷批改任务 #{job.id}（学科：{job.subject}，提交号：{job.resource_id}，试卷：{p.get('exam_title', '')}，满分：{p.get('expected_total_score', 100)}）。\n"
-            f"试卷图片：{imgs}\n"
-            f"请逐题识别题干与学生作答、对照采分点判分并标注错因与考点代码，"
-            f"完成后调用 lixi_submit_grading(job_id={job.id}, ...) 写入待复核队列（严禁跳过老师复核）。"
-        )
-    if job.job_type == "review_hints":
-        qs = p.get("questions") or []
-        return (
-            f"请处理理析学情复核页采分点核验任务 #{job.id}（提交号：{job.resource_id}，共 {len(qs)} 道主观题）。\n"
-            f"要求：仅依据题干、学生作答摘要和采分点逐条给出命中/部分命中/未命中/待核对及简短依据，严禁改动分数。\n"
-            f"完成后调用 lixi_submit_review_hints(job_id={job.id}, items=[{{'id': 题ID, 'checks': [...]}}]) 提交。"
-        )
-    if job.job_type == "innovate_question":
-        return (
-            f"请处理理析学情校本创新题合成任务 #{job.id}（学科：{job.subject}，考点：{p.get('node_code', '')} {p.get('node_name', '')}，"
-            f"创新类型：{p.get('innovation_type', 'tech_context')}）。\n"
-            f"情境素材：{p.get('background_material', '')}\n"
-            f"要求：结合素材命制贴合中高考要求的高质量原创创新题（附完整答案、解析与采分点），"
-            f"完成后调用 lixi_submit_innovate_question(job_id={job.id}, ...) 提交并通过本地校验。"
-        )
-    if job.job_type == "distill_card":
-        return (
-            f"请处理理析学情知识卡片提炼任务 #{job.id}（考点：{p.get('node_code', '')} {p.get('node_name', '')}，"
-            f"教材：{p.get('textbook_book', '')} · {p.get('section_title', '')}）。\n"
-            f"教材节选：{str(p.get('raw_text') or '')[:600]}\n"
-            f"请提炼原创转述的核心概念、适用条件、经典题型模型与易错陷阱，调用 lixi_submit_knowledge_card(job_id={job.id}, ...) 保存。"
-        )
-    return (
-        f"请处理理析学情手写步骤核对任务 #{job.id}（学科：{job.subject}，题位：{(job.slot_index or 0) + 1}）。\n"
-        f"手写照片：{p.get('local_image_path') or p.get('step_image_url', '')}\n"
-        f"请对照采分点 {p.get('rubric', [])} 逐条核对学生解答步骤并给出依据，调用 lixi_submit_step_check(job_id={job.id}, ...) 回写结果。"
+    """Render a versioned, prompt-injection-safe instruction string from the unified prompt library."""
+    from app.services.prompts import build_agent_job_instruction
+
+    return build_agent_job_instruction(
+        job_id=int(job.id or 0),
+        job_type=job.job_type,
+        subject=job.subject,
+        resource_id=job.resource_id,
+        slot_index=job.slot_index,
+        payload=job.payload or {},
     )
 
 

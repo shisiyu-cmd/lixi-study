@@ -1314,6 +1314,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
 
           {tab === 'kg' && (
             <KnowledgeLibrary
+              admin={admin}
               onPracticeNode={(nodeId, subj, stg) => {
                 setSubject(subj)
                 setFocusNodeId(nodeId)

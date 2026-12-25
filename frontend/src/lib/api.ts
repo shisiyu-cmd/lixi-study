@@ -285,9 +285,10 @@ export const api = {
       body: JSON.stringify(payload),
       signal,
     }),
-  preflightCheckPaper: (paper_id: number, days = 30) =>
+  preflightCheckPaper: (id: number, days = 30, isDraft = false) =>
     request<{
       paper_id: number
+      draft_id?: number | null
       item_count: number
       duplicate_count: number
       duplicate_indices: number[]
@@ -299,7 +300,7 @@ export const api = {
       warnings: string[]
     }>('/api/v1/papers/preflight-check', {
       method: 'POST',
-      body: JSON.stringify({ paper_id, days }),
+      body: JSON.stringify(isDraft ? { draft_id: id, days } : { paper_id: id, days }),
     }),
   aiPregradeSubmission: (submissionId: number, mode: 'checklist' | 'model') =>
     request<{
@@ -776,6 +777,13 @@ export const api = {
       ai_execution_mode: 'agent_first' | 'agent_only' | 'api_first'
       preferred_agent: string
       preferred_agent_name: string
+      vision_agent: string
+      vision_agent_effective: string
+      vision_agent_name: string
+      reasoning_agent: string
+      reasoning_agent_effective: string
+      reasoning_agent_name: string
+      prompt_versions?: Record<string, string>
       global_routing_active: boolean
       routing_matrix: {
         id: string
@@ -822,11 +830,19 @@ export const api = {
   updateAgentBridgeConfig: (payload: {
     ai_execution_mode: 'agent_first' | 'agent_only' | 'api_first'
     preferred_agent: string
+    vision_agent?: string
+    reasoning_agent?: string
   }) =>
     request<{
       ai_execution_mode: 'agent_first' | 'agent_only' | 'api_first'
       preferred_agent: string
       preferred_agent_name: string
+      vision_agent: string
+      vision_agent_effective: string
+      vision_agent_name: string
+      reasoning_agent: string
+      reasoning_agent_effective: string
+      reasoning_agent_name: string
     }>('/api/v1/agent-bridge/config', {
       method: 'PUT',
       body: JSON.stringify(payload),

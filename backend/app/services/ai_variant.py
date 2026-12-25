@@ -24,9 +24,13 @@ from app.seeds.knowledge_graph import STAGE_LABELS, SUBJECT_LABELS
 from app.services.diagrams import build_question_figure
 from app.services.distiller import parse_llm_json
 from app.services.grading import formula_equal, reaction
+from app.services.prompts import build_innovation_question_prompt
 from app.services.variants import equal, generate, stem_family, value
 
-_UNIT_VALID_RE = re.compile(r"^[A-Za-z]+(?:[*/][A-Za-z]+)?(?:\^[23])?$")
+# Accepts standard Chinese & SI STEM units: m/s, m/s^2, m·s^-2, mol·L^-1, kg·m/s^2, Ω, kΩ, μF, ℃, °, %
+_UNIT_VALID_RE = re.compile(
+    r"^[A-Za-zΩμ℃°%]+(?:[·*/][A-Za-zΩμ℃°%]+(?:\^-?[1-4])?)*(?:\^-?[1-4])?$"
+)
 _POSITIVE_PHYS_UNITS = {"kg", "g", "s", "h", "m", "cm", "km", "ohm", "Pa", "kPa", "K", "mol", "mmol", "L", "mL"}
 
 
@@ -412,89 +416,94 @@ def generate_innovative_question(
             timeout=25,
             max_retries=1,
         )
-        prompt = (
-            f"你是2025-2026中国新高考{STAGE_LABELS.get(eff_stage, '')}{SUBJECT_LABELS.get(node.subject, '')}命题专家。"
-            f"请围绕知识点「{node.name}」（核心概念：{core_ctx}），结合以下最新素材编写一道【{inn_label}】：\n"
-            f"素材：{bg}\n\n"
-            "严格返回 JSON（禁止 Markdown 围栏）：\n"
-            '{"stem":"含背景与设问的完整题干（公式用 $...$）","context_carrier":"12字以内情境标题",'
-            '"question_kind":"essay_multi_part 或 blank","points":12,'
-            '"sub_questions":[{"label":"(1)","prompt":"基础保底小问","points":4,"answer":"标准答案","verify_expr":"第(1)问纯数学验算式(可选)","kind":"number"},'
-            '{"label":"(2)","prompt":"进阶建模小问","points":8,"answer":"推导结论","verify_expr":"第(2)问纯数学验算式(可选)","kind":"manual"}],'
-            '"answer":"汇总参考答案","verify_expr":"单问纯数学验算式(可选)","solution":"详细解析",'
-            '"rubric":[{"name":"采分点1","points":4},{"name":"采分点2","points":8}],'
-            '"scaffolding_hints":["提示1（读题破译）","提示2（转化建式）","提示3（关键一步）"]}'
-        )
-        try:
-            resp = client.chat.completions.create(
-                model=resolved_model,
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.35,
-                timeout=25,
+        stage_cn = STAGE_LABELS.get(eff_stage, "")
+        subj_cn = SUBJECT_LABELS.get(node.subject, "")
+        last_err = ""
+        for _attempt in range(2):
+            prompt = build_innovation_question_prompt(
+                stage_cn=stage_cn,
+                subj_cn=subj_cn,
+                node_code=node.code,
+                node_name=node.name,
+                core_ctx=core_ctx,
+                inn_label=inn_label,
+                background_material=bg,
+                last_error=last_err,
             )
-            data = _extract_json(resp.choices[0].message.content or "")
-            stem = _text_val(data.get("stem"))
-            solution = _text_val(data.get("solution"))
-            raw_subqs_field = data.get("sub_questions")
-            raw_subqs = raw_subqs_field if isinstance(raw_subqs_field, list) else []
-            raw_rubric = data.get("rubric") if isinstance(data.get("rubric"), list) else []
-            raw_answer = _text_val(data.get("answer"))
+            fallback_reason = ""
+            verify_error = ""
+            try:
+                resp = client.chat.completions.create(
+                    model=resolved_model,
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0.35 if _attempt == 0 else 0.15,
+                    timeout=25,
+                )
+                data = _extract_json(resp.choices[0].message.content or "")
+                stem = _text_val(data.get("stem"))
+                solution = _text_val(data.get("solution"))
+                raw_subqs_field = data.get("sub_questions")
+                raw_subqs = raw_subqs_field if isinstance(raw_subqs_field, list) else []
+                raw_rubric = data.get("rubric") if isinstance(data.get("rubric"), list) else []
+                raw_answer = _text_val(data.get("answer"))
 
-            # Never silently drop malformed or promptless sub-questions to make the remaining item look valid!
-            subqs_malformed = False
-            raw_subq_total = 0
-            if raw_subqs_field is not None and not isinstance(raw_subqs_field, list):
-                subqs_malformed = True
-            for sq in raw_subqs:
-                if not isinstance(sq, dict) or not _text_val(sq.get("prompt")) or not _text_val(sq.get("answer")):
+                # Never silently drop malformed or promptless sub-questions to make the remaining item look valid!
+                subqs_malformed = False
+                raw_subq_total = 0
+                if raw_subqs_field is not None and not isinstance(raw_subqs_field, list):
                     subqs_malformed = True
-                    break
-                pts_v = sq.get("points")
-                if pts_v is not None:
-                    try:
-                        p_num = float(pts_v)
-                        if p_num <= 0 or p_num > 100:
-                            subqs_malformed = True
-                            break
-                        raw_subq_total += int(round(p_num))
-                    except (TypeError, ValueError):
+                for sq in raw_subqs:
+                    if not isinstance(sq, dict) or not _text_val(sq.get("prompt")) or not _text_val(sq.get("answer")):
                         subqs_malformed = True
                         break
-                else:
-                    raw_subq_total += 4
+                    pts_v = sq.get("points")
+                    if pts_v is not None:
+                        try:
+                            p_num = float(pts_v)
+                            if p_num <= 0 or p_num > 100:
+                                subqs_malformed = True
+                                break
+                            raw_subq_total += int(round(p_num))
+                        except (TypeError, ValueError):
+                            subqs_malformed = True
+                            break
+                    else:
+                        raw_subq_total += 4
 
-            top_pts_invalid = False
-            raw_top_pts_field = data.get("points")
-            if raw_top_pts_field is not None:
-                try:
-                    raw_top_pts = int(round(float(raw_top_pts_field)))
-                    if raw_top_pts <= 0 or raw_top_pts > 100:
+                top_pts_invalid = False
+                raw_top_pts_field = data.get("points")
+                if raw_top_pts_field is not None:
+                    try:
+                        raw_top_pts = int(round(float(raw_top_pts_field)))
+                        if raw_top_pts <= 0 or raw_top_pts > 100:
+                            top_pts_invalid = True
+                    except (TypeError, ValueError):
+                        raw_top_pts = 12 if raw_subqs else 6
                         top_pts_invalid = True
-                except (TypeError, ValueError):
+                else:
                     raw_top_pts = 12 if raw_subqs else 6
-                    top_pts_invalid = True
-            else:
-                raw_top_pts = 12 if raw_subqs else 6
 
-            if subqs_malformed or (raw_subqs and raw_subq_total > 100) or (not raw_subqs and top_pts_invalid):
-                total_pts, subqs, rubric = 0, [], []
-                points_valid = not ((raw_subqs and raw_subq_total > 100) or (not raw_subqs and top_pts_invalid))
-            else:
-                total_pts, subqs, rubric = _reconcile_points_and_rubric(raw_subqs, raw_rubric, raw_top_pts)
-                points_valid = 1 <= total_pts <= 100
+                if subqs_malformed or (raw_subqs and raw_subq_total > 100) or (not raw_subqs and top_pts_invalid):
+                    total_pts, subqs, rubric = 0, [], []
+                    points_valid = not ((raw_subqs and raw_subq_total > 100) or (not raw_subqs and top_pts_invalid))
+                else:
+                    total_pts, subqs, rubric = _reconcile_points_and_rubric(raw_subqs, raw_rubric, raw_top_pts)
+                    points_valid = 1 <= total_pts <= 100
 
-            # Enforce answer, solution, sub-question integrity, and shared bank points cap (1..100)
-            has_answer = (len(subqs) == len(raw_subqs) and len(subqs) > 0) if raw_subqs else bool(raw_answer)
-            has_solution = len(solution) >= 6
+                # Enforce answer, solution, sub-question integrity, and shared bank points cap (1..100)
+                has_answer = (len(subqs) == len(raw_subqs) and len(subqs) > 0) if raw_subqs else bool(raw_answer)
+                has_solution = len(solution) >= 6
 
-            if subqs_malformed or len(stem) < 18 or not has_answer or not has_solution or not points_valid:
-                fallback_reason = "llm_incomplete"
-                verify_error = (
-                    "题目总分超出 1~100 分范围"
-                    if not points_valid
-                    else "模型返回的小问、参考答案或解析不完整"
-                )
-            else:
+                if subqs_malformed or len(stem) < 18 or not has_answer or not has_solution or not points_valid:
+                    fallback_reason = "llm_incomplete"
+                    verify_error = (
+                        "题目总分超出 1~100 分范围"
+                        if not points_valid
+                        else "模型返回的小问、参考答案或解析不完整"
+                    )
+                    last_err = verify_error
+                    continue
+
                 # Strict per-subquestion & single-question sandbox verification:
                 # - Any explicit verify_expr failure MUST reject the whole LLM output!
                 # - Multi-part questions are verified=True ONLY when EVERY sub-question passes sandbox verification!
@@ -527,70 +536,73 @@ def generate_innovative_question(
                             break
                         verified_parts += 1
                         all_checks.extend(v_log["checks"])
-                    if fallback_reason != "llm_verify_failed":
-                        if verified_parts == len(subqs):
-                            sandbox_verified = True
-                            sandbox_checks = list(dict.fromkeys(all_checks)) + ["ai_innovation_verified"]
-                        elif verified_parts > 0:
-                            sandbox_verified = False
-                            sandbox_checks = list(dict.fromkeys(all_checks)) + ["ai_innovation_partial_verified_needs_review"]
+                    if fallback_reason == "llm_verify_failed":
+                        last_err = verify_error
+                        continue
+                    if verified_parts == len(subqs):
+                        sandbox_verified = True
+                        sandbox_checks = list(dict.fromkeys(all_checks)) + ["ai_innovation_verified"]
+                    elif verified_parts > 0:
+                        sandbox_verified = False
+                        sandbox_checks = list(dict.fromkeys(all_checks)) + ["ai_innovation_partial_verified_needs_review"]
                 elif top_verify_expr:
                     v_payload = dict(data, stem=stem, answer=raw_answer, verify_expr=top_verify_expr)
                     ok, err_msg, v_log = verify_variant_sandbox(node.subject, v_payload, choice=False)
                     if not ok:
                         fallback_reason = "llm_verify_failed"
                         verify_error = err_msg or "算式与参考答案不一致"
-                    else:
-                        sandbox_verified = True
-                        sandbox_checks = v_log["checks"] + ["ai_innovation_verified"]
+                        last_err = verify_error
+                        continue
+                    sandbox_verified = True
+                    sandbox_checks = v_log["checks"] + ["ai_innovation_verified"]
 
-                if fallback_reason not in ("llm_verify_failed", "llm_incomplete"):
-                    hints = [str(h).strip() for h in (data.get("scaffolding_hints") or []) if str(h).strip()][:3]
-                    if len(hints) < 3:
-                        hints = [
-                            f"提示1（读题破译）：先剥离「{data.get('context_carrier') or inn_label}」背景，找出已知量与待求量。",
-                            f"提示2（转化建式）：联系核心知识点「{node.name}」，列出关键方程或定义式。",
-                            "提示3（关键一步）：分小问逐步代入，注意单位与边界条件验算。",
-                        ]
-                    fig = build_question_figure(node.code, stem)
-                    out: dict[str, Any] = {
-                        "node": node.id,
-                        "code": node.code,
-                        "requested_node_code": node.code,
-                        "source_node_code": node.code,
-                        "name": node.name,
-                        "module": node.module,
-                        "tier": "hard" if innovation_type == "new_definition" else "medium",
-                        "stem": stem,
-                        "kind": "manual" if subqs or data.get("question_kind") == "essay_multi_part" else "number",
-                        "question_kind": data.get("question_kind") or ("essay_multi_part" if subqs else "blank"),
-                        "points": total_pts,
-                        "choices": [],
-                        "key": "" if subqs else raw_answer,
-                        "solution": solution,
-                        "rubric": rubric,
-                        "sub_questions": subqs,
-                        "is_innovation": True,
-                        "innovation_type": innovation_type,
-                        "innovation_label": inn_label,
-                        "context_carrier": str(data.get("context_carrier") or inn_label)[:40],
-                        "scaffolding_hints": hints,
-                        "competency_tags": [inn_label, "情境建模"],
-                        "verified": sandbox_verified,
-                        "needs_teacher_review": not sandbox_verified,
-                        "is_fallback": False,
-                        "fallback_reason": "",
-                        "verify_error": "",
-                        "node_matched": True,
-                        "type_matched": True,
-                        "sandbox_checks": sandbox_checks,
-                        "provider": f"ai-innovation:{resolved_model}",
-                    }
-                    if fig:
-                        out["figure_svg"], out["figure_caption"] = fig
-                    return out
-        except Exception:
-            fallback_reason = "llm_error"
+                hints = [str(h).strip() for h in (data.get("scaffolding_hints") or []) if str(h).strip()][:3]
+                if len(hints) < 3:
+                    hints = [
+                        f"提示1（读题破译）：先剥离「{data.get('context_carrier') or inn_label}」背景，找出已知量与待求量。",
+                        f"提示2（转化建式）：联系核心知识点「{node.name}」，列出关键方程或定义式。",
+                        "提示3（关键一步）：分小问逐步代入，注意单位与边界条件验算。",
+                    ]
+                fig = build_question_figure(node.code, stem)
+                out: dict[str, Any] = {
+                    "node": node.id,
+                    "code": node.code,
+                    "requested_node_code": node.code,
+                    "source_node_code": node.code,
+                    "name": node.name,
+                    "module": node.module,
+                    "tier": "hard" if innovation_type == "new_definition" else "medium",
+                    "stem": stem,
+                    "kind": "manual" if subqs or data.get("question_kind") == "essay_multi_part" else "number",
+                    "question_kind": data.get("question_kind") or ("essay_multi_part" if subqs else "blank"),
+                    "points": total_pts,
+                    "choices": [],
+                    "key": "" if subqs else raw_answer,
+                    "solution": solution,
+                    "rubric": rubric,
+                    "sub_questions": subqs,
+                    "is_innovation": True,
+                    "innovation_type": innovation_type,
+                    "innovation_label": inn_label,
+                    "context_carrier": str(data.get("context_carrier") or inn_label)[:40],
+                    "scaffolding_hints": hints,
+                    "competency_tags": [inn_label, "情境建模"],
+                    "verified": sandbox_verified,
+                    "needs_teacher_review": not sandbox_verified,
+                    "is_fallback": False,
+                    "fallback_reason": "",
+                    "verify_error": "",
+                    "node_matched": True,
+                    "type_matched": True,
+                    "sandbox_checks": sandbox_checks,
+                    "provider": f"ai-innovation:{resolved_model}",
+                }
+                if fig:
+                    out["figure_svg"], out["figure_caption"] = fig
+                return out
+            except Exception:
+                fallback_reason = "llm_error"
+                break
 
     # Strict-first deterministic selection from curated innovation_bank
     picked = (

@@ -1,6 +1,7 @@
-import { AlertTriangle, CheckCircle2, Loader2, Zap } from 'lucide-react'
-import { useMemo } from 'react'
+import { AlertTriangle, Bot, CheckCircle2, Loader2, Zap } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
 import { Button, FileDrop, Input, Pressable, Select } from '../../components/ui'
+import { api } from '../../lib/api'
 import { SUBJECT_META, type SubjectType } from '../../types'
 
 import { SUBJECTS } from './subjects'
@@ -30,6 +31,24 @@ export function ClassUpload(model: ReturnType<typeof useGrading>) {
     retryTaskCtx,
     cancelRetryMode,
   } = model
+  const [agentInfo, setAgentInfo] = useState<{ active: boolean; name: string } | null>(null)
+  useEffect(() => {
+    const refresh = () => {
+      api
+        .getAgentBridgeConfig()
+        .then((c) =>
+          setAgentInfo({
+            active: Boolean(c.global_routing_active),
+            name: c.vision_agent_name || c.preferred_agent_name,
+          }),
+        )
+        .catch(() => {})
+    }
+    refresh()
+    window.addEventListener('lixi:agent-config-changed', refresh)
+    return () => window.removeEventListener('lixi:agent-config-changed', refresh)
+  }, [])
+  const shortVisionAgent = agentInfo ? agentInfo.name.replace(/\s*[（(][^）)]*[）)]/g, '').trim() : ''
 
   const precheck = useMemo(() => {
     const names = new Map<string, number>()
@@ -82,12 +101,21 @@ export function ClassUpload(model: ReturnType<typeof useGrading>) {
             </p>
           </div>
         )}
-        <div>
-          <h2 className="text-base font-semibold text-slate-900">整班自由卷 · 按学生顺序上传</h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            首份卷子自动建立全班共享的题干与课标知识点母版缓存，其余学生 4
-            路并发解析并统一对齐知识点口径，大幅提速并降低视觉调用成本。
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">整班自由卷 · 按学生顺序上传</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {agentInfo?.active
+                ? `已按全局设置路由至「${agentInfo.name}」识图批改（免 API Key），逐生派发并在 Agent 回写后统一进入待复核队列。`
+                : '首份卷子自动建立全班共享的题干与课标知识点母版缓存，其余学生 4 路并发解析并统一对齐知识点口径，大幅提速并降低视觉调用成本。'}
+            </p>
+          </div>
+          {agentInfo?.active && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 text-teal-800 border border-teal-200 px-2.5 py-1 text-[11px] font-semibold">
+              <Bot className="w-3.5 h-3.5" />
+              识图 Agent：{shortVisionAgent}
+            </span>
+          )}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
@@ -218,7 +246,11 @@ export function ClassUpload(model: ReturnType<typeof useGrading>) {
             ) : (
               <>
                 <Zap className="w-4 h-4" />
-                {retryTaskCtx ? '仅提交失败项重试' : '启动整班并发批改'}
+                {retryTaskCtx
+                  ? '仅提交失败项重试'
+                  : agentInfo?.active
+                    ? `交由 ${shortVisionAgent} 整班批改`
+                    : '启动整班并发批改'}
               </>
             )}
           </Button>

@@ -26,9 +26,12 @@ def is_configured() -> bool:
 
 
 def _embed_via_openai_compatible(texts: list[str], model: str) -> list[list[float]] | None:
+    from app.services.ai_providers import resolve_provider_runtime
+
+    _, resolved_base, resolved_key, _ = resolve_provider_runtime()
     settings = get_settings()
-    api_key = (settings.VISION_API_KEY or "").strip()
-    base_url = (settings.VISION_BASE_URL or "").strip().rstrip("/")
+    api_key = (resolved_key or settings.VISION_API_KEY or "").strip()
+    base_url = (resolved_base or settings.VISION_BASE_URL or "").strip().rstrip("/")
     if not api_key or not base_url:
         return None
     try:

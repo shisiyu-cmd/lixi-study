@@ -669,48 +669,57 @@ def _parse_exam_two_stage(
         return None
 
     def _run_block(job: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None, str | None]:
-        try:
-            prompt = _build_two_stage_block_prompt(
-                stage,
-                subject,
-                knowledge_nodes,
-                exam_title,
-                job["block_index"],
-                job["page"],
-                job["box"],
-                job["local_text"],
-                job["sympy_check"],
-                job["ocr_provider"],
-            )
-            data_url = _crop_region_data_url(job["path"], job["box"])
-            client = OpenAI(api_key=api_key, base_url=base_url, timeout=90.0)
-            resp = client.chat.completions.create(
-                model=model,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": prompt},
-                            {"type": "image_url", "image_url": {"url": data_url}},
-                        ],
-                    }
-                ],
-                temperature=0.1,
-            )
-            raw_text = resp.choices[0].message.content or ""
-            data = _extract_json_block(raw_text)
-            if not isinstance(data, dict):
-                return job, None, "输出非 JSON 对象"
-            q = data.get("question")
-            if q is None and ("stem_latex" in data or "question_no" in data):
-                q = data
-            if "question" in data and q is None:
-                return job, None, None  # explicit non-question region
-            if not isinstance(q, dict) or not q:
-                return job, None, "题目数据不完整"
-            return job, q, None
-        except Exception as exc:  # keep other blocks alive
-            return job, None, f"{type(exc).__name__}: {exc}"
+        import time
+
+        prompt = _build_two_stage_block_prompt(
+            stage,
+            subject,
+            knowledge_nodes,
+            exam_title,
+            job["block_index"],
+            job["page"],
+            job["box"],
+            job["local_text"],
+            job["sympy_check"],
+            job["ocr_provider"],
+        )
+        data_url = _crop_region_data_url(job["path"], job["box"])
+        last_err: str | None = None
+        backoff_delays = (0.35, 0.9)
+        for attempt in range(3):
+            try:
+                client = OpenAI(api_key=api_key, base_url=base_url, timeout=90.0)
+                resp = client.chat.completions.create(
+                    model=model,
+                    messages=[
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": prompt},
+                                {"type": "image_url", "image_url": {"url": data_url}},
+                            ],
+                        }
+                    ],
+                    temperature=0.1,
+                )
+                raw_text = resp.choices[0].message.content or ""
+                data = _extract_json_block(raw_text)
+                if not isinstance(data, dict):
+                    last_err = "输出非 JSON 对象"
+                else:
+                    q = data.get("question")
+                    if q is None and ("stem_latex" in data or "question_no" in data):
+                        q = data
+                    if "question" in data and q is None:
+                        return job, None, None  # explicit non-question region
+                    if isinstance(q, dict) and q:
+                        return job, q, None
+                    last_err = "题目数据不完整"
+            except Exception as exc:  # keep other blocks alive and retry transient failures
+                last_err = f"{type(exc).__name__}: {exc}"
+            if attempt < len(backoff_delays):
+                time.sleep(backoff_delays[attempt])
+        return job, None, last_err or "题目块识别失败"
 
     concurrency = max(1, min(int(getattr(settings, "TWO_STAGE_CONCURRENCY", 4) or 4), len(jobs)))
     outcomes: list[tuple[dict[str, Any], dict[str, Any] | None, str | None]] = []

@@ -27,6 +27,8 @@ _QUESTION_RECORD_MIGRATIONS = {
 _TENANT_MIGRATIONS = {
     "ai_execution_mode": "TEXT NOT NULL DEFAULT 'agent_first'",
     "preferred_agent": "TEXT NOT NULL DEFAULT 'antigravity'",
+    "vision_agent": "TEXT",
+    "reasoning_agent": "TEXT",
 }
 
 

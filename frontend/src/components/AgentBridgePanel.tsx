@@ -92,7 +92,11 @@ export function AgentBridgePanel({
     }
   }
 
-  const updatePriority = async (nextMode: ExecutionMode, nextAgent: string) => {
+  const updatePriority = async (
+    nextMode: ExecutionMode,
+    nextAgent: string,
+    overrides?: { vision_agent?: string; reasoning_agent?: string },
+  ) => {
     if (!config) return
     setSavingMode(true)
     setStatusMsg(null)
@@ -100,6 +104,8 @@ export function AgentBridgePanel({
       const updated = await api.updateAgentBridgeConfig({
         ai_execution_mode: nextMode,
         preferred_agent: nextAgent,
+        ...(overrides?.vision_agent !== undefined ? { vision_agent: overrides.vision_agent } : {}),
+        ...(overrides?.reasoning_agent !== undefined ? { reasoning_agent: overrides.reasoning_agent } : {}),
       })
       setConfig((prev) =>
         prev
@@ -108,19 +114,28 @@ export function AgentBridgePanel({
               ai_execution_mode: updated.ai_execution_mode,
               preferred_agent: updated.preferred_agent,
               preferred_agent_name: updated.preferred_agent_name,
+              vision_agent: updated.vision_agent,
+              vision_agent_effective: updated.vision_agent_effective,
+              vision_agent_name: updated.vision_agent_name,
+              reasoning_agent: updated.reasoning_agent,
+              reasoning_agent_effective: updated.reasoning_agent_effective,
+              reasoning_agent_name: updated.reasoning_agent_name,
             }
           : prev,
       )
-      if (nextAgent !== 'any') {
+      if (nextAgent !== 'any' && !overrides) {
         setTokenAgentKind(nextAgent)
         if (config.setup_snippets[nextAgent]) setSnippetTab(nextAgent)
       }
       await loadAll(true)
       window.dispatchEvent(new CustomEvent('lixi:agent-config-changed'))
       onModeChange?.(updated.ai_execution_mode, updated.preferred_agent_name)
+      const splitActive = Boolean(updated.vision_agent || updated.reasoning_agent)
       setStatusMsg({
         ok: true,
-        text: `已保存全局 AI 路由策略：${MODE_OPTIONS.find((m) => m.value === updated.ai_execution_mode)?.label} · 默认 Agent：${updated.preferred_agent_name}`,
+        text: splitActive
+          ? `已保存分流策略：识图走「${updated.vision_agent_name}」· 推理走「${updated.reasoning_agent_name}」`
+          : `已保存全局 AI 路由策略：${MODE_OPTIONS.find((m) => m.value === updated.ai_execution_mode)?.label} · 默认 Agent：${updated.preferred_agent_name}`,
       })
     } catch (err) {
       setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '更新 Agent 策略失败' })
@@ -385,16 +400,25 @@ export function AgentBridgePanel({
         </div>
       </div>
 
-      {/* 2.5 Global 7-Capability AI Routing Overview */}
-      <div className="space-y-2.5 rounded-2xl bg-white border border-teal-200/80 p-4">
+      {/* 2.5 Global 7-Capability AI Routing Overview + Optional Vision/Reasoning Split */}
+      <div className="space-y-3 rounded-2xl bg-white border border-teal-200/80 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="text-xs font-semibold text-slate-900">
-              全站 AI 调用统一路由总览（7 项能力共用上方所选 Agent，不仅限试卷）
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="text-xs font-semibold text-slate-900">
+                全站 AI 调用统一路由总览（7 项能力共用上方所选 Agent，不仅限试卷）
+              </div>
+              {(config.vision_agent || config.reasoning_agent) && (
+                <span className="rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 px-2 py-0.5 text-[10px] font-semibold">
+                  已启用识图/推理双路分流
+                </span>
+              )}
             </div>
             <p className="text-[11px] text-slate-500 mt-0.5">
               {config.global_routing_active
-                ? `已生效：全站 7 项 AI 调用均自动走「${config.preferred_agent_name}」，无需第三方 API Key。`
+                ? config.vision_agent || config.reasoning_agent
+                  ? `已生效：识图与拍卷走「${config.vision_agent_name}」，推理与命题走「${config.reasoning_agent_name}」，无需第三方 API Key。`
+                  : `已生效：全站 7 项 AI 调用均自动走「${config.preferred_agent_name}」，无需第三方 API Key。`
                 : '尚未为当前空间签发 Agent 令牌；点击右侧按钮一键启用，或切换至「仅用 Agent（0 API）」即可让全站 7 项 AI 调用立刻生效。'}
             </p>
           </div>
@@ -405,33 +429,112 @@ export function AgentBridgePanel({
             </Button>
           )}
         </div>
+
+        <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className="text-[11px] font-semibold text-slate-700">
+              按任务分流（可选：识图类与推理类分开指定不同 Agent）
+            </span>
+            {(config.vision_agent || config.reasoning_agent) && (
+              <button
+                type="button"
+                disabled={savingMode}
+                onClick={() =>
+                  void updatePriority(config.ai_execution_mode, config.preferred_agent, {
+                    vision_agent: '',
+                    reasoning_agent: '',
+                  })
+                }
+                className="text-[11px] font-medium text-teal-700 hover:text-teal-900 underline underline-offset-2"
+              >
+                恢复全部跟随默认
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                识图与拍卷类 Agent（自由拍卷、整班拍改、大题步骤图）
+              </label>
+              <select
+                aria-label="识图类 Agent"
+                disabled={savingMode}
+                value={config.vision_agent || ''}
+                onChange={(e) =>
+                  void updatePriority(config.ai_execution_mode, config.preferred_agent, {
+                    vision_agent: e.target.value,
+                  })
+                }
+                className="w-full h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800"
+              >
+                <option value="">跟随全局默认（{config.preferred_agent_name}）</option>
+                {config.agent_catalog.map((ag) => (
+                  <option key={ag.id} value={ag.id}>
+                    {ag.name}
+                    {ag.supports_vision ? ' · 支持识图' : ''}
+                  </option>
+                ))}
+                <option value="any">任意已接入 Agent</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                推理与命题类 Agent（AI 变式、创新压轴、教材蒸馏、复核提示）
+              </label>
+              <select
+                aria-label="推理类 Agent"
+                disabled={savingMode}
+                value={config.reasoning_agent || ''}
+                onChange={(e) =>
+                  void updatePriority(config.ai_execution_mode, config.preferred_agent, {
+                    reasoning_agent: e.target.value,
+                  })
+                }
+                className="w-full h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800"
+              >
+                <option value="">跟随全局默认（{config.preferred_agent_name}）</option>
+                {config.agent_catalog.map((ag) => (
+                  <option key={ag.id} value={ag.id}>
+                    {ag.name}
+                  </option>
+                ))}
+                <option value="any">任意已接入 Agent</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {(config.routing_matrix || []).map((row) => (
-            <div
-              key={row.id}
-              className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
-                row.route === 'agent'
-                  ? 'bg-emerald-50/70 border-emerald-200'
-                  : 'bg-slate-50/80 border-slate-200'
-              }`}
-            >
-              <div className="min-w-0">
-                <div className="font-semibold text-slate-800 truncate">{row.label}</div>
-                <div className="text-[10px] text-slate-500 truncate">{row.module}</div>
-              </div>
-              <span
-                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+          {(config.routing_matrix || []).map((row) => {
+            const compactTarget = row.target_label.replace(/\s*[（(][^）)]*[）)]/g, '').trim()
+            return (
+              <div
+                key={row.id}
+                className={`flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
                   row.route === 'agent'
-                    ? 'bg-emerald-100 text-emerald-800'
-                    : row.route === 'api_fallback'
-                      ? 'bg-sky-100 text-sky-800'
-                      : 'bg-slate-200 text-slate-600'
+                    ? 'bg-emerald-50/70 border-emerald-200'
+                    : 'bg-slate-50/80 border-slate-200'
                 }`}
               >
-                {row.target_label}
-              </span>
-            </div>
-          ))}
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-800 leading-snug">{row.label}</div>
+                  <div className="text-[10px] text-slate-500">{row.module}</div>
+                </div>
+                <span
+                  title={row.target_label}
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                    row.route === 'agent'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : row.route === 'api_fallback'
+                        ? 'bg-sky-100 text-sky-800'
+                        : 'bg-slate-200 text-slate-600'
+                  }`}
+                >
+                  {compactTarget}
+                </span>
+              </div>
+            )
+          })}
         </div>
       </div>
 

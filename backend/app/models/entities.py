@@ -41,6 +41,8 @@ class Tenant(Base):
     vision_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
     ai_execution_mode: Mapped[str] = mapped_column(String(24), nullable=False, default="agent_first")  # agent_first | agent_only | api_first
     preferred_agent: Mapped[str] = mapped_column(String(40), nullable=False, default="antigravity")
+    vision_agent: Mapped[str | None] = mapped_column(String(40), nullable=True)  # optional override for grade_submission / step_check
+    reasoning_agent: Mapped[str | None] = mapped_column(String(40), nullable=True)  # optional override for ai_variant / innovate / distill / review_hints
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     memberships: Mapped[list["TenantMembership"]] = relationship(back_populates="tenant", cascade="all, delete-orphan")

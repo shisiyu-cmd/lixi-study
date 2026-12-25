@@ -269,12 +269,32 @@ export function ExamStudioPage(props: StudioProps) {
             </Card>
           )}
           {teacher && opened && (
-            <p className="text-sm text-slate-600" role="status">
-              {opened.mode === 'draft' ? '已保存草稿 · ' : model.sentCount > 0 ? '已派发 ' + model.sentCount + ' 份 · ' : ''}
-              {opened.mode === 'single' && opened.name && <strong>{opened.name} · </strong>}
-              {opened.title} · {opened.items.length} 题 · {opened.total} 分 · 含图{' '}
-              {opened.items.filter((q) => q.figure_svg).length} 题
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2" role="status">
+              <p className="text-sm text-slate-600">
+                {opened.mode === 'draft' ? '已保存草稿 · ' : model.sentCount > 0 ? '已派发 ' + model.sentCount + ' 份 · ' : ''}
+                {opened.mode === 'single' && opened.name && <strong>{opened.name} · </strong>}
+                {opened.title} · {opened.items.length} 题 · {opened.total} 分 · 含图{' '}
+                {opened.items.filter((q) => q.figure_svg).length} 题
+              </p>
+              {preflight && (
+                <span
+                  title={preflight.warnings.length ? preflight.warnings.join('；') : '近 30 天无重复题目，结构指标良好'}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                    preflight.duplicate_count > 0
+                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                      : preflight.health_score >= 85
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-sky-50 text-sky-800 border-sky-200'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  体检 {preflight.health_score} 分 ·{' '}
+                  {preflight.duplicate_count > 0
+                    ? `近30天撞题 ${preflight.duplicate_count} 道`
+                    : '近30天零撞题'}
+                </span>
+              )}
+            </div>
           )}
           <StudentTaskCenter
             {...model}

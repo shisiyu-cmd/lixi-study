@@ -51,9 +51,10 @@ from app.services.agent_bridge import (
     build_agent_prompt_for_job,
     enqueue_agent_job,
     has_active_agent_route,
-    selected_agent_info,
+    resolve_agent_for_job_type,
     serialize_job,
 )
+from app.services.ai_providers import resolve_provider_runtime
 from app.services.diagnosis.engine import recompute_student_mastery
 from app.services.image_tools import erase_handwriting_file
 from app.services.layout import detect_figure_regions_file
@@ -342,7 +343,7 @@ def batch_free_photo_upload(
     ]).encode()).hexdigest()[:32]
     bind = db.get_bind()
     use_agent_batch = (not demo_mode) and has_active_agent_route(db, tenant)
-    pref_agent_batch, pref_name_batch, _ = selected_agent_info(tenant)
+    pref_agent_batch, pref_name_batch = resolve_agent_for_job_type(tenant, "grade_submission")
 
     def _preprocess_and_parse(
         st_id: int, fname: str | None, ext: str | None, raw_bytes: bytes | None, cached_master: list[dict] | None
@@ -377,7 +378,11 @@ def batch_free_photo_upload(
             return rel_urls, None, False, [str(p) for p in proc_imgs]
 
         if not demo_mode:
-            if not settings.VISION_API_KEY.strip():
+            _, _, resolved_batch_key, _ = resolve_provider_runtime(
+                base_url_override=base_url,
+                model_override=model,
+            )
+            if not resolved_batch_key:
                 raise HTTPException(422, "未配置视觉识别服务")
             with Session(bind) as quota_db:
                 reserve_vision(quota_db, tenant_id, len(proc_imgs))
@@ -601,7 +606,7 @@ async def grade_essay_step_photo(
 
     tenant = db.get(Tenant, paper.student.tenant_id)
     if tenant is not None and photo and has_active_agent_route(db, tenant):
-        pref_agent, pref_name, _ = selected_agent_info(tenant)
+        pref_agent, pref_name = resolve_agent_for_job_type(tenant, "step_check")
         settings = get_settings()
         step_dir = settings.upload_path / f"tenant_{tenant.id}" / "step_checks"
         step_dir.mkdir(parents=True, exist_ok=True)
@@ -660,22 +665,15 @@ async def grade_essay_step_photo(
         from openai import OpenAI
 
         from app.services.distiller import parse_llm_json
+        from app.services.prompts import build_step_photo_rubric_prompt
 
         reserve_vision(db, paper.student.tenant_id, 1)
         b64 = base64.b64encode(photo).decode("ascii")
-        rubric_lines = "\n".join(f"- 步骤{i+1}（{r.get('points', 2)}分）：{r.get('name')}" for i, r in enumerate(rubric))
-        prompt = f"""你是严谨的中学理科阅卷老师。请查看学生手写解题过程照片，逐条对照下方采分点核对得分（严禁凭感觉给总分，必须按采分点判定 hit/partial/miss）。
-题目：{item.get('stem', '')}
-参考解析：{item.get('solution', '')}
-采分点：
-{rubric_lines}
-
-严格只输出 JSON：
-{{
-  "student_steps_summary": "概括学生手写的核心步骤",
-  "hits": [{{"name": "采分点名称", "points": 3, "status": "hit|partial|miss", "evidence": "手写照片中的对应依据或缺失说明"}}],
-  "coaching_tip": "一句话鼓励与下一步修正建议"
-}}"""
+        prompt = build_step_photo_rubric_prompt(
+            stem=str(item.get("stem", "")),
+            solution=str(item.get("solution", "")),
+            rubric=rubric,
+        )
         try:
             client = OpenAI(api_key=api_key, base_url=base_url, timeout=25.0)
             resp = client.chat.completions.create(
@@ -829,7 +827,7 @@ async def upload_submission_stream(
     tenant_base = tenant.vision_base_url if tenant else None
     tenant_model = tenant.vision_model if tenant else None
     use_agent_stream = (not demo_mode) and has_active_agent_route(db, tenant)
-    pref_agent_stream, pref_name_stream, _ = selected_agent_info(tenant)
+    pref_agent_stream, pref_name_stream = resolve_agent_for_job_type(tenant, "grade_submission")
 
     def event_stream():
         yield "data: " + json.dumps({"stage": "preprocess", "progress": 20, "message": "正在自动裁边纠偏与高清预处理..."}, ensure_ascii=False) + "\n\n"
@@ -943,7 +941,11 @@ async def upload_submission_stream(
 
             if not demo_mode:
                 try:
-                    if not processed_images or not settings.VISION_API_KEY.strip():
+                    _, _, resolved_stream_key, _ = resolve_provider_runtime(
+                        base_url_override=tenant_base,
+                        model_override=tenant_model,
+                    )
+                    if not processed_images or not resolved_stream_key:
                         raise HTTPException(422, "请上传有效页面并在「账号与设置」接入 Agent 或配置视觉识别服务")
                     reserve_vision(db, student.tenant_id, len(processed_images))
                 except HTTPException as exc:

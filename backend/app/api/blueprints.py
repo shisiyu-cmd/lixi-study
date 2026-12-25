@@ -17,7 +17,7 @@ from app.services.agent_bridge import (
     build_agent_prompt_for_job,
     enqueue_agent_job,
     has_active_agent_route,
-    selected_agent_info,
+    resolve_agent_for_job_type,
     serialize_job,
 )
 from app.services.ai_variant import generate_verified_ai_variant
@@ -68,7 +68,7 @@ def create_ai_verified_variant(
     except HTTPException:
         pass
     if tenant is not None and member is not None and has_active_agent_route(db, tenant):
-        pref_agent, _, _ = selected_agent_info(tenant)
+        pref_agent, _ = resolve_agent_for_job_type(tenant, "ai_variant")
         job = enqueue_agent_job(
             db,
             tenant=tenant,

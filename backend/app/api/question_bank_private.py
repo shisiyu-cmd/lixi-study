@@ -38,7 +38,7 @@ from app.services.agent_bridge import (
     build_agent_prompt_for_job,
     enqueue_agent_job,
     has_active_agent_route,
-    selected_agent_info,
+    resolve_agent_for_job_type,
     serialize_job,
 )
 from app.services.ai_variant import generate_innovative_question
@@ -428,7 +428,7 @@ def synthesize_innovative_question(
         raise HTTPException(404, "知识点不存在")
     _check_subject(db, ctx, node.subject)
     if has_active_agent_route(db, tenant):
-        pref_agent, _, _ = selected_agent_info(tenant)
+        pref_agent, _ = resolve_agent_for_job_type(tenant, "innovate_question")
         job = enqueue_agent_job(
             db,
             tenant=tenant,
@@ -573,7 +573,8 @@ def list_audit_logs(
 
 
 class PreflightRequest(BaseModel):
-    paper_id: int
+    paper_id: int | None = None
+    draft_id: int | None = None
     days: int = Field(default=30, ge=1, le=180)
 
 
@@ -584,50 +585,87 @@ def preflight_check_paper(
     tid: int | None = tenant_header,
     db: Session = Depends(get_db),
 ):
-    """30-day student anti-duplicate check + syllabus/innovation/reading health audit for a paper."""
-    p = db.get(Paper, body.paper_id)
-    if not p:
-        raise HTTPException(404, "试卷不存在")
-    assert_student_access(db, user, p.student_id, tid, p.exam.subject)
+    """30-day anti-duplicate check + syllabus/innovation/reading health audit for a paper OR private draft."""
+    from sqlalchemy import func
+    from app.models.learning import PaperDraft
+
     cutoff = datetime.now(UTC) - timedelta(days=body.days)
-
-    # Collect stem fingerprints from other recent papers & submissions of this student
     seen_fps: set[str] = set()
-    recent_papers = (
-        db.query(Paper)
-        .join(Exam, Paper.exam_id == Exam.id)
-        .filter(
-            Paper.student_id == p.student_id,
-            Paper.id != p.id,
-            Exam.subject == p.exam.subject,
-            Exam.created_at >= cutoff,
-        )
-        .all()
-    )
-    for rp in recent_papers:
-        for it in rp.items or []:
-            fp = _norm_stem_fp(it.get("stem", ""))
-            if fp:
-                seen_fps.add(fp)
+    doc_id: int
+    items: list[dict]
 
-    recent_subs = (
-        db.query(ExamSubmission)
-        .join(Exam, ExamSubmission.exam_id == Exam.id)
-        .options(joinedload(ExamSubmission.questions))
-        .filter(
-            ExamSubmission.student_id == p.student_id,
-            Exam.subject == p.exam.subject,
-            ExamSubmission.created_at >= cutoff,
+    if body.draft_id is not None:
+        tenant, mem = get_active_teacher_tenant(user, tid, db)
+        draft = db.get(PaperDraft, body.draft_id)
+        if not draft or draft.exam.tenant_id != tenant.id or draft.exam.created_by != user.id:
+            raise HTTPException(404, "试卷草稿不存在")
+        _check_subject(db, (tenant, mem), draft.exam.subject)
+        doc_id = draft.id
+        items = list(draft.items or [])
+        recent_drafts = (
+            db.query(PaperDraft)
+            .join(Exam, PaperDraft.exam_id == Exam.id)
+            .filter(
+                Exam.tenant_id == tenant.id,
+                Exam.created_by == user.id,
+                Exam.subject == draft.exam.subject,
+                PaperDraft.exam_id != draft.exam_id,
+                Exam.created_at >= cutoff,
+            )
+            .all()
         )
-        .all()
-    )
-    for rs in recent_subs:
-        for q in rs.questions:
-            fp = _norm_stem_fp(q.stem_latex)
-            if fp:
-                seen_fps.add(fp)
+        for rd in recent_drafts:
+            for it in rd.items or []:
+                fp = _norm_stem_fp(it.get("stem", ""))
+                if fp:
+                    seen_fps.add(fp)
+    elif body.paper_id is not None:
+        p = db.get(Paper, body.paper_id)
+        if not p:
+            raise HTTPException(404, "试卷不存在")
+        assert_student_access(db, user, p.student_id, tid, p.exam.subject)
+        doc_id = p.id
+        items = list(p.items or [])
 
-    items = list(p.items or [])
+        recent_papers = (
+            db.query(Paper)
+            .join(Exam, Paper.exam_id == Exam.id)
+            .filter(
+                Paper.student_id == p.student_id,
+                Paper.id != p.id,
+                Exam.subject == p.exam.subject,
+                Exam.created_at >= cutoff,
+            )
+            .all()
+        )
+        for rp in recent_papers:
+            for it in rp.items or []:
+                fp = _norm_stem_fp(it.get("stem", ""))
+                if fp:
+                    seen_fps.add(fp)
+
+        prov_lower = func.lower(func.coalesce(ExamSubmission.parser_provider, ""))
+        recent_subs = (
+            db.query(ExamSubmission)
+            .join(Exam, ExamSubmission.exam_id == Exam.id)
+            .options(joinedload(ExamSubmission.questions))
+            .filter(
+                ExamSubmission.student_id == p.student_id,
+                Exam.subject == p.exam.subject,
+                ExamSubmission.status == "confirmed",
+                ~prov_lower.like("demo%"),
+                ~prov_lower.like("seed-demo%"),
+                ExamSubmission.created_at >= cutoff,
+            )
+            .all()
+        )
+        for rs in recent_subs:
+            for q in rs.questions:
+                fp = _norm_stem_fp(q.stem_latex)
+                if fp:
+                    seen_fps.add(fp)
+    else:
+        raise HTTPException(422, "请提供 paper_id 或 draft_id")
     dup_indices: list[int] = []
     inn_count = 0
     total_chars = 0
@@ -647,7 +685,8 @@ def preflight_check_paper(
     avg_chars = round(total_chars / n, 1)
     warnings: list[str] = []
     if dup_indices:
-        warnings.append(f"第 {'、'.join(str(i + 1) for i in dup_indices)} 题与该生近 {body.days} 天做过的题目高度重复，建议点「换一题」。")
+        scope_label = f"近 {body.days} 天已建草稿" if body.draft_id is not None else f"该生近 {body.days} 天做过的题目"
+        warnings.append(f"第 {'、'.join(str(i + 1) for i in dup_indices)} 题与{scope_label}高度重复，建议点「换一题」。")
     if len(items) >= 6 and inn_count == 0:
         warnings.append("本卷暂未包含高考创新题（新定义/科技情境/开放性试题），建议开启创新题配比或插入 1–2 道创新压轴。")
     if avg_chars > 260:
@@ -655,7 +694,8 @@ def preflight_check_paper(
 
     health = max(40, 100 - len(dup_indices) * 12 - (8 if len(items) >= 6 and inn_count == 0 else 0))
     return {
-        "paper_id": p.id,
+        "paper_id": doc_id,
+        "draft_id": body.draft_id,
         "item_count": len(items),
         "duplicate_count": len(dup_indices),
         "duplicate_indices": dup_indices,

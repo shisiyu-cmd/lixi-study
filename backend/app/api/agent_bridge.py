@@ -29,6 +29,7 @@ from app.services.agent_bridge import (
     has_active_agent_route,
     openai_function_tools_schema,
     openapi_plugin_spec,
+    resolve_agent_for_job_type,
     serialize_job,
     serialize_token,
     verify_and_apply_distill_job,
@@ -69,6 +70,8 @@ def _resolve_agent_or_teacher(
 class AgentConfigUpdate(BaseModel):
     ai_execution_mode: Literal["agent_first", "agent_only", "api_first"]
     preferred_agent: str = Field(min_length=1, max_length=40)
+    vision_agent: str | None = Field(default=None, max_length=40)
+    reasoning_agent: str | None = Field(default=None, max_length=40)
 
 
 class CreateTokenBody(BaseModel):
@@ -111,6 +114,10 @@ def get_agent_bridge_config(
     base_url = str(request.base_url).rstrip("/")
     mode = tenant.ai_execution_mode if tenant.ai_execution_mode in EXECUTION_MODES else "agent_first"
     pref = tenant.preferred_agent if (tenant.preferred_agent in AGENT_IDS or tenant.preferred_agent == "any") else "antigravity"
+    vis_eff, vis_name = resolve_agent_for_job_type(tenant, "grade_submission")
+    rea_eff, rea_name = resolve_agent_for_job_type(tenant, "ai_variant")
+    from app.services.prompts import PROMPT_VERSIONS
+
     _, _, api_key, _ = resolve_provider_runtime(
         base_url_override=tenant.vision_base_url,
         model_override=tenant.vision_model,
@@ -119,6 +126,13 @@ def get_agent_bridge_config(
         "ai_execution_mode": mode,
         "preferred_agent": pref,
         "preferred_agent_name": "任意已接入 Agent" if pref == "any" else AGENT_NAMES.get(pref, pref),
+        "vision_agent": tenant.vision_agent or "",
+        "vision_agent_effective": vis_eff,
+        "vision_agent_name": vis_name,
+        "reasoning_agent": tenant.reasoning_agent or "",
+        "reasoning_agent_effective": rea_eff,
+        "reasoning_agent_name": rea_name,
+        "prompt_versions": dict(PROMPT_VERSIONS),
         "global_routing_active": has_active_agent_route(db, tenant),
         "routing_matrix": get_global_ai_routing_matrix(db, tenant, bool(api_key)),
         "local_clis": detect_local_agent_clis(),
@@ -145,13 +159,36 @@ def update_agent_bridge_config(
     pref = body.preferred_agent.strip()
     if pref not in AGENT_IDS and pref != "any":
         raise HTTPException(422, f"未知的 Agent 类型：{pref}")
+
+    def _clean_override(val: str | None) -> str | None:
+        if val is None:
+            return None
+        s = val.strip()
+        if not s:
+            return None
+        if s not in AGENT_IDS and s != "any":
+            raise HTTPException(422, f"未知的分流 Agent 类型：{s}")
+        return s
+
     tenant.ai_execution_mode = body.ai_execution_mode
     tenant.preferred_agent = pref
+    if body.vision_agent is not None:
+        tenant.vision_agent = _clean_override(body.vision_agent)
+    if body.reasoning_agent is not None:
+        tenant.reasoning_agent = _clean_override(body.reasoning_agent)
     db.commit()
+    vis_eff, vis_name = resolve_agent_for_job_type(tenant, "grade_submission")
+    rea_eff, rea_name = resolve_agent_for_job_type(tenant, "ai_variant")
     return {
         "ai_execution_mode": tenant.ai_execution_mode,
         "preferred_agent": tenant.preferred_agent,
         "preferred_agent_name": "任意已接入 Agent" if pref == "any" else AGENT_NAMES.get(pref, pref),
+        "vision_agent": tenant.vision_agent or "",
+        "vision_agent_effective": vis_eff,
+        "vision_agent_name": vis_name,
+        "reasoning_agent": tenant.reasoning_agent or "",
+        "reasoning_agent_effective": rea_eff,
+        "reasoning_agent_name": rea_name,
     }
 
 
@@ -220,7 +257,8 @@ def create_workbench_job(
     db: Session = Depends(get_db),
 ):
     tenant, member = ctx
-    target_agent = (body.target_agent or tenant.preferred_agent or "any").strip()
+    default_for_type, _ = resolve_agent_for_job_type(tenant, body.job_type)
+    target_agent = (body.target_agent or default_for_type or "any").strip()
     if target_agent not in AGENT_IDS and target_agent != "any":
         raise HTTPException(422, f"未知目标 Agent：{target_agent}")
 

@@ -31,8 +31,9 @@ from app.schemas.schemas import SubmissionListItem, SubmissionOut, SubmissionRev
 from app.services.agent_bridge import (
     enqueue_agent_job,
     has_active_agent_route,
-    selected_agent_info,
+    resolve_agent_for_job_type,
 )
+from app.services.ai_providers import resolve_provider_runtime
 from app.services.audit import record_audit
 from app.services.diagnosis.engine import recompute_student_mastery
 from app.services.parser.vision_parser import PageLimitError, preprocess_uploaded_files
@@ -57,11 +58,15 @@ def upload_and_parse_exam(
     student, role_used = assert_student_access(db, user, student_id, x_tenant_id, subject, write=True)
     tenant = db.query(Tenant).filter(Tenant.id == student.tenant_id).first()
     use_agent = (not demo_mode) and has_active_agent_route(db, tenant)
+    _, _, resolved_api_key, _ = resolve_provider_runtime(
+        base_url_override=tenant.vision_base_url if tenant else None,
+        model_override=tenant.vision_model if tenant else None,
+    )
     if demo_mode and (files or role_used == "student" or get_settings().APP_ENV != "development"):
         raise HTTPException(422, "演示模式仅限本地无图体验")
     if not demo_mode and not files:
         raise HTTPException(422, "请上传试卷并在服务端配置视觉识别，或明确选择演示模式")
-    if not demo_mode and not use_agent and not get_settings().VISION_API_KEY.strip():
+    if not demo_mode and not use_agent and not resolved_api_key:
         raise HTTPException(422, "请上传试卷并在「账号与设置」接入 Agent 或配置视觉识别，或明确选择演示模式")
     if len(files) > 20 or sum(f.size or 0 for f in files) > 50 * 1024**2:
         raise HTTPException(413, "每次最多上传 20 个文件、共 50 MB")
@@ -128,7 +133,7 @@ def upload_and_parse_exam(
         node_by_code = {n.code: n for n in kg_nodes}
 
         if use_agent and tenant is not None:
-            pref_agent, pref_name, _ = selected_agent_info(tenant)
+            pref_agent, pref_name = resolve_agent_for_job_type(tenant, "grade_submission")
             from app.services.image_tools import erase_handwriting_file
 
             for p in processed_images:

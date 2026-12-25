@@ -222,37 +222,42 @@ def distill_textbook_section(
     raw_text: str,
     *,
     offline_only: bool = False,
+    base_url_override: str | None = None,
+    model_override: str | None = None,
+    reserve_fn: Any = None,
 ) -> dict[str, Any]:
     """
     Distill raw PEP textbook chapter/section text into a structured KnowledgeCard
     (copyright-safe pedagogical paraphrasing: core concepts, applicable conditions,
     problem models, and common pitfalls).
     """
-    settings = get_settings()
-    api_key = settings.VISION_API_KEY.strip()
+    from app.services.ai_providers import resolve_provider_runtime
+    from app.services.prompts import build_textbook_distill_prompt
+
+    _, base_url, api_key, resolved_model = resolve_provider_runtime(
+        base_url_override=base_url_override,
+        model_override=model_override,
+    )
     result: dict[str, Any] | None = None
 
-    if not offline_only and api_key:
+    if not offline_only and api_key and base_url:
         stage_cn = STAGE_LABELS.get(node.stage, node.stage)
         subj_cn = SUBJECT_LABELS.get(node.subject, node.subject)
-        prompt = f"""你是资深的中国{stage_cn}{subj_cn}教研员。请将下方人教版教材节选蒸馏为结构化、原创转述的知识点精讲卡片（严禁整段照搬原文，公式使用 $...$ LaTeX）。
-目标知识点：[{node.code}] {node.name}（教材：{textbook_book} · {section_title}）
-
-教材/教参素材：
-{raw_text[:4000]}
-
-严格只输出一个 JSON 对象：
-{{
-  "core_concepts": ["核心定律/公式精炼转述1", "核心概念2"],
-  "applicable_conditions": ["公式或结论的适用前提与边界条件"],
-  "problem_models": ["中高考常考解题模型1", "模型2"],
-  "common_pitfalls": ["学生高频易错陷阱1", "陷阱2"],
-  "exam_frequency": 0.85
-}}"""
+        prompt = build_textbook_distill_prompt(
+            stage_cn=stage_cn,
+            subj_cn=subj_cn,
+            node_code=node.code,
+            node_name=node.name,
+            textbook_book=textbook_book,
+            section_title=section_title,
+            raw_text=raw_text,
+        )
+        if callable(reserve_fn):
+            reserve_fn()
         try:
-            client = OpenAI(api_key=api_key, base_url=settings.VISION_BASE_URL, timeout=45.0)
+            client = OpenAI(api_key=api_key, base_url=base_url, timeout=45.0)
             resp = client.chat.completions.create(
-                model=settings.VISION_MODEL,
+                model=resolved_model,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.2,
             )
@@ -265,7 +270,7 @@ def distill_textbook_section(
                 "problem_models": list(parsed.get("problem_models", []))[:5],
                 "common_pitfalls": list(parsed.get("common_pitfalls", []))[:5],
                 "exam_frequency": max(0.1, min(1.0, float(parsed.get("exam_frequency", 0.75)))),
-                "provider": f"llm:{settings.VISION_MODEL}",
+                "provider": f"llm:{resolved_model}",
             }
         except Exception:
             result = None

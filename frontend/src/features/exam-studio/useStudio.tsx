@@ -129,11 +129,15 @@ export function useStudio({
     ai_execution_mode: 'agent_first' | 'agent_only' | 'api_first'
     preferred_agent: string
     preferred_agent_name: string
+    raw_preferred_agent: string
+    reasoning_agent: string
     agent_catalog: { id: string; name: string }[]
   }>({
     ai_execution_mode: 'agent_first',
     preferred_agent: 'antigravity',
     preferred_agent_name: 'Antigravity',
+    raw_preferred_agent: 'antigravity',
+    reasoning_agent: '',
     agent_catalog: [],
   })
   const [paperAgentJobs, setPaperAgentJobs] = useState<Awaited<ReturnType<typeof api.listAgentJobs>>>([])
@@ -306,13 +310,13 @@ export function useStudio({
     v,
   )
   useEffect(() => {
-    if (!teacher || !opened?.id || opened.mode === 'draft') {
+    if (!teacher || !opened?.id) {
       setPreflight(null)
       return
     }
     let alive = true
     api
-      .preflightCheckPaper(opened.id)
+      .preflightCheckPaper(opened.id, 30, opened.mode === 'draft')
       .then((res) => {
         if (alive) setPreflight(res)
       })
@@ -705,8 +709,10 @@ export function useStudio({
           if (!alive) return
           setAgentBridge({
             ai_execution_mode: cfg.ai_execution_mode,
-            preferred_agent: cfg.preferred_agent,
-            preferred_agent_name: cfg.preferred_agent_name,
+            preferred_agent: cfg.reasoning_agent_effective || cfg.preferred_agent,
+            preferred_agent_name: cfg.reasoning_agent_name || cfg.preferred_agent_name,
+            raw_preferred_agent: cfg.preferred_agent,
+            reasoning_agent: cfg.reasoning_agent || '',
             agent_catalog: cfg.agent_catalog.map((a) => ({ id: a.id, name: a.name })),
           })
         })
@@ -775,21 +781,37 @@ export function useStudio({
   const switchPreferredAgent = useCallback(
     async (nextAgent: string) => {
       try {
-        const updated = await api.updateAgentBridgeConfig({
-          ai_execution_mode: agentBridge.ai_execution_mode,
-          preferred_agent: nextAgent,
-        })
+        const hasSplit = Boolean(agentBridge.reasoning_agent)
+        const updated = await api.updateAgentBridgeConfig(
+          hasSplit
+            ? {
+                ai_execution_mode: agentBridge.ai_execution_mode,
+                preferred_agent: agentBridge.raw_preferred_agent,
+                reasoning_agent: nextAgent,
+              }
+            : {
+                ai_execution_mode: agentBridge.ai_execution_mode,
+                preferred_agent: nextAgent,
+              },
+        )
         setAgentBridge((prev) => ({
           ...prev,
-          preferred_agent: updated.preferred_agent,
-          preferred_agent_name: updated.preferred_agent_name,
+          preferred_agent: updated.reasoning_agent_effective || updated.preferred_agent,
+          preferred_agent_name: updated.reasoning_agent_name || updated.preferred_agent_name,
+          raw_preferred_agent: updated.preferred_agent,
+          reasoning_agent: updated.reasoning_agent || '',
         }))
-        notify(`已将默认承接 Agent 切换为 ${updated.preferred_agent_name}。`)
+        window.dispatchEvent(new CustomEvent('lixi:agent-config-changed'))
+        notify(
+          hasSplit
+            ? `已将推理与命题类 Agent 切换为 ${updated.reasoning_agent_name}。`
+            : `已将默认承接 Agent 切换为 ${updated.preferred_agent_name}。`,
+        )
       } catch (e) {
         notify((e as Error).message || '切换默认 Agent 失败')
       }
     },
-    [agentBridge.ai_execution_mode],
+    [agentBridge.ai_execution_mode, agentBridge.raw_preferred_agent, agentBridge.reasoning_agent],
   )
 
   const requestAgentVariant = useCallback(

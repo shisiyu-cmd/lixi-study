@@ -20,6 +20,7 @@ export function GlobalAgentBar({ onOpenSettings }: { onOpenSettings: () => void 
   const [jobs, setJobs] = useState<BridgeJob[]>([])
   const [open, setOpen] = useState(false)
   const [switching, setSwitching] = useState(false)
+  const [clearingAll, setClearingAll] = useState(false)
   const [copiedId, setCopiedId] = useState<number | null>(null)
 
   const loadState = useCallback(async () => {
@@ -55,8 +56,28 @@ export function GlobalAgentBar({ onOpenSettings }: { onOpenSettings: () => void 
 
   if (!cfg) return null
 
-  const shortAgent = (cfg.preferred_agent_name || 'Agent').split('（')[0]
+  const stripParen = (name: string) => name.replace(/\s*[（(][^）)]*[）)]/g, '').trim()
+  const shortAgent = stripParen(cfg.preferred_agent_name || 'Agent')
+  const visShort = stripParen(cfg.vision_agent_name || shortAgent)
+  const reaShort = stripParen(cfg.reasoning_agent_name || shortAgent)
+  const hasSplit = Boolean(
+    !cfg.ai_execution_mode.startsWith('api') &&
+      (cfg.vision_agent || cfg.reasoning_agent) &&
+      visShort !== reaShort,
+  )
   const isApiFirst = cfg.ai_execution_mode === 'api_first'
+
+  const handleCancelAllPending = async () => {
+    if (!activeJobs.length) return
+    setClearingAll(true)
+    try {
+      await Promise.all(activeJobs.map((j) => api.cancelAgentJob(j.id).catch(() => null)))
+      await loadState()
+      window.dispatchEvent(new CustomEvent('lixi:agent-config-changed'))
+    } finally {
+      setClearingAll(false)
+    }
+  }
 
   const handleQuickSwitch = async (nextAgent: string) => {
     setSwitching(true)
@@ -80,7 +101,11 @@ export function GlobalAgentBar({ onOpenSettings }: { onOpenSettings: () => void 
           setOpen(true)
           void loadState()
         }}
-        title="查看或切换当前全局 AI Agent 与跨模块任务队列"
+        title={
+          hasSplit
+            ? `已启用双路分流：识图走 ${cfg.vision_agent_name}，推理走 ${cfg.reasoning_agent_name}（点击查看任务队列）`
+            : '查看或切换当前全局 AI Agent 与跨模块任务队列'
+        }
         className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full text-xs font-medium border transition-colors shrink-0 ${
           activeJobs.length > 0
             ? 'bg-teal-600 text-white border-teal-700 shadow-xs'
@@ -90,8 +115,8 @@ export function GlobalAgentBar({ onOpenSettings }: { onOpenSettings: () => void 
         }`}
       >
         <Bot className="w-3.5 h-3.5 shrink-0" />
-        <span className="hidden sm:inline max-w-[130px] truncate">
-          {isApiFirst ? 'API 优先' : shortAgent}
+        <span className={`hidden sm:inline truncate ${hasSplit ? 'max-w-[280px]' : 'max-w-[130px]'}`}>
+          {isApiFirst ? 'API 优先' : hasSplit ? `识图 ${visShort} · 推理 ${reaShort}` : shortAgent}
         </span>
         {activeJobs.length > 0 && (
           <span className="inline-flex items-center justify-center min-w-4 h-4 px-1 rounded-full bg-white text-teal-800 text-[10px] font-bold tabular-nums">
@@ -106,8 +131,25 @@ export function GlobalAgentBar({ onOpenSettings }: { onOpenSettings: () => void 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="font-bold text-slate-900">
-                  当前全局通道：{cfg.global_routing_active ? `已接管 → ${cfg.preferred_agent_name}` : isApiFirst ? '传统 API 优先' : `待启用（${cfg.preferred_agent_name}）`}
+                  当前全局通道：
+                  {cfg.global_routing_active
+                    ? hasSplit
+                      ? `双路分流已接管（识图 ${visShort} · 推理 ${reaShort}）`
+                      : `已接管 → ${cfg.preferred_agent_name}`
+                    : isApiFirst
+                      ? '传统 API 优先'
+                      : `待启用（${cfg.preferred_agent_name}）`}
                 </div>
+                {hasSplit && (
+                  <div className="flex flex-wrap gap-1.5 mt-1">
+                    <span className="rounded-full bg-white border border-teal-200 px-2 py-0.5 text-[10px] font-semibold text-teal-800">
+                      识图类 → {visShort}
+                    </span>
+                    <span className="rounded-full bg-white border border-indigo-200 px-2 py-0.5 text-[10px] font-semibold text-indigo-800">
+                      推理类 → {reaShort}
+                    </span>
+                  </div>
+                )}
                 <div className="text-[11px] text-slate-600 mt-0.5">
                   在此切换 Agent 后，全站 7 项 AI 调用（拍卷、复核、出卷变式、创新题、知识蒸馏、步骤核对）统一生效
                 </div>
@@ -148,11 +190,24 @@ export function GlobalAgentBar({ onOpenSettings }: { onOpenSettings: () => void 
           </div>
 
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold text-slate-800">
                 全站协作任务队列（待处理 {activeJobs.length} 条）
               </span>
-              <span className="text-[11px] text-slate-500">外部 Agent 验算提交后各页面自动刷新</span>
+              <div className="flex items-center gap-2">
+                {activeJobs.length > 1 && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    type="button"
+                    disabled={clearingAll}
+                    onClick={() => void handleCancelAllPending()}
+                  >
+                    {clearingAll ? '清理中…' : '取消全部待处理'}
+                  </Button>
+                )}
+                <span className="text-[11px] text-slate-500">外部 Agent 验算提交后各页面自动刷新</span>
+              </div>
             </div>
             {jobs.length === 0 ? (
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-center text-slate-500">

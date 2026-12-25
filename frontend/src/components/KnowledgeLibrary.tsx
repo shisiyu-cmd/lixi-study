@@ -4,6 +4,7 @@ import {
   BookMarked,
   BookOpen,
   Bot,
+  Check,
   Copy,
   Filter,
   GitBranch,
@@ -14,6 +15,7 @@ import {
   Sparkles,
   UploadCloud,
 } from 'lucide-react'
+import { useState } from 'react'
 import { Subjects } from '../features/shared/Subjects'
 import { type StageType, type SubjectType } from '../types'
 import { KnowledgeGraphView } from './KnowledgeGraphView'
@@ -28,9 +30,12 @@ import { VariantPanel } from '../features/knowledge/VariantPanel'
 
 export function KnowledgeLibrary({
   onPracticeNode,
+  admin = true,
 }: {
   onPracticeNode?: (nodeId: number, subject: SubjectType, stage: StageType) => void
+  admin?: boolean
 }) {
+  const [copiedDistill, setCopiedDistill] = useState(false)
   const model = useKnowledgeLibrary()
   const {
     data,
@@ -87,10 +92,18 @@ export function KnowledgeLibrary({
               variant="glass"
               size="sm"
               type="button"
-              onClick={() => void navigator.clipboard?.writeText(pendingDistillJob.prompt).catch(() => {})}
+              onClick={() => {
+                void navigator.clipboard
+                  ?.writeText(pendingDistillJob.prompt)
+                  .then(() => {
+                    setCopiedDistill(true)
+                    window.setTimeout(() => setCopiedDistill(false), 1600)
+                  })
+                  .catch(() => {})
+              }}
             >
-              <Copy className="w-3 h-3" />
-              复制任务指令
+              {copiedDistill ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+              {copiedDistill ? '已复制指令' : '复制任务指令'}
             </Button>
             <Button variant="ghost" size="sm" type="button" onClick={() => setPendingDistillJob(null)}>
               隐藏
@@ -126,7 +139,8 @@ export function KnowledgeLibrary({
               variant="secondary"
               size="sm"
               type="button"
-              disabled={!activeNode}
+              disabled={!activeNode || !admin}
+              title={admin ? '从教材原文原创提炼精讲知识卡' : '仅空间管理员可蒸馏导入共享教材知识卡'}
               onClick={openDistillForActive}
             >
               <UploadCloud className="w-3.5 h-3.5" />
@@ -287,7 +301,14 @@ export function KnowledgeLibrary({
                         <ArrowUpRight className="w-3.5 h-3.5" />
                       </Button>
                     )}
-                    <Button variant="secondary" size="sm" type="button" onClick={openDistillForActive}>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      type="button"
+                      disabled={!admin}
+                      title={admin ? '编辑或重新蒸馏该考点的教材精讲卡' : '仅空间管理员可编辑/重蒸馏共享教材知识卡'}
+                      onClick={openDistillForActive}
+                    >
                       编辑/重蒸馏
                     </Button>
                   </div>

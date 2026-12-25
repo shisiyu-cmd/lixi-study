@@ -57,6 +57,28 @@ function useNodeCard(nodeId: number | null) {
 
 type NodeItem = StudentDiagnosisReport['weak_points'][number]
 
+function masteryStatusStyle(status?: string | null): string | null {
+  if (!status) return null
+  if (status === '样本待确认') return 'bg-amber-50 text-amber-800 border-amber-200'
+  if (status === '近期连对，待巩固') return 'bg-teal-50 text-teal-800 border-teal-200'
+  if (status === '高危优先') return 'bg-rose-50 text-rose-700 border-rose-200'
+  if (status === '薄弱优先') return 'bg-sky-50 text-sky-800 border-sky-200'
+  if (status === '已攻克') return 'bg-emerald-50 text-emerald-700 border-emerald-200'
+  return 'bg-slate-100 text-slate-600 border-slate-200'
+}
+
+function masteryStatusTip(status?: string | null): string | undefined {
+  if (!status) return undefined
+  if (status === '样本待确认')
+    return '当前仅考查 1 题，已按贝叶斯先验做平滑防偶发误判，建议再补测 1–2 题确认'
+  if (status === '近期连对，待巩固')
+    return '最近连续作答正确，但历史累计掌握度尚未完全回升，建议间隔复测巩固'
+  if (status === '高危优先' || status === '薄弱优先')
+    return '多题失分或稳定低于 75% 掌握线，建议优先安排专项提分练'
+  if (status === '已攻克') return '掌握度稳定达标，可适当降低重复刷题频次'
+  return undefined
+}
+
 export function StudentKnowledgeWall({
   report,
   onPracticeNode,
@@ -180,6 +202,9 @@ export function StudentKnowledgeWall({
                   ? 'bg-rose-50 text-rose-700 border-rose-200'
                   : 'bg-sky-50 text-sky-800 border-sky-200'
                 : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+            const statusStyle = masteryStatusStyle(wp.mastery_status)
+            const showEffective =
+              wp.effective_mastery != null && Math.abs(wp.effective_mastery - wp.mastery_score) >= 3
 
             return (
               <Pressable
@@ -197,6 +222,14 @@ export function StudentKnowledgeWall({
                   <div className="text-sm font-semibold text-slate-900 leading-snug group-hover:text-teal-800">
                     {wp.name}
                   </div>
+                  {wp.mastery_status && statusStyle && (
+                    <span
+                      title={masteryStatusTip(wp.mastery_status)}
+                      className={`inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded border ${statusStyle}`}
+                    >
+                      {wp.mastery_status}
+                    </span>
+                  )}
                 </div>
 
                 <div className="pt-3 mt-2 border-t border-slate-100 flex flex-wrap items-end justify-between gap-2">
@@ -206,7 +239,17 @@ export function StudentKnowledgeWall({
                     >
                       {wp.mastery_score.toFixed(0)}%
                     </div>
-                    <div className="text-[10px] text-slate-400 mt-1">考查 {wp.attempt_count} 题</div>
+                    <div className="text-[10px] text-slate-400 mt-1">
+                      考查 {wp.attempt_count} 题
+                      {showEffective && (
+                        <span
+                          title="贝叶斯平滑有效掌握度：结合考查题量修正小样本波动，避免单题偶发失误被过度放大"
+                          className="ml-1 text-slate-500 underline decoration-dotted underline-offset-2"
+                        >
+                          · 有效 {wp.effective_mastery!.toFixed(0)}%
+                        </span>
+                      )}
+                    </div>
                   </div>
                   <span
                     className={`text-[11px] whitespace-nowrap font-semibold px-2 py-0.5 rounded-md border ${badgeCls}`}
@@ -232,9 +275,19 @@ export function StudentKnowledgeWall({
         {selected && (
           <div className="space-y-4">
             {/* Mastery & Error Summary */}
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="rounded-xl border border-slate-200 p-3 bg-slate-50/70">
-                <div className="text-xs text-slate-500">当前掌握度</div>
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-xs text-slate-500">当前掌握度</span>
+                  {selected.mastery_status && masteryStatusStyle(selected.mastery_status) && (
+                    <span
+                      title={masteryStatusTip(selected.mastery_status)}
+                      className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${masteryStatusStyle(selected.mastery_status)}`}
+                    >
+                      {selected.mastery_status}
+                    </span>
+                  )}
+                </div>
                 <div
                   className={`text-2xl font-bold tabular-nums mt-0.5 ${
                     selected.mastery_score < 60
@@ -246,9 +299,14 @@ export function StudentKnowledgeWall({
                 >
                   {selected.mastery_score.toFixed(1)}%
                 </div>
+                {selected.effective_mastery != null && (
+                  <div className="text-[10px] text-slate-600 mt-0.5">
+                    贝叶斯平滑有效掌握度 {selected.effective_mastery.toFixed(1)}%
+                  </div>
+                )}
                 {selected.bkt_mastery != null && (
                   <div className="text-[10px] text-slate-500 mt-0.5">
-                    BKT 贝叶斯掌握概率 {selected.bkt_mastery}%（置信 {selected.bkt_confidence ?? 0}%）
+                    BKT 掌握概率 {selected.bkt_mastery}%（置信 {selected.bkt_confidence ?? 0}%）
                   </div>
                 )}
               </div>

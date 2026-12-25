@@ -8,7 +8,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.api.deps import check_subject, get_active_teacher_tenant
+from app.api.common import reserve_vision
+from app.api.deps import check_subject, get_active_teacher_tenant, owner
 from app.core.database import get_db
 from app.schemas.schemas import KnowledgeGraphOut, KnowledgeNodeOut
 from app.seeds.knowledge_graph import SUBJECT_ERROR_TYPES
@@ -18,7 +19,7 @@ from app.services.agent_bridge import (
     build_agent_prompt_for_job,
     enqueue_agent_job,
     has_active_agent_route,
-    selected_agent_info,
+    resolve_agent_for_job_type,
     serialize_job,
 )
 from app.services.distiller import distill_textbook_section
@@ -58,13 +59,13 @@ def distill_knowledge(
     ctx=Depends(get_active_teacher_tenant),
     db: Session = Depends(get_db),
 ):
-    tenant, member = ctx
+    tenant, member = owner(ctx)
     node = db.get(KnowledgeNode, body.node_id)
     if not node:
         raise HTTPException(404, "知识点不存在")
     check_subject(db, member, node.subject)
     if not body.offline_only and has_active_agent_route(db, tenant):
-        pref_agent, _, _ = selected_agent_info(tenant)
+        pref_agent, _ = resolve_agent_for_job_type(tenant, "distill_card")
         job = enqueue_agent_job(
             db,
             tenant=tenant,
@@ -103,6 +104,9 @@ def distill_knowledge(
         body.section_title.strip(),
         body.raw_text.strip(),
         offline_only=body.offline_only,
+        base_url_override=tenant.vision_base_url,
+        model_override=tenant.vision_model,
+        reserve_fn=lambda: reserve_vision(db, tenant.id, 0),
     )
 
 
@@ -115,8 +119,8 @@ def get_knowledge_card(node_id: int, db: Session = Depends(get_db)):
     if card is not None:
         from app.services.knowledge_extras import ensure_card_enriched, serialize_card
 
-        ensure_card_enriched(db, node, card)
-        db.commit()
+        if ensure_card_enriched(db, node, card):
+            db.commit()
         card_payload = serialize_card(card, node.code)
     else:
         card_payload = None

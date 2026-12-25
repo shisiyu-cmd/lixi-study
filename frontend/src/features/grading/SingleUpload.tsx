@@ -30,7 +30,12 @@ export function SingleUpload(model: ReturnType<typeof useGrading>) {
     const refresh = () => {
       api
         .getAgentBridgeConfig()
-        .then((c) => setAgentInfo({ active: Boolean(c.global_routing_active), name: c.preferred_agent_name }))
+        .then((c) =>
+          setAgentInfo({
+            active: Boolean(c.global_routing_active),
+            name: c.vision_agent_name || c.preferred_agent_name,
+          }),
+        )
         .catch(() => {})
     }
     refresh()

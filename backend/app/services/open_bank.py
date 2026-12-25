@@ -203,21 +203,34 @@ def insert_reviewed(items, entry, node, exam, points):
     if entry.get("confirmed") is not True:
         raise HTTPException(422, "请先核对题目、答案及知识点")
     kind = r["question_kind"]
-    key = str(entry.get("reviewed_key", "")).strip().upper()
+    raw_key = str(entry.get("reviewed_key", "")).strip()
     if kind == "essay_multi_part" and points < len(r["sub_questions"]):
         raise HTTPException(422, "总分不能少于小问数")
-    pattern = {
-        "essay_multi_part": "",
-        "blank": r"-?\d{1,10}(?:\.\d{1,10})?",
-        "single_choice": "[A-D]",
-        "multi_choice": "[A-D]{2,4}",
-    }
-    if not re.fullmatch(pattern[kind], key) or (
-        kind == "multi_choice" and len(set(key)) != len(key)
-    ):
-        raise HTTPException(422, "答案格式不符合题型")
-    if kind == "multi_choice":
-        key = "".join(sorted(key))
+    if kind == "blank":
+        from app.services.variants import value as _eval_val
+
+        key = raw_key
+        if not key or len(key) > 64:
+            raise HTTPException(422, "答案格式不符合题型")
+        try:
+            parsed_val = _eval_val(key)
+            if not getattr(parsed_val, "is_real", False):
+                raise ValueError("not real")
+        except Exception:
+            raise HTTPException(422, "答案格式不符合题型")
+    else:
+        key = raw_key.upper()
+        pattern = {
+            "essay_multi_part": "",
+            "single_choice": "[A-D]",
+            "multi_choice": "[A-D]{2,4}",
+        }
+        if not re.fullmatch(pattern[kind], key) or (
+            kind == "multi_choice" and len(set(key)) != len(key)
+        ):
+            raise HTTPException(422, "答案格式不符合题型")
+        if kind == "multi_choice":
+            key = "".join(sorted(key))
     author, url, license_name = SOURCES[r["source"]]
     note = f"{ref} · {author} · {license_name}（整理） {url}"
     if r["source"] == "理析原创":

@@ -17,6 +17,7 @@ from app.schemas.schemas import TenantAISettingsUpdate
 from app.services.agent_bridge import (
     detect_local_agent_clis,
     has_active_agent_route,
+    resolve_agent_for_job_type,
     selected_agent_info,
     serialize_token,
 )
@@ -51,9 +52,17 @@ def get_ai_settings(
         base_url_override=tenant.vision_base_url,
         model_override=tenant.vision_model,
     )
+    vis_eff, vis_name = resolve_agent_for_job_type(tenant, "grade_submission")
+    rea_eff, rea_name = resolve_agent_for_job_type(tenant, "ai_variant")
     return {
         "ai_execution_mode": tenant.ai_execution_mode or "agent_first",
         "preferred_agent": tenant.preferred_agent or "antigravity",
+        "vision_agent": tenant.vision_agent or "",
+        "vision_agent_effective": vis_eff,
+        "vision_agent_name": vis_name,
+        "reasoning_agent": tenant.reasoning_agent or "",
+        "reasoning_agent_effective": rea_eff,
+        "reasoning_agent_name": rea_name,
         "calls": usage.calls if usage else 0,
         "pages": usage.pages if usage else 0,
         "limit": settings.VISION_MONTHLY_LIMIT,
@@ -120,14 +129,42 @@ def test_vision(
     tenant, _ = owner(ctx)
     if not force_api and payload is None and has_active_agent_route(db, tenant):
         pref_id, pref_name, mode = selected_agent_info(tenant)
+        vis_id, vis_name = resolve_agent_for_job_type(tenant, "grade_submission")
+        rea_id, rea_name = resolve_agent_for_job_type(tenant, "ai_variant")
         active_tokens = (
             db.query(AgentToken)
             .filter(AgentToken.tenant_id == tenant.id, AgentToken.revoked.is_(False))
             .all()
         )
+        clis = detect_local_agent_clis()
+
+        def _check_channel(target_id: str, target_name: str) -> tuple[bool, str]:
+            matches = [serialize_token(t) for t in active_tokens if target_id == "any" or t.agent_kind == target_id]
+            on = [t for t in matches if t["online"]]
+            cli_ok = bool(clis.get(target_id))
+            if on:
+                return True, f"「{target_name}」已在线（活跃令牌 {len(on)} 个）"
+            if matches or cli_ok:
+                return True, f"「{target_name}」已就绪（令牌 {len(matches)} 个）"
+            return False, f"「{target_name}」尚未签发令牌"
+
+        if vis_id != rea_id:
+            vis_ok, vis_msg = _check_channel(vis_id, vis_name)
+            rea_ok, rea_msg = _check_channel(rea_id, rea_name)
+            all_ok = vis_ok and rea_ok
+            tail = (
+                "识图与推理双路 Agent 均已就绪，免 API Key。"
+                if all_ok
+                else "请为缺少令牌的目标 Agent 签发令牌后再使用对应功能。"
+            )
+            return {
+                "ok": all_ok,
+                "mode": "agent",
+                "message": f"双路分流检测：识图通道{vis_msg}；推理通道{rea_msg}。{tail}",
+            }
+
         matching = [serialize_token(t) for t in active_tokens if pref_id == "any" or t.agent_kind == pref_id]
         online = [t for t in matching if t["online"]]
-        clis = detect_local_agent_clis()
         cli_ready = bool(clis.get(pref_id))
         if online:
             return {
