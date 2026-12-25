@@ -80,6 +80,7 @@ function Browse(props: Props) {
   const { paper } = props
   const [subject, setSubject] = useState(paper?.subject || props.subject)
   const [stage, setStage] = useState(paper?.stage || props.stage)
+  const [code, setCode] = useState('')
   const [q, setQ] = useState('')
   const [source, setSource] = useState('')
   const [kind, setKind] = useState('')
@@ -90,6 +91,14 @@ function Browse(props: Props) {
   const [offset, setOffset] = useState(0)
   const [result, setResult] = useState<{ path: string; data: Results }>()
   const [error, setError] = useState('')
+  const [scopeCatalog, setScopeCatalog] = useState<KP[]>(props.catalog)
+  const [nodeStats, setNodeStats] = useState<{
+    mapped_nodes: number
+    total: number
+    solved: number
+    clean_solved: number
+    by_code: Record<string, { total: number; solved: number; clean_solved: number }>
+  } | null>(null)
   const limit = 6
   const params = new URLSearchParams({
     subject,
@@ -101,11 +110,41 @@ function Browse(props: Props) {
     offset: String(offset),
     limit: String(limit),
   })
+  if (code) params.set('code', code)
   if (year) params.set('year', year)
   if (juniorEssay && series) params.set('series', series)
   const path = '/api/v1/open-bank?' + params.toString()
 
   const data = result?.path === path ? result.data : undefined
+
+  useEffect(() => {
+    let alive = true
+    request<{
+      mapped_nodes: number
+      total: number
+      solved: number
+      clean_solved: number
+      by_code: Record<string, { total: number; solved: number; clean_solved: number }>
+    }>(`/api/v1/open-bank/stats?stage=${stage}&subject=${subject}`)
+      .then((res) => {
+        if (alive) setNodeStats(res)
+      })
+      .catch(() => {
+        if (alive) setNodeStats(null)
+      })
+    if (stage === props.stage && subject === props.subject && props.catalog.length > 0) {
+      setScopeCatalog(props.catalog)
+    } else {
+      request<KP[]>(`/api/v1/catalog?stage=${stage}&subject=${subject}&book=6`)
+        .then((rows) => {
+          if (alive) setScopeCatalog(rows)
+        })
+        .catch(() => {})
+    }
+    return () => {
+      alive = false
+    }
+  }, [stage, subject, props.stage, props.subject, props.catalog])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -128,6 +167,7 @@ function Browse(props: Props) {
   }, [path])
 
   function reset() {
+    setCode('')
     setSource('')
     setOffset(0)
     setQ('')
@@ -213,6 +253,31 @@ function Browse(props: Props) {
             ))}
           </Select>
         )}
+        <Select
+          className="col-span-2 sm:col-span-4"
+          aria-label="考点筛选"
+          value={code}
+          onChange={(e) => {
+            setCode(e.target.value)
+            setOffset(0)
+          }}
+        >
+          <option value="">
+            全部考点
+            {nodeStats
+              ? `（已映射 ${nodeStats.mapped_nodes} 个考点 · 共 ${nodeStats.total.toLocaleString()} 题 · 精选有解析 ${nodeStats.clean_solved.toLocaleString()} 题）`
+              : ''}
+          </option>
+          {scopeCatalog.map((kp) => {
+            const st = nodeStats?.by_code?.[kp.code]
+            return (
+              <option key={kp.code} value={kp.code}>
+                {kp.code} · {kp.name}
+                {st ? `（${st.total} 题 · ${st.solved} 有解析）` : '（0 题 · 可关键词检索）'}
+              </option>
+            )
+          })}
+        </Select>
         <Input
           className="col-span-2"
           aria-label="搜索网络题"
@@ -256,6 +321,24 @@ function Browse(props: Props) {
         )}
       </div>
       <p className="text-xs leading-5 text-slate-600">
+        {code && data && data.total === 0 && (
+          <span className="mb-1.5 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-amber-900">
+            <span>当前精确考点 {code} 在本地外部题包中暂无直接标注题。</span>
+            <Button
+              size="sm"
+              variant="glass"
+              type="button"
+              onClick={() => {
+                const kp = scopeCatalog.find((k) => k.code === code)
+                setCode('')
+                setOffset(0)
+                if (kp) setQ(kp.name.split(/[、，,与及]/)[0].slice(0, 12))
+              }}
+            >
+              按考点名称关键词模糊查找
+            </Button>
+          </span>
+        )}
         {juniorEssay && (
           <span className="block text-teal-800">每道母题只计一次。标有“专项变式”的题可换数据，也可按组号复用。</span>
         )}

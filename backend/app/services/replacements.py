@@ -135,7 +135,7 @@ def _prepare_candidate_item(
                 for s in subs
                 for r in (s.get("rubric") or [])
             ]
-    if old.get("external_id") and out.get("stem") != old.get("stem"):
+    if old.get("external_id") and out.get("external_id") == old.get("external_id") and out.get("stem") != old.get("stem"):
         out.pop("external_id", None)
         out.pop("source_note", None)
         if out.get("figure_svg") == old.get("figure_svg"):
@@ -155,6 +155,7 @@ def _collect_same_node_candidates(
     *,
     limit: int = 3,
     allow_cross_tier: bool = False,
+    include_open_bank: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
     """Collect up to `limit` distinct-family compatible candidates on the same node,
     preserving each candidate's real `actual_tier`. Returns (candidates, cross_tier_available_count)."""
@@ -313,7 +314,7 @@ def _collect_same_node_candidates(
                 "points": points,
                 "choices": list(row.choices or []),
                 "key": row.key or "",
-                "unit": row.unit or "",
+                "unit": str(getattr(row, "unit", "") or ""),
                 "solution": row.solution or "",
                 "rubric": list(row.rubric or []),
                 "sub_questions": list(row.sub_questions or []),
@@ -323,7 +324,47 @@ def _collect_same_node_candidates(
             if row.figure_svg:
                 cand["figure_svg"] = row.figure_svg
                 cand["figure_caption"] = row.figure_caption
-            accept(cand, str(row.tier or "medium"))
+            accept(cand, str(getattr(row, "tier", None) or requested_tier))
+
+    # 4.5) Local 107k open-bank clean solved items on THIS exact node (O(1) inverted index)
+    if include_open_bank:
+        from app.services.open_bank import sample_clean_open_bank_items
+
+        qk_ob = str(
+            old.get("question_kind")
+            or ("essay_multi_part" if old.get("sub_questions") else ("single_choice" if old.get("choices") else "blank"))
+        )
+        need_ob = max(1, limit - len(found))
+        ob_cands = sample_clean_open_bank_items(
+            node,
+            qk_ob,
+            points=points,
+            tier=requested_tier,
+            exclude_stem_families=seen_fams,
+            limit=need_ob + 2,
+            rng=rng,
+        )
+        # If built-in candidates already filled all slots and limit >= 3, surface 1 open-bank option at the last slot
+        if len(found) >= limit and limit >= 3 and ob_cands and not any(
+            str(it.get("provider") or "").startswith("open-bank:") for it in found
+        ):
+            for raw_ob in ob_cands:
+                if not _is_replacement_compatible(raw_ob, old, seen_fams):
+                    continue
+                sf = stem_family(raw_ob["stem"])
+                fid = family_id_of(raw_ob)
+                if sf in seen_fams or fid in seen_family_ids:
+                    continue
+                prepared_ob = _prepare_candidate_item(raw_ob, old, node, mode="same_node", preserve_actual_tier=True)
+                seen_fams.add(sf)
+                seen_family_ids.add(fid)
+                found[-1] = prepared_ob
+                break
+        else:
+            for raw_ob in ob_cands:
+                if len(found) >= limit:
+                    break
+                accept(raw_ob, requested_tier)
 
     # 5) Basic parametric BANK fallback (distinct family from current stem)
     if len(found) < limit and not old.get("sub_questions") and old.get("question_kind") != "multi_choice":
@@ -359,6 +400,7 @@ def preview_candidates(
     limit: int = 3,
     allow_seen: bool = False,
     allow_cross_tier: bool = False,
+    include_open_bank: bool = False,
     expected_revision: int | None = None,
 ) -> dict[str, Any]:
     """Read-only preview of up to `limit` distinct candidate items for a slot. Never mutates DB."""
@@ -396,6 +438,13 @@ def preview_candidates(
     resource_id = p.exam_id if isinstance(p, PaperDraft) else p.id
     old_focus = describe_question_focus(old)
     old_fid = family_id_of(old)
+    from app.services.open_bank import count_clean_open_bank
+
+    old_qk_for_ob = str(
+        old.get("question_kind")
+        or ("essay_multi_part" if old.get("sub_questions") else ("single_choice" if old.get("choices") else "blank"))
+    )
+    open_bank_available_count = count_clean_open_bank(node.stage, node.subject, node.code, old_qk_for_ob)
     candidates_raw: list[dict[str, Any]] = []
     seen_available_count = 0
     cross_tier_available_count = 0
@@ -460,6 +509,7 @@ def preview_candidates(
             blocked,
             limit=limit,
             allow_cross_tier=allow_cross_tier,
+            include_open_bank=include_open_bank,
         )
         if not candidates_raw and not allow_seen and recent:
             seen_cands, _ = _collect_same_node_candidates(
@@ -472,6 +522,7 @@ def preview_candidates(
                 set(paper_stem_keys),
                 limit=limit,
                 allow_cross_tier=allow_cross_tier,
+                include_open_bank=include_open_bank,
             )
             seen_available_count = len(seen_cands)
         if not candidates_raw:
@@ -568,6 +619,8 @@ def preview_candidates(
         "exhausted": len(cards) == 0,
         "seen_available_count": seen_available_count,
         "cross_tier_available_count": cross_tier_available_count,
+        "open_bank_available_count": open_bank_available_count,
+        "include_open_bank": include_open_bank,
         "reason_code": reason_code,
         "message": message,
     }

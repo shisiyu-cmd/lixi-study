@@ -118,6 +118,8 @@ class Blueprint(BaseModel):
     essay_count: int | None = Field(default=None, ge=0, le=20)
     module_quota_mode: Literal["count", "score"] = "count"
     use_ai_variants: bool = False
+    use_teacher_bank: bool = True
+    use_open_bank: bool = False
     include_innovation: bool = False
     innovation_ratio: float = Field(default=0.0, ge=0.0, le=0.5)
     planned_slots: list[PlannedSlot] | None = None
@@ -702,6 +704,97 @@ def _ai_item(db, node, old, tier, excluded, signals, base_url, model):
     return item
 
 
+def _recent_30d_stem_families(
+    db: Session,
+    *,
+    tenant_id: int | None,
+    subject: str,
+    student_ids: list[int],
+    created_by: int | None = None,
+    days: int = 30,
+) -> set[str]:
+    """Collect stem_family hashes from recent 30-day confirmed papers/submissions (or teacher drafts) for dedup."""
+    from datetime import UTC, datetime, timedelta
+    from sqlalchemy import func
+
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    seen: set[str] = set()
+    if student_ids:
+        recent_papers = (
+            db.query(Paper)
+            .join(Exam, Paper.exam_id == Exam.id)
+            .filter(
+                Paper.student_id.in_(student_ids),
+                Exam.subject == subject,
+                Exam.created_at >= cutoff,
+            )
+            .all()
+        )
+        for rp in recent_papers:
+            for it in rp.items or []:
+                s = str(it.get("stem") or "").strip()
+                if s:
+                    seen.add(stem_family(s))
+        prov_lower = func.lower(func.coalesce(ExamSubmission.parser_provider, ""))
+        recent_subs = (
+            db.query(ExamSubmission)
+            .join(Exam, ExamSubmission.exam_id == Exam.id)
+            .options(joinedload(ExamSubmission.questions))
+            .filter(
+                ExamSubmission.student_id.in_(student_ids),
+                Exam.subject == subject,
+                ExamSubmission.status == "confirmed",
+                ~prov_lower.like("demo%"),
+                ~prov_lower.like("seed-demo%"),
+                ExamSubmission.created_at >= cutoff,
+            )
+            .all()
+        )
+        for rs in recent_subs:
+            for q in rs.questions:
+                s = str(q.stem_latex or "").strip()
+                if s:
+                    seen.add(stem_family(s))
+    elif tenant_id is not None and created_by is not None:
+        recent_drafts = (
+            db.query(PaperDraft)
+            .join(Exam, PaperDraft.exam_id == Exam.id)
+            .filter(
+                Exam.tenant_id == tenant_id,
+                Exam.created_by == created_by,
+                Exam.subject == subject,
+                Exam.created_at >= cutoff,
+            )
+            .all()
+        )
+        for rd in recent_drafts:
+            for it in rd.items or []:
+                s = str(it.get("stem") or "").strip()
+                if s:
+                    seen.add(stem_family(s))
+    return seen
+
+
+def _merge_retrieved_into_slot(old: dict, cand: dict) -> dict:
+    """Place a retrieved School Bank or Open Bank item into an existing slot preserving blueprint invariants."""
+    out = dict(cand)
+    points = int(old.get("points") or out.get("points") or 5)
+    out["points"] = points
+    for k in ("section", "section_note", "duration_min", "exam_tag", "slot_id", "p", "difficulty_p"):
+        if old.get(k) is not None and (k in ("section", "section_note", "duration_min", "exam_tag", "slot_id") or out.get(k) is None):
+            out[k] = old[k]
+    if out.get("sub_questions"):
+        subs = _scale_sub_questions(out["sub_questions"], points)
+        out["sub_questions"] = subs
+        if out.get("kind") == "manual":
+            out["rubric"] = [
+                {"name": f"{s.get('label', '')} {r['name']}".strip()[:120], "points": int(r["points"])}
+                for s in subs
+                for r in (s.get("rubric") or [])
+            ]
+    return out
+
+
 def build_items(
     db,
     b,
@@ -719,6 +812,7 @@ def build_items(
     ai_base_url: str | None = None,
     ai_model: str | None = None,
     tenant_id: int | None = None,
+    created_by: int | None = None,
 ):
     try:
         sec_specs = bp.get("sections") if bp else None
@@ -837,6 +931,154 @@ def build_items(
             validate_generated_items(generated_items, norm_specs, strict_innovation=True)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
+
+    # --- Unified Bank Retrieval during automatic paper assembly ---
+    node_by_id_all = {n.id: n for n in (full_catalog or pool)}
+    live_fams = {stem_family(str(row.get("stem") or "")) for row in generated_items if row.get("stem")}
+    recent_30d_fams = (
+        _recent_30d_stem_families(
+            db,
+            tenant_id=tenant_id,
+            subject=b.subject,
+            student_ids=list(student_ids or []),
+            created_by=created_by,
+        )
+        if (getattr(b, "use_teacher_bank", True) or getattr(b, "use_open_bank", False))
+        else set()
+    )
+    filled_by_bank: set[int] = set()
+
+    # 1) School / Teacher Private Bank priority retrieval (strict tenant & sharing isolation + 30-day dedup)
+    if getattr(b, "use_teacher_bank", True) and tenant_id is not None:
+        tb_rows = (
+            db.query(TeacherQuestionBankItem)
+            .filter(
+                TeacherQuestionBankItem.tenant_id == tenant_id,
+                TeacherQuestionBankItem.stage == stage,
+                TeacherQuestionBankItem.subject == b.subject,
+            )
+            .all()
+        )
+        tb_rows = [
+            r for r in tb_rows
+            if r.shared_in_tenant or (created_by is not None and r.created_by == created_by)
+        ]
+        if tb_rows:
+            tb_by_code: dict[str, list[TeacherQuestionBankItem]] = defaultdict(list)
+            tb_by_nid: dict[int, list[TeacherQuestionBankItem]] = defaultdict(list)
+            for r in tb_rows:
+                if r.node_code:
+                    tb_by_code[str(r.node_code).upper()].append(r)
+                if r.node_id:
+                    tb_by_nid[int(r.node_id)].append(r)
+            rng_tb = random.Random()
+            for idx, it in enumerate(generated_items):
+                nd = node_by_id_all.get(it.get("node"))
+                if not nd:
+                    continue
+                slot_qk = str(
+                    it.get("question_kind")
+                    or ("essay_multi_part" if it.get("sub_questions") else ("single_choice" if it.get("choices") else "blank"))
+                )
+                want_inn = bool(it.get("is_innovation"))
+                cands_raw = list({
+                    r.id: r for r in (*tb_by_nid.get(nd.id, ()), *tb_by_code.get(nd.code.upper(), ()))
+                }.values())
+                if not cands_raw:
+                    continue
+                rng_tb.shuffle(cands_raw)
+                for row in cands_raw:
+                    if want_inn and not row.is_innovation:
+                        continue
+                    r_qk = str(row.question_kind or ("single_choice" if row.choices else "blank"))
+                    if r_qk != slot_qk:
+                        continue
+                    if it.get("sub_questions") and not row.sub_questions:
+                        continue
+                    sf = stem_family(row.stem)
+                    if sf in live_fams or sf in recent_30d_fams:
+                        continue
+                    cand: dict = {
+                        "node": nd.id,
+                        "code": nd.code,
+                        "name": nd.name,
+                        "module": nd.module,
+                        "book": book_of(nd),
+                        "stem": row.stem,
+                        "kind": row.kind,
+                        "question_kind": r_qk,
+                        "points": int(it.get("points") or 5),
+                        "tier": str(getattr(row, "tier", None) or it.get("tier") or "medium"),
+                        "choices": list(row.choices or []),
+                        "key": row.key or "",
+                        "unit": str(getattr(row, "unit", "") or ""),
+                        "solution": row.solution or "",
+                        "rubric": list(row.rubric or []),
+                        "sub_questions": list(row.sub_questions or []),
+                        "partial_credit": r_qk == "multi_choice",
+                        "verified": True,
+                        "provider": f"teacher-bank:{row.id}",
+                    }
+                    if row.figure_svg:
+                        cand["figure_svg"] = row.figure_svg
+                        cand["figure_caption"] = row.figure_caption or ""
+                    if row.is_innovation:
+                        cand["is_innovation"] = True
+                        cand["innovation_type"] = row.innovation_type
+                        cand["innovation_label"] = row.innovation_label
+                        cand["context_carrier"] = row.context_carrier
+                        cand["scaffolding_hints"] = list(row.scaffolding_hints or [])
+                    generated_items[idx] = _merge_retrieved_into_slot(it, cand)
+                    live_fams.add(sf)
+                    filled_by_bank.add(idx)
+                    break
+
+    # 2) Local 107k Open-Bank clean solved retrieval (strict code + kind + solution + 30-day dedup +待核对 tag)
+    if getattr(b, "use_open_bank", False):
+        from app.services.open_bank import sample_clean_open_bank_items
+
+        ob_budget = max(2, len(generated_items) // 2)
+        rng_ob = random.Random()
+        # Prioritize multi_choice first (thinnest built-in pool), then single_choice & essay_multi_part
+        eligible_indices: list[tuple[int, int, str]] = []
+        for idx, it in enumerate(generated_items):
+            if idx in filled_by_bank or it.get("is_innovation"):
+                continue
+            qk = str(
+                it.get("question_kind")
+                or ("essay_multi_part" if it.get("sub_questions") else ("single_choice" if it.get("choices") else "blank"))
+            )
+            if qk not in ("multi_choice", "single_choice", "essay_multi_part"):
+                continue
+            prio = 0 if qk == "multi_choice" else (1 if qk == "single_choice" else 2)
+            eligible_indices.append((prio, idx, qk))
+        eligible_indices.sort(key=lambda x: (x[0], x[1]))
+
+        used_ob = 0
+        for _, idx, qk in eligible_indices:
+            if used_ob >= ob_budget:
+                break
+            it = generated_items[idx]
+            nd = node_by_id_all.get(it.get("node"))
+            if not nd:
+                continue
+            picked = sample_clean_open_bank_items(
+                nd,
+                qk,
+                points=int(it.get("points") or 5),
+                tier=str(it.get("tier") or "medium"),
+                exclude_stem_families=live_fams | recent_30d_fams,
+                limit=1,
+                rng=rng_ob,
+            )
+            if not picked:
+                continue
+            cand = picked[0]
+            generated_items[idx] = _merge_retrieved_into_slot(it, cand)
+            live_fams.add(stem_family(cand["stem"]))
+            filled_by_bank.add(idx)
+            used_ob += 1
+
     if b.use_ai_variants and allow_ai:
         from app.services.agent_bridge import has_active_agent_route
 
@@ -1064,6 +1306,7 @@ def create(
                 full_catalog=full_catalog,
                 ai_base_url=exam_tenant.vision_base_url if exam_tenant else None,
                 ai_model=exam_tenant.vision_model if exam_tenant else None,
+                created_by=user.id if role == "teacher" else None,
             )
             generated_items = ensure_item_identities(generated_items)
             # M3 transfer preference: when practice_purpose == "transfer" (or auto on transfer-ready single/personal nodes),
@@ -1400,6 +1643,7 @@ def _pick_same_node_replacement(
     old: dict,
     paper_stems: set[str],
     paper_stem_keys: set[str],
+    include_open_bank: bool = False,
 ) -> dict | None:
     """Multi-source strictly same-node replacement avoiding EVERY stem currently on the paper."""
     from app.services.question_bank.concept_checks import APPLIED, CHECKS
@@ -1601,6 +1845,26 @@ def _pick_same_node_replacement(
     if found:
         return found
 
+    if include_open_bank:
+        from app.services.open_bank import sample_clean_open_bank_items
+
+        qk_ob = str(
+            old.get("question_kind")
+            or ("essay_multi_part" if old.get("sub_questions") else ("single_choice" if old.get("choices") else "blank"))
+        )
+        ob_cands = sample_clean_open_bank_items(
+            node,
+            qk_ob,
+            points=points,
+            tier=tier,
+            exclude_stem_families=paper_stem_keys,
+            limit=3,
+            rng=rng,
+        )
+        for cand in ob_cands:
+            if _is_replacement_compatible(cand, old, paper_stem_keys):
+                return cand
+
     other_tiers = [t for t in ("medium", "hard", "basic") if t != tier]
     found = try_structured(other_tiers, allow_basic_struct=True)
     if found:
@@ -1644,6 +1908,7 @@ def _renumber(node, tier: str, old: dict, paper_stems: set[str]) -> dict:
 class ReplaceItemBody(BaseModel):
     mode: Literal["same_node", "same_module", "renumber", "ai_variant"] = "same_node"
     tier: Literal["basic", "medium", "hard"] | None = None
+    include_open_bank: bool = False
     expected_revision: int | None = None
 
 
@@ -1653,6 +1918,7 @@ class CandidatePreviewBody(BaseModel):
     limit: int = Field(default=3, ge=1, le=5)
     allow_seen: bool = False
     allow_cross_tier: bool = False
+    include_open_bank: bool = False
     expected_revision: int | None = None
 
 
@@ -1687,6 +1953,7 @@ def preview_paper_candidates(
         limit=body.limit,
         allow_seen=body.allow_seen,
         allow_cross_tier=body.allow_cross_tier,
+        include_open_bank=body.include_open_bank,
         expected_revision=body.expected_revision,
     )
 
@@ -1806,7 +2073,11 @@ def replace_question(db, p, index, body):
         # Relax only the history, oldest first. Never relax the live paper constraint.
         for offset in range(len(recent) + 1):
             blocked = paper_stem_keys.union(recent[offset:])
-            new_item = _pick_same_node_replacement(db, p, node, tier, old, paper_stems, blocked)
+            new_item = (
+                _pick_same_node_replacement(db, p, node, tier, old, paper_stems, blocked, True)
+                if body.include_open_bank
+                else _pick_same_node_replacement(db, p, node, tier, old, paper_stems, blocked)
+            )
             if new_item:
                 break
         if new_item is None:
@@ -1850,7 +2121,7 @@ def replace_question(db, p, index, body):
                 for s in subs
                 for r in (s.get("rubric") or [])
             ]
-    if old.get("external_id") and new_item["stem"] != old["stem"]:
+    if old.get("external_id") and new_item.get("external_id") == old.get("external_id") and new_item["stem"] != old["stem"]:
         new_item.pop("external_id", None)
         new_item.pop("source_note", None)
         if new_item.get("figure_svg") == old.get("figure_svg"):

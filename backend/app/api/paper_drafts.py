@@ -145,6 +145,7 @@ def create_draft(
         ai_base_url=tenant.vision_base_url,
         ai_model=tenant.vision_model,
         full_catalog=full_catalog,
+        created_by=member.user_id,
     )
     total = sum(int(it.get("points", 5)) for it in items)
     exam = Exam(
@@ -194,6 +195,7 @@ def preview_draft_candidates(
         limit=body.limit,
         allow_seen=body.allow_seen,
         allow_cross_tier=body.allow_cross_tier,
+        include_open_bank=body.include_open_bank,
         expected_revision=body.expected_revision,
     )
 

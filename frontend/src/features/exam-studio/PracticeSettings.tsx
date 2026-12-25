@@ -43,6 +43,10 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
     points,
     useAiVariants,
     setUseAiVariants,
+    useTeacherBank,
+    setUseTeacherBank,
+    useOpenBank,
+    setUseOpenBank,
     includeInnovation,
     setIncludeInnovation,
     innovationRatio,
@@ -313,6 +317,30 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
       )}
       {teacher && (
         <div className="space-y-2">
+          <div className="rounded-lg border border-teal-200/90 bg-teal-50/50 px-3 py-2 space-y-2">
+            <label className="inline-flex w-full items-center gap-2 text-xs text-slate-800 cursor-pointer">
+              <Switch
+                aria-label="优先检索校本题库"
+                checked={useTeacherBank}
+                onChange={(e) => setUseTeacherBank(e.target.checked)}
+                className="accent-teal-700"
+              />
+              <span>
+                <strong>优先检索校本题库</strong> · 按考点优先抽用本空间已入库好题（近 30 天去重）
+              </span>
+            </label>
+            <label className="inline-flex w-full items-center gap-2 text-xs text-slate-800 cursor-pointer">
+              <Switch
+                aria-label="联动检索 10.7 万本地题包"
+                checked={useOpenBank}
+                onChange={(e) => setUseOpenBank(e.target.checked)}
+                className="accent-teal-700"
+              />
+              <span>
+                <strong>联动检索 10.7 万本地题包</strong> · 按考点精确抽取带完整解析的精选客观/大题（自动避开近 30 天已做题并标「待核对」）
+              </span>
+            </label>
+          </div>
           <label className="inline-flex w-full items-center gap-2 text-xs text-slate-700 bg-indigo-50/70 border border-indigo-200 rounded-lg px-3 py-2 cursor-pointer">
             <Switch
               checked={useAiVariants}

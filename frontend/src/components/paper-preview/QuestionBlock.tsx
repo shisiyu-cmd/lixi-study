@@ -62,11 +62,24 @@ export function QuestionBlock({
             <span className="ml-1.5 text-xs font-sans font-semibold text-teal-700">（实验探究）</span>
           )}
           {!isStudentSheet && (
-            <span className="inline-flex items-center gap-1.5 ml-2 align-middle font-sans">
+            <span className="no-print inline-flex items-center gap-1.5 ml-2 align-middle font-sans">
               <TierBadge tier={item.tier || 'basic'} />
               <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500">
                 {item.name}
               </span>
+              {item.provider?.startsWith('teacher-bank:') && (
+                <span className="text-[10.5px] font-semibold px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200">
+                  校本题库
+                </span>
+              )}
+              {(item.needs_teacher_review || (item.provider?.startsWith('open-bank:') && !item.verified)) && (
+                <span
+                  title="来自 10.7 万本地开源题包（已自带解析），导出或派发前建议核对答案"
+                  className="text-[10.5px] font-semibold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200"
+                >
+                  本地题包 · 待核对
+                </span>
+              )}
             </span>
           )}
         </div>

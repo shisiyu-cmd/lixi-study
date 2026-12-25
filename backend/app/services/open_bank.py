@@ -1,11 +1,13 @@
-"""Local, teacher-reviewed imports. Never sampled by automatic paper generation."""
+"""Local open-bank search, O(1) node-code inverted index, and clean-solved sampler."""
 
 import gzip
 import json
+import random
 import re
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from fastapi import HTTPException
 
@@ -108,6 +110,230 @@ def _prefix(stage, subject):
     return ("J" if stage == "junior" else "S") + subject[0].upper()
 
 
+@lru_cache(maxsize=8)
+def _code_index(stage: str, subject: str) -> dict[str, list[tuple[dict[str, Any], str]]]:
+    """O(1) inverted index mapping 252-node code -> list of (row, search_text) across ALL packs."""
+    by_code: dict[str, list[tuple[dict[str, Any], str]]] = {}
+    prefix = _prefix(stage, subject)
+    for pool in (_index_buckets().get((stage, subject), ()), _pack(prefix).values()):
+        for row, text in pool:
+            if row.get("subject") != subject or row.get("stage") != stage:
+                continue
+            cd = str(row.get("code") or "").strip().upper()
+            if cd:
+                by_code.setdefault(cd, []).append((row, text))
+    return by_code
+
+
+def _is_clean_solved_row(row: dict[str, Any], required_kind: str | None = None) -> bool:
+    """Strict quality gate for automatic retrieval or candidate suggestions from the 107k bank.
+
+    Requires complete solution, valid stem LaTeX parity, and format-verified options/answers.
+    """
+    from app.services.variants import choice_identity, value as _eval_val
+
+    qk = str(row.get("question_kind") or "")
+    if required_kind and qk != required_kind:
+        return False
+    stem = str(row.get("stem") or "").strip()
+    sol = str(row.get("solution") or "").strip()
+    if len(stem) < 10 or len(sol) < 12 or stem.count("$") % 2 != 0:
+        return False
+    key = str(row.get("key") or "").strip().upper()
+    choices = row.get("choices") or []
+
+    if qk == "single_choice":
+        if len(choices) != 4 or key not in ("A", "B", "C", "D"):
+            return False
+        norm_opts = [str(c).strip() for c in choices]
+        if any(not o for o in norm_opts) or len(set(map(choice_identity, norm_opts))) != 4:
+            return False
+        return True
+
+    if qk == "multi_choice":
+        if len(choices) != 4 or not (2 <= len(key) <= 4 and set(key) <= set("ABCD") and len(set(key)) == len(key)):
+            return False
+        norm_opts = [str(c).strip() for c in choices]
+        if any(not o for o in norm_opts) or len(set(map(choice_identity, norm_opts))) != 4:
+            return False
+        return True
+
+    if qk == "blank":
+        raw_k = str(row.get("key") or "").strip()
+        if not raw_k or len(raw_k) > 32:
+            return False
+        try:
+            v = _eval_val(raw_k)
+            return bool(getattr(v, "is_real", False))
+        except Exception:
+            return False
+
+    if qk == "essay_multi_part":
+        subs = row.get("sub_questions") or []
+        return bool(subs) and all(
+            isinstance(s, dict) and str(s.get("prompt") or "").strip() and str(s.get("answer") or "").strip()
+            for s in subs
+        )
+
+    return False
+
+
+@lru_cache(maxsize=8)
+def _clean_solved_index(stage: str, subject: str) -> dict[str, dict[str, list[dict[str, Any]]]]:
+    """Cached O(1) index: code -> question_kind -> list of clean solved rows."""
+    out: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    for code, entries in _code_index(stage, subject).items():
+        for row, _ in entries:
+            if _is_clean_solved_row(row):
+                qk = str(row.get("question_kind") or "")
+                out.setdefault(code, {}).setdefault(qk, []).append(row)
+    return out
+
+
+def code_stats(stage: str, subject: str) -> dict[str, Any]:
+    """Return per-node question counts (total, solved, clean_solved) for the requested scope."""
+    by_code = _code_index(stage, subject)
+    clean_map = _clean_solved_index(stage, subject)
+    nodes_out: dict[str, dict[str, int]] = {}
+    total_rows = 0
+    total_solved = 0
+    total_clean = 0
+    for code, entries in by_code.items():
+        tot = len(entries)
+        sol = sum(1 for row, _ in entries if str(row.get("solution") or "").strip())
+        cln = sum(len(v) for v in clean_map.get(code, {}).values())
+        nodes_out[code] = {"total": tot, "solved": sol, "clean_solved": cln}
+        total_rows += tot
+        total_solved += sol
+        total_clean += cln
+    return {
+        "stage": stage,
+        "subject": subject,
+        "mapped_nodes": len(nodes_out),
+        "total": total_rows,
+        "solved": total_solved,
+        "clean_solved": total_clean,
+        "by_code": nodes_out,
+    }
+
+
+def count_clean_open_bank(stage: str, subject: str, code: str, question_kind: str) -> int:
+    """Fast O(1) count of clean solved open-bank items matching (stage, subject, code, question_kind)."""
+    cd = str(code or "").strip().upper()
+    return len(_clean_solved_index(stage, subject).get(cd, {}).get(question_kind, ()))
+
+
+def format_open_bank_item(
+    row: dict[str, Any],
+    node: Any,
+    points: int,
+    tier: str = "medium",
+) -> dict[str, Any]:
+    """Convert a clean open-bank row into a full PaperItem dict with clear review provenance."""
+    from app.services.variants import _scale_sub_questions, book_of
+
+    ref = str(row["id"])
+    src = str(row.get("source") or "K12")
+    author, url, license_name = SOURCES.get(src, (src, "", "开源题包"))
+    if src == "理析原创":
+        note = f"{ref} · 理析原创"
+    else:
+        note = f"{ref} · {author} · {license_name}（整理） {url}".strip()
+        if src in ("CMID", "ARC-ZH"):
+            note += " https://creativecommons.org/licenses/by-sa/4.0/"
+
+    qk = str(row.get("question_kind") or "single_choice")
+    choices = list(row.get("choices") or [])
+    key = str(row.get("key") or "").strip()
+    if qk == "multi_choice":
+        key = "".join(sorted(key.upper()))
+    elif qk == "single_choice":
+        key = key.upper()
+
+    is_orig = src == "理析原创"
+    item: dict[str, Any] = {
+        "node": node.id,
+        "code": node.code,
+        "name": node.name,
+        "module": node.module,
+        "book": book_of(node),
+        "points": int(points),
+        "tier": tier if tier in ("basic", "medium", "hard") else "medium",
+        "external_id": ref,
+        "source_note": note,
+        "provider": f"open-bank:{src}",
+        "stem": str(row["stem"]).strip(),
+        "choices": choices,
+        "key": key,
+        "solution": str(row.get("solution") or "").strip(),
+        "unit": "",
+        "rubric": [],
+        "question_kind": qk,
+        "partial_credit": qk == "multi_choice",
+        "kind": "manual" if qk == "essay_multi_part" else ("choice" if choices else "number"),
+        "verified": is_orig,
+        "needs_teacher_review": not is_orig,
+    }
+    if qk == "essay_multi_part" and row.get("sub_questions"):
+        subs = _scale_sub_questions(row["sub_questions"], int(points))
+        item["sub_questions"] = subs
+        item["tier"] = "hard"
+        item["rubric"] = [
+            {"name": f"{s.get('label', '')} {r['name']}".strip()[:120], "points": int(r["points"])}
+            for s in subs
+            for r in (s.get("rubric") or [])
+        ]
+    if "png" in row:
+        item["figure_svg"] = _figure(row)
+        item["figure_caption"] = ""
+    return item
+
+
+def sample_clean_open_bank_items(
+    node: Any,
+    question_kind: str,
+    *,
+    points: int = 5,
+    tier: str = "medium",
+    exclude_stem_families: set[str] | None = None,
+    limit: int = 3,
+    rng: random.Random | None = None,
+) -> list[dict[str, Any]]:
+    """Sample up to `limit` clean, solved, code-matched PaperItems from the 107k open bank."""
+    from app.services.variants import stem_family
+
+    cd = str(getattr(node, "code", "") or "").strip().upper()
+    rows = _clean_solved_index(node.stage, node.subject).get(cd, {}).get(question_kind, [])
+    if not rows:
+        return []
+    blocked = set(exclude_stem_families or ())
+    r = rng or random.Random()
+    # Prefer original / vetted non-K12 sources first when available, then shuffle within bucket
+    orig_rows = [row for row in rows if row.get("source") == "理析原创"]
+    ext_rows = [row for row in rows if row.get("source") != "理析原创"]
+    if len(orig_rows) > 1:
+        orig_rows = list(orig_rows)
+        r.shuffle(orig_rows)
+    if len(ext_rows) > 1:
+        # Sample a bounded shuffled slice when a node has thousands of K12 rows so lookup stays <1ms
+        if len(ext_rows) > 120:
+            ext_rows = r.sample(ext_rows, 120)
+        else:
+            ext_rows = list(ext_rows)
+            r.shuffle(ext_rows)
+
+    out: list[dict[str, Any]] = []
+    for row in (*orig_rows, *ext_rows):
+        if len(out) >= limit:
+            break
+        sf = stem_family(str(row.get("stem") or ""))
+        if not sf or sf in blocked:
+            continue
+        blocked.add(sf)
+        out.append(format_open_bank_item(row, node, points=points, tier=tier))
+    return out
+
+
 def search(
     subject,
     stage,
@@ -119,19 +345,26 @@ def search(
     limit=10,
     solved=False,
     series="",
+    code="",
 ):
     series_prefix = {"inquiry": "LI:", "variants": "LJ:", "classic": "LX:"}.get(series)
     words = q.casefold().split()
+    code_norm = str(code or "").strip().upper()
     counts = Counter()
     total = 0
     page = []
-    prefix = _prefix(stage, subject)
-    pools = [_index_buckets().get((stage, subject), ())]
-    if not series_prefix and not year and kind not in ("essay_multi_part", "blank"):
-        pools.append(_pack(prefix).values())
+    if code_norm:
+        pools = [_code_index(stage, subject).get(code_norm, ())]
+    else:
+        prefix = _prefix(stage, subject)
+        pools = [_index_buckets().get((stage, subject), ())]
+        if not series_prefix and not year and kind not in ("essay_multi_part", "blank"):
+            pools.append(_pack(prefix).values())
     for pool in pools:
         for row, text in pool:
             if row["subject"] != subject or row["stage"] != stage:
+                continue
+            if code_norm and str(row.get("code") or "").strip().upper() != code_norm:
                 continue
             if series_prefix and not row["id"].startswith(series_prefix):
                 continue

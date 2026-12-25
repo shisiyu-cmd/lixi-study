@@ -34,6 +34,9 @@ def source_label_of(item: dict[str, Any]) -> str:
         return "AI 变式（已验算）"
     if prov.startswith("teacher-bank"):
         return "校本题库"
+    if prov.startswith("open-bank:"):
+        src = prov.split(":", 1)[1].strip() or "本地题包"
+        return "理析原创（题包）" if src == "理析原创" else f"本地题包 · {src}（待核对）"
     if item.get("is_innovation"):
         lbl = str(item.get("innovation_label") or "").strip()
         return f"创新题库 · {lbl}" if lbl else "中高考创新题库"

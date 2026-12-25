@@ -67,6 +67,8 @@ export function useStudio({
     [total, points] = useState(weakPractice ? 0 : 100),
     [blueprint, setBlueprint] = useState(''),
     [useAiVariants, setUseAiVariants] = useState(false),
+    [useTeacherBank, setUseTeacherBank] = useState(true),
+    [useOpenBank, setUseOpenBank] = useState(true),
     [includeInnovation, setIncludeInnovation] = useState(!weakPractice),
     [innovationRatio, setInnovationRatio] = useState(20),
     [preflight, setPreflight] = useState<{
@@ -560,6 +562,8 @@ export function useStudio({
         payload.blueprint = blueprint || null
         payload.paper_format = paperFormat
         payload.use_ai_variants = useAiVariants
+        payload.use_teacher_bank = useTeacherBank
+        payload.use_open_bank = useOpenBank
         payload.include_innovation = includeInnovation
         payload.innovation_ratio = includeInnovation ? Number((innovationRatio / 100).toFixed(2)) : 0
         if (paperFormat === 'exam_mix' || paperFormat === 'custom_mix') {
@@ -594,9 +598,20 @@ export function useStudio({
       task(list[0])
       reload(v + 1)
       if (teacher && !draft) setSentCount(list.length)
-      if (teacher && payload.use_ai_variants) {
-        const count = list.flatMap((paper) => paper.items).filter((it) => it.provider?.startsWith('ai-verified:')).length
-        notify(count ? `已生成 ${count} 道通过验算的 AI 变式。` : '没有生成通过验算的 AI 变式，已保留本地原题。')
+      if (teacher) {
+        const allItems = list.flatMap((paper) => paper.items)
+        const tbCount = allItems.filter((it) => it.provider?.startsWith('teacher-bank:')).length
+        const obCount = allItems.filter((it) => it.provider?.startsWith('open-bank:')).length
+        const aiCount = payload.use_ai_variants
+          ? allItems.filter((it) => it.provider?.startsWith('ai-verified:')).length
+          : 0
+        const parts: string[] = []
+        if (tbCount > 0) parts.push(`校本题库 ${tbCount} 题`)
+        if (obCount > 0) parts.push(`本地 10.7 万题包 ${obCount} 题（带解析，建议核对）`)
+        if (payload.use_ai_variants) {
+          parts.push(aiCount ? `AI 验算变式 ${aiCount} 题` : 'AI 变式未触发/已保留原题')
+        }
+        if (parts.length > 0) notify(`本次组卷已自动检索联动：${parts.join(' · ')}。`)
       }
       if (!teacher && !student) notify('已派发 ' + list.length + ' 份练习，学生登录后可在任务中查看。')
     } catch (e) {
@@ -935,7 +950,7 @@ export function useStudio({
     if (!opened) return
     return editPaper(
       paperPath(opened) + '/items/' + idx + '/replace',
-      { mode, ...(tier ? { tier } : {}) },
+      { mode, include_open_bank: useOpenBank, ...(tier ? { tier } : {}) },
       'POST',
       {
         same_node: '已换成同一考点的另一道题。',
@@ -948,7 +963,7 @@ export function useStudio({
   async function previewCandidates(
     idx: number,
     mode: ReplaceMode,
-    opts?: { tier?: string; allow_seen?: boolean; allow_cross_tier?: boolean; limit?: number },
+    opts?: { tier?: string; allow_seen?: boolean; allow_cross_tier?: boolean; include_open_bank?: boolean; limit?: number },
   ): Promise<import('./models').CandidatePreviewResponse> {
     if (!opened) throw new Error('请先打开试卷')
     const itemRef = opened.items[idx]?.slot_id || String(idx)
@@ -959,6 +974,7 @@ export function useStudio({
         limit: opts?.limit ?? 3,
         allow_seen: Boolean(opts?.allow_seen),
         allow_cross_tier: Boolean(opts?.allow_cross_tier),
+        include_open_bank: opts?.include_open_bank ?? true,
         ...(opts?.tier ? { tier: opts.tier } : {}),
         ...(opened.revision != null ? { expected_revision: opened.revision } : {}),
       },
@@ -1121,6 +1137,10 @@ export function useStudio({
     setBlueprint,
     useAiVariants,
     setUseAiVariants,
+    useTeacherBank,
+    setUseTeacherBank,
+    useOpenBank,
+    setUseOpenBank,
     includeInnovation,
     setIncludeInnovation,
     innovationRatio,

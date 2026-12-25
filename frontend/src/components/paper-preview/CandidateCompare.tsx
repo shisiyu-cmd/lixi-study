@@ -23,7 +23,7 @@ type Props = {
   slotIndex: number
   mode: ReplaceMode
   onClose: () => void
-  onReload: (opts: { mode?: ReplaceMode; allow_seen?: boolean; allow_cross_tier?: boolean }) => void
+  onReload: (opts: { mode?: ReplaceMode; allow_seen?: boolean; allow_cross_tier?: boolean; include_open_bank?: boolean }) => void
   onApply: (candidate: CandidateCard) => Promise<void> | void
 }
 
@@ -105,10 +105,21 @@ export function CandidateCompare({
         <Button
           type="button"
           size="sm"
+          variant={data?.include_open_bank ? 'primary' : 'glass'}
+          disabled={loading || applying}
+          title="切换是否在候选中联动检索 10.7 万本地题包的同考点带解析题"
+          onClick={() => onReload({ mode: 'same_node', include_open_bank: !data?.include_open_bank })}
+        >
+          联动本地题包
+          {typeof data?.open_bank_available_count === 'number' ? `（${data.open_bank_available_count}）` : ''}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
           variant="ghost"
           disabled={loading || applying}
           title="重新获取候选"
-          onClick={() => onReload({ mode })}
+          onClick={() => onReload({ mode, include_open_bank: data?.include_open_bank })}
         >
           <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
           换一批
@@ -157,6 +168,16 @@ export function CandidateCompare({
                 放宽难度查看（{data.cross_tier_available_count}）
               </Button>
             )}
+            {(data.open_bank_available_count ?? 0) > 0 && !data.include_open_bank && (
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                onClick={() => onReload({ mode: 'same_node', include_open_bank: true })}
+              >
+                从 10.7 万本地题包查同考点题（{data.open_bank_available_count}）
+              </Button>
+            )}
             {mode !== 'same_module' && (
               <Button
                 type="button"
@@ -203,7 +224,15 @@ export function CandidateCompare({
                       曾看过
                     </span>
                   )}
-                  <span className="ml-auto text-slate-500">{cand.source_label}</span>
+                  <span
+                    className={`ml-auto ${
+                      cand.source_label.includes('待核对')
+                        ? 'rounded-full bg-amber-50 border border-amber-200 px-1.5 py-0.2 text-amber-800 font-medium'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    {cand.source_label}
+                  </span>
                 </div>
 
                 <div className="text-[11px] text-teal-900 bg-teal-50/70 rounded-lg px-2 py-1 leading-snug">

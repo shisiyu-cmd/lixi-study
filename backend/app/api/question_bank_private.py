@@ -54,6 +54,7 @@ def search_open_bank(
     subject: SubjectType,
     stage: StageType,
     q: str = Query("", max_length=80),
+    code: str = Query("", max_length=20),
     source: str = Query("", max_length=32),
     kind: Literal["", "single_choice", "multi_choice", "blank","essay_multi_part"] = "",
     solved: bool = False,
@@ -67,7 +68,21 @@ def search_open_bank(
     from app.services.open_bank import search
 
     _check_subject(db, ctx, subject)
-    return search(subject, stage, q, source, kind, year, offset, limit, solved, series)
+    return search(subject, stage, q, source, kind, year, offset, limit, solved, series, code=code)
+
+
+@router.get("/open-bank/stats")
+def open_bank_node_stats(
+    subject: SubjectType,
+    stage: StageType,
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    """Per-node O(1) counts (total, solved, clean_solved) across the 107k open-bank packs."""
+    from app.services.open_bank import code_stats
+
+    _check_subject(db, ctx, subject)
+    return code_stats(stage, subject)
 
 
 @router.get("/open-bank/junior/{code}")

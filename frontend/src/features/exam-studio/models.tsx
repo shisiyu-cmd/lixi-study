@@ -131,6 +131,7 @@ export type PaperItem = {
   difficulty_p?: number
   p?: number
   verified?: boolean
+  needs_teacher_review?: boolean
   is_innovation?: boolean
   innovation_type?: string
   innovation_label?: string
@@ -238,6 +239,8 @@ export type CandidatePreviewResponse = {
   exhausted: boolean
   seen_available_count: number
   cross_tier_available_count?: number
+  open_bank_available_count?: number
+  include_open_bank?: boolean
   reason_code?: string | null
   message?: string | null
 }

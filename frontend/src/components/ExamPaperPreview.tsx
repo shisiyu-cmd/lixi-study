@@ -29,7 +29,7 @@ export interface Props {
   onPreviewCandidates?: (
     idx: number,
     mode: ReplaceMode,
-    opts?: { tier?: string; allow_seen?: boolean; allow_cross_tier?: boolean; limit?: number },
+    opts?: { tier?: string; allow_seen?: boolean; allow_cross_tier?: boolean; include_open_bank?: boolean; limit?: number },
   ) => Promise<CandidatePreviewResponse>
   onApplyCandidate?: (idx: number, candidateId: string, expectedRevision: number) => Promise<void>
   agentMode?: 'agent_first' | 'agent_only' | 'api_first'
@@ -164,7 +164,7 @@ export function ExamPaperPreview(props: Props) {
     idx: number,
     nextMode: ReplaceMode = 'same_node',
     tierOverride?: string,
-    extra?: { allow_seen?: boolean; allow_cross_tier?: boolean },
+    extra?: { allow_seen?: boolean; allow_cross_tier?: boolean; include_open_bank?: boolean },
   ) => {
     if (!onPreviewCandidates) {
       onReplace?.(idx, nextMode, tierOverride)
@@ -185,6 +185,7 @@ export function ExamPaperPreview(props: Props) {
       tier: effectiveTier,
       allow_seen: extra?.allow_seen,
       allow_cross_tier: extra?.allow_cross_tier,
+      include_open_bank: extra?.include_open_bank ?? true,
       limit: 3,
     })
       .then((res) => {
@@ -717,6 +718,7 @@ export function ExamPaperPreview(props: Props) {
                     openCandidateCompare(candIdx, opts.mode ?? candMode, candTier, {
                       allow_seen: opts.allow_seen,
                       allow_cross_tier: opts.allow_cross_tier,
+                      include_open_bank: opts.include_open_bank,
                     })
                   }
                   onApply={handleApplyCandidate}
