@@ -139,14 +139,18 @@ def test_vision(
         clis = detect_local_agent_clis()
 
         def _check_channel(target_id: str, target_name: str) -> tuple[bool, str]:
-            matches = [serialize_token(t) for t in active_tokens if target_id == "any" or t.agent_kind == target_id]
+            matches = [
+                serialize_token(t)
+                for t in active_tokens
+                if (target_id == "any" or t.agent_kind == target_id) and t.can_write
+            ]
             on = [t for t in matches if t["online"]]
             cli_ok = bool(clis.get(target_id))
             if on:
-                return True, f"「{target_name}」已在线（活跃令牌 {len(on)} 个）"
+                return True, f"「{target_name}」已在线（活跃可写令牌 {len(on)} 个）"
             if matches or cli_ok:
-                return True, f"「{target_name}」已就绪（令牌 {len(matches)} 个）"
-            return False, f"「{target_name}」尚未签发令牌"
+                return True, f"「{target_name}」已就绪（可写令牌 {len(matches)} 个）"
+            return False, f"「{target_name}」尚未签发可写令牌"
 
         if vis_id != rea_id:
             vis_ok, vis_msg = _check_channel(vis_id, vis_name)

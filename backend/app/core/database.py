@@ -3,7 +3,11 @@ from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from app.core.config import get_settings
-from app.core.migrations import COLUMN_MIGRATIONS, _REVIEW_QUEUE_MIGRATIONS as _REVIEW_QUEUE_MIGRATIONS
+from app.core.migrations import (
+    COLUMN_MIGRATIONS,
+    _REVIEW_QUEUE_MIGRATIONS as _REVIEW_QUEUE_MIGRATIONS,
+    resolve_column_ddl,
+)
 
 
 class Base(DeclarativeBase):
@@ -11,9 +15,10 @@ class Base(DeclarativeBase):
 
 
 def ensure_schema_migrations(bind) -> None:
-    """Apply the same additive changes checked by the desktop snapshot hook."""
+    """Apply the same additive changes checked by the desktop snapshot hook (dialect-aware for SQLite & PostgreSQL)."""
     inspector = inspect(bind)
     tables = set(inspector.get_table_names())
+    dialect_name = getattr(getattr(bind, "dialect", None), "name", "") or ""
     with bind.begin() as conn:
         for table, changes in COLUMN_MIGRATIONS.items():
             if table not in tables:
@@ -21,7 +26,8 @@ def ensure_schema_migrations(bind) -> None:
             existing = {c["name"] for c in inspector.get_columns(table)}
             for name, ddl in changes.items():
                 if name not in existing:
-                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+                    eff_ddl = resolve_column_ddl(table, name, ddl, dialect_name)
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {eff_ddl}"))
 
 
 def _build_engine(database_url: str):

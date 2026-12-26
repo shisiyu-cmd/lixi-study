@@ -17,7 +17,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.models.entities import KnowledgeNode
-from app.models.learning import KnowledgeCard, TextbookExperiment
+from app.models.learning import KnowledgeCard, TenantKnowledgeCard, TextbookExperiment
 from app.services.diagrams import build_question_figure, resolve_figure_spec
 
 STAGE_CN = {"junior": "初中", "senior": "高中"}
@@ -280,7 +280,7 @@ def ensure_card_enriched(db: Session, node: KnowledgeNode, card: KnowledgeCard) 
     return changed
 
 
-def serialize_card(card: KnowledgeCard | None, code: str = "") -> dict | None:
+def serialize_card(card: KnowledgeCard | TenantKnowledgeCard | None, code: str = "") -> dict | None:
     if not card:
         return None
     from .question_bank.concept_checks import card_check
@@ -299,6 +299,62 @@ def serialize_card(card: KnowledgeCard | None, code: str = "") -> dict | None:
         "worked_examples": card.worked_examples or [],
         "confusion_table": card.confusion_table or [],
     }
+
+
+def serialize_effective_card(
+    db: Session,
+    node: KnowledgeNode,
+    tenant_id: int | None = None,
+) -> dict | None:
+    """Read-only merge of global baseline KnowledgeCard with optional tenant-scoped override.
+
+    Never writes to or commits the database during GET requests.
+    """
+    base_card = db.get(KnowledgeCard, node.id)
+    tenant_card = db.get(TenantKnowledgeCard, (tenant_id, node.id)) if tenant_id is not None else None
+    if base_card is None and tenant_card is None:
+        return None
+
+    def _pick(field: str, default: Any):
+        if tenant_card is not None:
+            tv = getattr(tenant_card, field, None)
+            if tv not in (None, "", []):
+                return tv
+        if base_card is not None:
+            bv = getattr(base_card, field, None)
+            if bv not in (None, "", []):
+                return bv
+        return default
+
+    from types import SimpleNamespace
+
+    merged = SimpleNamespace(
+        textbook_book=_pick("textbook_book", ""),
+        section_title=_pick("section_title", ""),
+        core_concepts=list(_pick("core_concepts", []) or []),
+        applicable_conditions=list(_pick("applicable_conditions", []) or []),
+        problem_models=list(_pick("problem_models", []) or []),
+        common_pitfalls=list(_pick("common_pitfalls", []) or []),
+        exam_frequency=float(_pick("exam_frequency", 0.75) or 0.75),
+        source_note=_pick("source_note", ""),
+        textbook_tree_path=_pick("textbook_tree_path", ""),
+        worked_examples=list(_pick("worked_examples", []) or []),
+        confusion_table=list(_pick("confusion_table", []) or []),
+    )
+    if not (merged.textbook_tree_path or "").strip():
+        merged.textbook_tree_path = build_tree_path(node, merged)  # type: ignore[arg-type]
+    if not merged.worked_examples:
+        from app.services.variants import question_bank_templates
+
+        merged.worked_examples = build_worked_examples(
+            node, merged, question_bank_templates().get(node.code, [])  # type: ignore[arg-type]
+        )
+    if not merged.confusion_table:
+        merged.confusion_table = build_confusion_table(node, merged)  # type: ignore[arg-type]
+    if node.code in ("SB-02", "JB-12"):
+        for field in ("core_concepts", "common_pitfalls", "worked_examples", "confusion_table"):
+            setattr(merged, field, _repair_notation(getattr(merged, field)))
+    return serialize_card(merged, node.code)  # type: ignore[arg-type]
 
 
 def _extract_apparatus(text: str) -> list[str]:

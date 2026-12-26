@@ -155,7 +155,7 @@ def build_agent_job_instruction(
             f"难度：{p.get('tier', 'medium')}｜题型：{p.get('question_kind', 'single_choice')}｜分值：{p.get('points', 5)} 分\n"
             f"{DATA_FENCE_RULE}\n{orig}\n"
             f"要求：保留同一考点与难度，设计全新的现实情境或推理路径（严禁只改数字）；"
-            f"单选题必须提供 4 个互异选项且答案明确并附 answer_value 供 SymPy 二次校验；"
+            f"单选题必须提供 4 个互异选项且答案明确，必须提供独立计算表达式 verify_expr（如 2*10+5，不可只重复答案常数）与 answer_value 供本地 SymPy 独立验算；"
             f"完成后调用 lixi_submit_variant(job_id={job_id}, ...) 提交并通过本地验算。"
         )
     if job_type == "grade_submission":

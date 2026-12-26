@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import statistics
 from collections import Counter, defaultdict
 from typing import Any
@@ -16,14 +17,28 @@ from app.models.learning import Paper, PaperDraft
 from app.services import omr
 from app.services.question_catalog import family_id_of
 
+_SLOT_ID_NUM_RE = re.compile(r"^s(\d+)$")
+
 
 def ensure_item_identities(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Ensure every paper item carries stable ``slot_id`` and ``family_id`` without rewriting historical stems."""
+    """Ensure every paper item carries strictly unique ``slot_id`` and ``family_id`` without rewriting historical stems."""
+    max_num = 0
+    for raw in items or []:
+        sid = str(raw.get("slot_id") or "").strip()
+        m = _SLOT_ID_NUM_RE.fullmatch(sid)
+        if m:
+            max_num = max(max_num, int(m.group(1)))
+
+    used: set[str] = set()
     out: list[dict[str, Any]] = []
-    for idx, raw in enumerate(items or []):
+    for raw in items or []:
         it = dict(raw)
-        if not it.get("slot_id"):
-            it["slot_id"] = f"s{idx + 1}"
+        sid = str(it.get("slot_id") or "").strip()
+        if not sid or sid in used:
+            max_num += 1
+            sid = f"s{max_num}"
+        it["slot_id"] = sid
+        used.add(sid)
         if not it.get("family_id"):
             it["family_id"] = family_id_of(it)
         out.append(it)
@@ -37,7 +52,7 @@ def compute_manifest_version(
     stage: str = "",
     subject: str = "",
 ) -> str:
-    """Deterministic short content fingerprint (mv_xxxxxxxxxxxx) bound to ordered items + scoring rules."""
+    """Deterministic short content fingerprint (mv_xxxxxxxxxxxx) bound to ordered items + scoring/figure rules."""
     canonical_items = []
     for idx, it in enumerate(items or []):
         subs = [
@@ -46,9 +61,17 @@ def compute_manifest_version(
                 "prompt": s.get("prompt") or "",
                 "points": s.get("points"),
                 "answer": s.get("answer") or "",
+                "unit": s.get("unit") or "",
             }
             for s in (it.get("sub_questions") or [])
         ]
+        rubric = [
+            {"name": r.get("name") or "", "points": r.get("points")}
+            for r in (it.get("rubric") or [])
+            if isinstance(r, dict)
+        ]
+        fig_raw = str(it.get("figure_svg") or "")
+        fig_hash = hashlib.sha256(fig_raw.encode("utf-8")).hexdigest()[:12] if fig_raw else ""
         canonical_items.append(
             {
                 "slot_id": str(it.get("slot_id") or f"s{idx + 1}"),
@@ -61,6 +84,10 @@ def compute_manifest_version(
                 "stem": it.get("stem") or "",
                 "choices": list(it.get("choices") or []),
                 "key": it.get("key") or "",
+                "unit": it.get("unit") or "",
+                "partial_credit": bool(it.get("partial_credit")),
+                "rubric": rubric,
+                "figure_hash": fig_hash,
                 "sub_questions": subs,
             }
         )
@@ -138,13 +165,14 @@ def paper_manifest_payload(paper: Paper | PaperDraft, sid: str) -> dict[str, Any
 
 
 def _record_identity(q: QuestionRecord) -> str:
+    """Bind class analytics strictly to rendered stem/choices + max_score + family_id so renumbered items never merge."""
     fid = (getattr(q, "family_id", None) or "").strip()
-    if fid:
-        return fid
-    # Fallback for legacy QuestionRecords created before family_id existed: hash stem so distinct stems never merge!
     raw = (q.stem_latex or "").strip()
     if raw:
-        return "stem_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+        content_hash = hashlib.sha256(f"{raw}|{round(float(q.max_score or 0), 2)}".encode("utf-8")).hexdigest()[:12]
+        return f"{fid}@{content_hash}" if fid else f"stem_{content_hash}"
+    if fid:
+        return fid
     return f"legacy_{q.order_index}"
 
 

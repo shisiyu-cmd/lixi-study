@@ -1680,4 +1680,4 @@ for _code, _fn in _EXP:
 # Independent inverse, energy, measurement and equal-output problems.
 TEMPLATES += pair("SP-10", _sp10_internal, _sp10_intercept, 3, m_unit="Ω", h_unit="V")
 TEMPLATES += pair("SP-10", _sp10_heat, _sp10_equal_power, 3, m_unit="J", h_unit="Ω")
-TEMPLATES.append(("SP-10", "hard", 3, 45, "multi_choice", "", _sp10_mc_2))
+TEMPLATES.append(("SP-10", "medium", 3, 52, "multi_choice", "", _sp10_mc_2))

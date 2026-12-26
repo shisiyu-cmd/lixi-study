@@ -251,6 +251,7 @@ export type Paper = {
   due: string | null
   total: number
   revision?: number
+  manifest_version?: string | null
   id: number
   mode: string
   exam: number

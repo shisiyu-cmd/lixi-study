@@ -23,7 +23,7 @@ def _sp27_mc_2(rng: random.Random):
     E0 = (U0 // d_mm) * 1000
     U1 = 2 * U0
     return mc(
-        f"一平行板电容器两极板间距为 $d={d_mm}\\text{{ mm}}$，接在电压 $U={U0}\\text{{ V}}$ 的直流电源上充电稳定后**断开开关**。现将两极板间距缓慢增大至 $2d$（忽略边缘效应），下列说法正确的有（　　）",
+        f"一平行板电容器两极板间距为 $d={d_mm}\\text{{ mm}}$，接在电压 $U={U0}\\text{{ V}}$ 的直流电源上充电稳定后断开开关。现将两极板间距缓慢增大至 $2d$（忽略边缘效应），下列说法正确的有（　　）",
         [
             f"电容器的电容变为原来的一半，两极板间电压变为 ${U1}\\text{{ V}}$",
             f"两极板间匀强电场的场强大小保持 $E={E0}\\text{{ V/m}}$ 不变",
@@ -505,7 +505,7 @@ def _sc27_essay_2(rng: random.Random):
     omega = c_n + 1 - h_n // 2
     stem = (
         f"某芳香烃化合物 Y 的分子式为 {formula}，分子中仅含有一个苯环。"
-        f"核磁共振氢谱（$^1\\text{{H-NMR}}$）显示 Y 只有 **2 组吸收峰**，且峰面积之比为 {ratio}。"
+        f"核磁共振氢谱（$^1\\text{{H-NMR}}$）显示 Y 只有 2 组吸收峰，且峰面积之比为 {ratio}。"
     )
     subs = [
         sq(
@@ -598,23 +598,23 @@ def _sb27_essay_2(rng: random.Random):
 
 
 TEMPLATES = [
-    # 5 Multi-choice
-    ("SP-27", "hard", 3, 45, "multi_choice", "", _sp27_mc_2),
-    ("SP-28", "hard", 3, 45, "multi_choice", "", _sp28_mc_2),
-    ("SP-08", "hard", 2, 45, "multi_choice", "", _sp08_mc_2),
-    ("SM-13", "hard", 4, 45, "multi_choice", "", _sm13_mc_2),
-    ("SM-28", "hard", 4, 45, "multi_choice", "", _sm28_mc_2),
-    # 5 Junior experiments
-    ("JP-24", "hard", 2, 55, "experiment", "", _jp24_exp_2),
-    ("JC-10", "hard", 1, 55, "experiment", "", _jc10_exp_2),
-    ("JC-24", "hard", 2, 55, "experiment", "", _jc24_exp_2),
-    ("JB-01", "hard", 1, 55, "experiment", "", _jb01_exp_2),
-    ("JB-08", "hard", 1, 55, "experiment", "", _jb08_exp_2),
-    # 4 Senior experiments
-    ("SP-01", "hard", 1, 52, "experiment", "", _sp01_exp_2),
-    ("SP-10", "hard", 3, 52, "experiment", "", _sp10_exp_2),
-    ("SC-01", "hard", 1, 52, "experiment", "", _sc01_exp_2),
-    ("SB-13", "hard", 1, 52, "experiment", "", _sb13_exp_2),
+    # 5 Multi-choice (matched to medium tier alongside companion multi_choice templates)
+    ("SP-27", "medium", 3, 52, "multi_choice", "", _sp27_mc_2),
+    ("SP-28", "medium", 3, 52, "multi_choice", "", _sp28_mc_2),
+    ("SP-08", "medium", 2, 52, "multi_choice", "", _sp08_mc_2),
+    ("SM-13", "medium", 4, 52, "multi_choice", "", _sm13_mc_2),
+    ("SM-28", "medium", 4, 52, "multi_choice", "", _sm28_mc_2),
+    # 5 Junior experiments (matched to medium tier alongside companion experiment templates)
+    ("JP-24", "medium", 2, 58, "experiment", "", _jp24_exp_2),
+    ("JC-10", "medium", 1, 58, "experiment", "", _jc10_exp_2),
+    ("JC-24", "medium", 2, 58, "experiment", "", _jc24_exp_2),
+    ("JB-01", "medium", 1, 58, "experiment", "", _jb01_exp_2),
+    ("JB-08", "medium", 1, 58, "experiment", "", _jb08_exp_2),
+    # 4 Senior experiments (matched to medium tier alongside companion experiment templates)
+    ("SP-01", "medium", 1, 56, "experiment", "", _sp01_exp_2),
+    ("SP-10", "medium", 3, 56, "experiment", "", _sp10_exp_2),
+    ("SC-01", "medium", 1, 56, "experiment", "", _sc01_exp_2),
+    ("SB-13", "medium", 1, 56, "experiment", "", _sb13_exp_2),
     # 4 Junior 3-part essays
     ("JC-12", "hard", 1, 42, "essay_multi_part", "", _jc12_essay_2),
     ("JC-20", "hard", 2, 42, "essay_multi_part", "", _jc20_essay_2),

@@ -1,10 +1,23 @@
-# 理析学情（LixiStudy · v1.1.5）
+# 理析学情（LixiStudy · v1.1.8）
 
 面向个人家教和学校班级的初高中数理化生全功能三端学情诊断、教材知识图谱、智能出卷与 Windows 桌面工作台。后端采用 FastAPI + SQLAlchemy（单机 SQLite 与生产级 PostgreSQL 16/pgvector + Redis 编排），前端采用 React + TypeScript + Vite + Tailwind，并同步提供 Windows WebView2 原生桌面端与微信小程序端。
 
 > **开源与隐私说明**：本项目源码、人教版 252 节点知识库、全部原创母题/创新题与矢量配图引擎以 [MIT License](./LICENSE) 开源。仓库**不包含**任何 API Key、`.env`、学生档案、原卷图片或真实数据库；首次运行请复制 `backend/.env.example` 为 `backend/.env` 后在本机填写所需配置。
 >
-> **第三方公开题包许可与免责声明**：仓库 `backend/app/seeds/open_bank/` 内随附了 11 份整理后的公开外部题包（共 107,012 题，用于「网络题库」开箱检索，不参与自动抽题），各题包仍**沿用各自上游原始许可协议**（如 `C-MHChem` 为 MIT、`GAOKAO-Bench`/`GAOKAO-MM` 为 Apache-2.0、`CMID`/`ARC-ZH` 为 CC BY-SA 4.0）；其中整理自公开数据集 `zhenliuu/k12-multidisciplinary` 的 `K12-*` 题包上游未明确商用授权，仅作非商用教学研究与本地备课参考。商业再分发前请务必自行核实上游权利归属；如涉及版权异议请提交 Issue，我们将及时核查并移除对应数据。完整来源、版本与校验和见 [backend/app/seeds/open_bank/SOURCES.md](./backend/app/seeds/open_bank/SOURCES.md)。
+> **第三方公开题包许可与免责声明**：仓库 `backend/app/seeds/open_bank/` 内随附了 11 份整理后的公开外部题包（共 107,012 题，用于「网络题库」开箱检索；正式组卷与换题默认不自动抽入，教师可在工作台显式开启「联动本地题包」按需引入并标示「待核对」，含未核对外部题的答卷交卷后强制进入教师待复核队列），各题包仍**沿用各自上游原始许可协议**（如 `C-MHChem` 为 MIT、`GAOKAO-Bench`/`GAOKAO-MM` 为 Apache-2.0、`CMID`/`ARC-ZH` 为 CC BY-SA 4.0）；其中整理自公开数据集 `zhenliuu/k12-multidisciplinary` 的 `K12-*` 题包上游未明确商用授权，仅作非商用教学研究与本地备课参考。商业再分发前请务必自行核实上游权利归属；如涉及版权异议请提交 Issue，我们将及时核查并移除对应数据。完整来源、版本与校验和见 [backend/app/seeds/open_bank/SOURCES.md](./backend/app/seeds/open_bank/SOURCES.md)。
+
+## v1.1.8 更新（教学可靠性与 Agent 桥接安全修复版）
+
+- **P0 教学安全与数据隔离全线闭环**：
+  - **防提前泄题**：学生/家长在未交卷前拍照核对步骤与轮询任务状态时，彻底剔除 `payload`、`prompt`、标准解析与本地路径，仅返回脱敏后的步骤反馈；任务取消或完成自动清理临时步骤照片。
+  - **Agent 桥接最小权限与防抢占**：`lixi_open_workbench`、`lixi_list_jobs` 及全部任务接口统一按空间、学科、目标 Agent、学生/草稿归属与实时授权过滤（先过滤再截断）；租户全局路由配置收敛至空间管理员；原子认领锁定当前 Agent 令牌，拦截跨令牌抢占与越权提交。
+  - **保护已确认成绩与多空间知识库隔离**：禁止 Agent 覆盖 `confirmed`、含已复核题目或待处理申诉的成绩，保留原卷总分并在已有题目时仅保存待对比建议；新增租户隔离表 `tenant_knowledge_cards`，禁止已取消蒸馏任务写回及跨空间知识库污染。
+  - **在线交卷版本一致性保护**：在线交卷与附原卷提交同步携带 `expected_revision` / `manifest_version` / `slot_ids` 与 `hints_used`，教师调序或改题后自动拦截错位交卷（409 保留作答），未携带版本号的旧端修订卷与无版本码旧 OMR 卡转入 `review_needed`。
+- **题库、验算、诊断与多平台桥接加固**：
+  - **真实独立验算与原子写回**：`lixi_submit_variant` 要求提供非平凡 `verify_expr` 并运行独立 SymPy 沙箱验算通过才可标记 `verified=true` 并单事务更新草稿；未提供时支持 `allow_unverified_preview` 仅存待审校候选；阻断多问解答题残留旧小问。
+  - **换题与外部题库治理**：修复删题加题后重复 `slot_id` 导致换错题的问题；默认关闭未核对外部题包自动入卷，含未核对外部题的答卷交卷后强制进入待复核队列；严格执行 `allow_cross_tier=false`、`agent_only` 零云端 API 泄漏与 `allow_seen` 确定性回看；修复 JM-08 / JM-33（补齐垂径定理参数化 SVG 配图与几何自洽证明面积）/ JM-34 / SP-27 / SC-27 题面与排版问题。
+  - **诊断与统计修正**：延迟复测到期状态基于实际推荐复测日计算且不再因掌握度 ≥ 75% 被过滤；区分真实尾部连对与累计答对，补齐 `error_retest` 选题与附原卷 `hints_used`；班级逐题统计按真实题干与分值指纹区分改数同族题，扩展 `manifest_version` 覆盖字段。
+  - **MCP 2025-03-26 合规与跨端打包**：支持 `GET /mcp` 返回 405、全部 `notifications/*` 返回 202、参数缺失返回 JSON-RPC `-32602`、新增受限图片拉取工具 `lixi_get_job_image`、配置片段输出绝对路径并修复跨平台令牌误填；补齐 macOS 打包 `agent-bridge/`、CI 偏移检测字段与 PostgreSQL 布尔迁移方言。
 
 ## v1.1.5 更新
 
@@ -55,7 +68,7 @@
 
 初中理化生新增的「ARC-ZH · 科学译题」共 2,211 道，属于科学基础拓展练习。60 道附有补写的中文解析，勾选「只看有解析」即可筛选。题源选择「理析原创」可检索 164 道初中理化生辨析及情境单选，按题名、考点或题号定位。
 
-外部题包与自编母题分开，不进入自动组卷。学段、考点由规则推断，部分参考答案来自模型，需逐题核对。132 道原创三问综合题可用于对应学科标准蓝图，提交后进入教师阅卷。数据许可、来源版本和重建命令见[题包说明](backend/app/seeds/open_bank/SOURCES.md)。
+外部题包与自编母题默认分开，正式组卷与换题默认不自动抽入外部题；教师可在工作台按需显式开启「联动本地题包」并标注「待核对」，含未核对外部题的答卷交卷后自动进入待复核队列，不直接确认成绩。学段、考点由规则推断，部分参考答案来自模型，需逐题核对。132 道原创三问综合题可用于对应学科标准蓝图，提交后进入教师阅卷。数据许可、来源版本和重建命令见[题包说明](backend/app/seeds/open_bank/SOURCES.md)。
 
 ## Phase 2–6 交付总览（结构化题库 · 出版级导出 · 知识库升维 · 考场级阅卷 · 工程治理）
 

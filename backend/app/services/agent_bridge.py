@@ -11,19 +11,24 @@ Architecture:
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import mimetypes
 import re
 import secrets
 import shutil
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
+from sqlalchemy import and_, or_, update
 from sqlalchemy.orm import Session
 
-from app.api.deps import SUBJECTS, check_subject
+from app.api.deps import SUBJECTS, allowed, check_subject
+from app.core.config import get_settings
 from app.models.entities import (
     Exam,
     ExamSubmission,
@@ -35,7 +40,17 @@ from app.models.entities import (
     TenantMembership,
     utcnow,
 )
-from app.models.learning import AgentJob, AgentToken, KnowledgeCard, Paper, PaperDraft
+from app.models.learning import (
+    AgentJob,
+    AgentToken,
+    Appeal,
+    Assignment,
+    KnowledgeCard,
+    Paper,
+    PaperDraft,
+    TenantKnowledgeCard,
+)
+from app.services.build_info import PRODUCT_VERSION
 from app.services.paper_snapshot import ensure_item_identities, stamp_paper_manifest
 from app.services.question_catalog import family_id_of
 from app.services.variants import choice_identity, equal, stem_family
@@ -145,13 +160,56 @@ def selected_agent_info(tenant: Tenant | None) -> tuple[str, str, str]:
     return pref, name, mode
 
 
-def has_active_agent_route(db: Session, tenant: Tenant | None) -> bool:
-    """Return True when all AI calls for ``tenant`` should route through the selected Agent.
+def _token_matches_route(
+    db: Session,
+    tok: AgentToken,
+    *,
+    target_agent: str,
+    subject: str | None = None,
+    require_write: bool = True,
+) -> bool:
+    if tok.revoked:
+        return False
+    if require_write and not tok.can_write:
+        return False
+    if target_agent not in ("", "any") and tok.agent_kind != target_agent:
+        return False
+    if subject and tok.subjects and subject not in tok.subjects:
+        return False
+    mem = (
+        db.query(TenantMembership)
+        .filter_by(tenant_id=tok.tenant_id, user_id=tok.user_id)
+        .first()
+    )
+    if not mem or mem.role not in ("owner", "teacher"):
+        return False
+    if subject and mem.role != "owner":
+        has_assign = (
+            db.query(Assignment.id)
+            .filter_by(teacher_id=mem.user_id, tenant_id=mem.tenant_id, subject=subject)
+            .first()
+            is not None
+        )
+        if not has_assign:
+            return False
+    return True
+
+
+def has_active_agent_route(
+    db: Session,
+    tenant: Tenant | None,
+    *,
+    job_type: str | None = None,
+    subject: str | None = None,
+    require_write: bool = True,
+) -> bool:
+    """Return True when AI calls for ``tenant`` should route through the selected Agent.
 
     - ``api_first``  -> False (traditional API Key preferred)
     - ``agent_only`` -> True  (100% of AI calls go through selected Agent, never API Key)
-    - ``agent_first``-> True once the teacher has enabled/issued at least one active AgentToken
-                        in this workspace; if unconfigured, falls back cleanly to API Key or 422.
+    - ``agent_first``-> True ONLY when an active, authorized AgentToken exists that can actually
+                        claim/complete this ``(job_type, subject)`` route (matching target_agent,
+                        can_write, token.subjects, and live member permissions).
     """
     if tenant is None:
         return False
@@ -160,11 +218,21 @@ def has_active_agent_route(db: Session, tenant: Tenant | None) -> bool:
         return False
     if mode == "agent_only":
         return True
-    return (
-        db.query(AgentToken.id)
+    target_agent = resolve_agent_for_job_type(tenant, job_type)[0] if job_type else selected_agent_info(tenant)[0]
+    tokens = (
+        db.query(AgentToken)
         .filter(AgentToken.tenant_id == tenant.id, AgentToken.revoked.is_(False))
-        .first()
-        is not None
+        .all()
+    )
+    return any(
+        _token_matches_route(
+            db,
+            t,
+            target_agent=target_agent,
+            subject=subject,
+            require_write=require_write,
+        )
+        for t in tokens
     )
 
 
@@ -185,22 +253,49 @@ def resolve_agent_for_job_type(tenant: Tenant | None, job_type: str) -> tuple[st
 
 
 def get_global_ai_routing_matrix(db: Session, tenant: Tenant, has_api_key: bool) -> list[dict[str, Any]]:
-    """Build the 7-capability global AI routing table displayed in Settings (honors Vision/Reasoning split)."""
+    """Build the 7-capability global AI routing table distinguishing configured / token_ready / online."""
     _, _, mode = selected_agent_info(tenant)
-    agent_active = has_active_agent_route(db, tenant)
+    tokens = (
+        db.query(AgentToken)
+        .filter(AgentToken.tenant_id == tenant.id, AgentToken.revoked.is_(False))
+        .all()
+    )
     rows: list[dict[str, Any]] = []
     for cap in GLOBAL_AI_CAPABILITIES:
-        eff_agent, eff_name = resolve_agent_for_job_type(tenant, cap["job_type"])
-        if agent_active or mode == "agent_only":
+        jtype = cap["job_type"]
+        eff_agent, eff_name = resolve_agent_for_job_type(tenant, jtype)
+        req_write = jtype != "heartbeat"
+        matching_tokens = [
+            t for t in tokens
+            if _token_matches_route(db, t, target_agent=eff_agent, subject=None, require_write=req_write)
+        ]
+        token_ready = bool(matching_tokens)
+        online = any(_is_online(t.last_seen_at) for t in matching_tokens)
+        if mode == "agent_only" or (mode == "agent_first" and token_ready):
             route = "agent"
-            target_label = f"→ {eff_name}"
+            if online:
+                target_label = f"→ {eff_name}（在线）"
+            elif token_ready:
+                target_label = f"→ {eff_name}（已签发令牌，待连接）"
+            else:
+                target_label = f"→ {eff_name}（仅用 Agent，请签发对应可写令牌）"
         elif has_api_key:
             route = "api_fallback"
-            target_label = "→ 传统 API（未签发 Agent 令牌时兜底）" if mode == "agent_first" else "→ 传统 API 优先"
+            target_label = "→ 传统 API（未签发匹配的 Agent 令牌时兜底）" if mode == "agent_first" else "→ 传统 API 优先"
         else:
             route = "unconfigured"
-            target_label = "待在上方签发 Agent 令牌或切至「仅用 Agent」"
-        rows.append({**cap, "route": route, "target_label": target_label, "target_agent": eff_agent})
+            target_label = f"待为 {eff_name} 签发可写令牌或配置 API"
+        rows.append(
+            {
+                **cap,
+                "route": route,
+                "target_label": target_label,
+                "target_agent": eff_agent,
+                "configured": mode != "api_first",
+                "token_ready": token_ready,
+                "online": online,
+            }
+        )
     return rows
 
 
@@ -369,9 +464,311 @@ def assert_agent_scope(
         check_subject(db, member, subject)
 
 
+def serialize_step_check_job_for_family(row: AgentJob, *, reveal_solution: bool = False) -> dict[str, Any]:
+    """Family-safe serializer for student/parent step_check polling: NEVER exposes payload, prompt, solution, rubric, or paths."""
+    raw_res = row.result if isinstance(row.result, dict) else None
+    safe_res: dict[str, Any] | None = None
+    if raw_res is not None:
+        safe_hits = []
+        for idx, h in enumerate(raw_res.get("hits") or []):
+            if not isinstance(h, dict):
+                continue
+            safe_hits.append(
+                {
+                    "name": (str(h.get("name") or f"步骤 {idx + 1}") if reveal_solution else f"步骤 {idx + 1}"),
+                    "points": float(h.get("points") or 0),
+                    "status": str(h.get("status") or "pending"),
+                    "evidence": str(h.get("evidence") or ""),
+                }
+            )
+        safe_res = {
+            "student_steps_summary": str(raw_res.get("student_steps_summary") or ""),
+            "earned_score": raw_res.get("earned_score"),
+            "max_score": raw_res.get("max_score"),
+            "hits": safe_hits,
+            "coaching_tip": str(raw_res.get("coaching_tip") or ""),
+            "auto_graded": bool(raw_res.get("auto_graded")),
+            "provider": str(raw_res.get("provider") or ""),
+        }
+    return {
+        "id": row.id,
+        "job_type": row.job_type,
+        "target_agent": row.target_agent,
+        "target_agent_name": "任意已接入 Agent" if row.target_agent in ("", "any") else AGENT_NAMES.get(row.target_agent, row.target_agent),
+        "status": row.status,
+        "claimed_by_agent": row.claimed_by_agent or None,
+        "result": safe_res,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+        "completed_at": row.completed_at.isoformat() if row.completed_at else None,
+    }
+
+
+def cleanup_step_check_file(job: AgentJob) -> None:
+    """Safely delete an ephemeral step-check photo strictly inside UPLOAD_DIR."""
+    if job.job_type != "step_check":
+        return
+    p = job.payload or {}
+    raw_path = str(p.get("local_image_path") or "").strip()
+    if not raw_path:
+        return
+    try:
+        upload_root = get_settings().upload_path.resolve()
+        candidate = Path(raw_path).resolve()
+        candidate.relative_to(upload_root)
+        candidate.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def can_actor_access_job(
+    db: Session,
+    job: AgentJob,
+    tenant: Tenant,
+    member: TenantMembership,
+    token_row: AgentToken | None,
+    *,
+    write: bool = False,
+) -> tuple[bool, int, str]:
+    """Unified RBAC check for EVERY AgentJob read, list, claim, cancel, submit, and image fetch."""
+    if job.tenant_id != tenant.id:
+        return False, 404, "任务不存在"
+    if write and token_row is not None and not token_row.can_write:
+        return False, 403, "该 Agent 令牌为只读权限，禁止写入"
+    if token_row is not None:
+        if job.subject and token_row.subjects and job.subject not in token_row.subjects:
+            return False, 403, f"该 Agent 令牌未获得 {job.subject} 学科授权"
+        if job.target_agent not in ("", "any") and job.target_agent != token_row.agent_kind:
+            target_label = AGENT_NAMES.get(job.target_agent, job.target_agent)
+            return False, 403, f"该任务定向派发给 {target_label}，当前令牌无权访问"
+    if job.subject and member.role != "owner":
+        has_subj = (
+            db.query(Assignment.id)
+            .filter_by(teacher_id=member.user_id, tenant_id=member.tenant_id, subject=job.subject)
+            .first()
+            is not None
+        )
+        if not has_subj:
+            return False, 403, "没有该学科的任教权限"
+    if job.job_type == "distill_card" and member.role != "owner":
+        return False, 403, "仅空间管理员可操作教材知识卡提炼任务"
+    if job.resource_kind == "draft" and job.resource_id is not None:
+        draft = db.get(PaperDraft, job.resource_id)
+        if not draft or draft.exam.tenant_id != tenant.id:
+            return False, 404, "目标试卷草稿不存在"
+        if draft.exam.created_by != member.user_id:
+            return False, 403, "无权访问他人私有试卷草稿任务"
+    elif job.resource_kind == "paper" and job.resource_id is not None:
+        paper = db.get(Paper, job.resource_id)
+        if not paper or paper.exam.tenant_id != tenant.id:
+            return False, 404, "目标试卷不存在"
+        subj = job.subject or paper.exam.subject
+        if db.query(Student.id).filter(Student.id == paper.student_id, allowed(db, member, subj)).first() is None:
+            return False, 403, "无权访问该学生的试卷任务"
+    elif job.resource_kind == "submission" and job.resource_id is not None:
+        sub = db.get(ExamSubmission, job.resource_id)
+        if not sub or sub.tenant_id != tenant.id:
+            return False, 404, "目标提交记录不存在"
+        subj = job.subject or sub.exam.subject
+        if db.query(Student.id).filter(Student.id == sub.student_id, allowed(db, member, subj)).first() is None:
+            return False, 403, "无权访问该学生的批改任务"
+    return True, 200, ""
+
+
+def assert_job_access(
+    db: Session,
+    job: AgentJob | None,
+    tenant: Tenant,
+    member: TenantMembership,
+    token_row: AgentToken | None,
+    *,
+    write: bool = False,
+) -> AgentJob:
+    if job is None:
+        raise HTTPException(404, "任务不存在")
+    ok, code, msg = can_actor_access_job(db, job, tenant, member, token_row, write=write)
+    if not ok:
+        raise HTTPException(code, msg)
+    return job
+
+
+def list_visible_jobs(
+    db: Session,
+    tenant: Tenant,
+    member: TenantMembership,
+    token_row: AgentToken | None,
+    *,
+    statuses: tuple[str, ...] | None = None,
+    job_type: str | None = None,
+    limit: int = 10,
+    asc: bool = True,
+) -> list[AgentJob]:
+    """Filter strictly by RBAC/target_agent/subject BEFORE applying limit."""
+    q = db.query(AgentJob).filter(AgentJob.tenant_id == tenant.id)
+    if statuses:
+        q = q.filter(AgentJob.status.in_(statuses))
+    if job_type:
+        q = q.filter(AgentJob.job_type == job_type)
+    if token_row is not None:
+        if token_row.subjects:
+            q = q.filter((AgentJob.subject == "") | (AgentJob.subject.in_(token_row.subjects)))
+        q = q.filter(AgentJob.target_agent.in_(("", "any", token_row.agent_kind)))
+    q = q.order_by(AgentJob.id.asc() if asc else AgentJob.id.desc())
+    cap = max(1, min(100, int(limit)))
+    visible: list[AgentJob] = []
+    for row in q.yield_per(50):
+        ok, _, _ = can_actor_access_job(db, row, tenant, member, token_row, write=False)
+        if ok:
+            visible.append(row)
+            if len(visible) >= cap:
+                break
+    return visible
+
+
+def claim_agent_job(
+    db: Session,
+    job_id: int,
+    *,
+    tenant: Tenant,
+    member: TenantMembership,
+    token_row: AgentToken | None,
+    lease_minutes: int = 30,
+) -> AgentJob:
+    """Atomically claim a pending job (or renew own active claim / expired lease); rejects hijack with 409."""
+    job = assert_job_access(db, db.get(AgentJob, job_id), tenant, member, token_row, write=True)
+    agent_kind = token_row.agent_kind if token_row else (tenant.preferred_agent or "antigravity")
+    tok_id = token_row.id if token_row else None
+    now = utcnow()
+    lease_cutoff = now - timedelta(minutes=lease_minutes)
+    dialect_name = getattr(getattr(db.get_bind(), "dialect", None), "name", "") or ""
+    if dialect_name == "sqlite":
+        now_cmp = now.replace(tzinfo=None)
+        lease_cmp = lease_cutoff.replace(tzinfo=None)
+    else:
+        now_cmp = now
+        lease_cmp = lease_cutoff
+
+    same_claimer = (
+        (AgentJob.claimed_by_token_id == tok_id)
+        if tok_id is not None
+        else and_(AgentJob.claimed_by_token_id.is_(None), AgentJob.claimed_by_agent == agent_kind)
+    )
+    stmt = (
+        update(AgentJob)
+        .where(
+            AgentJob.id == job.id,
+            AgentJob.tenant_id == tenant.id,
+            or_(
+                AgentJob.status == "pending",
+                and_(AgentJob.status == "claimed", same_claimer),
+                and_(AgentJob.status == "claimed", AgentJob.updated_at < lease_cmp),
+            ),
+        )
+        .values(
+            status="claimed",
+            claimed_by_token_id=tok_id,
+            claimed_by_agent=agent_kind,
+            updated_at=now_cmp,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    res = db.execute(stmt)
+    if res.rowcount == 0:
+        db.rollback()
+        fresh = db.get(AgentJob, job_id)
+        if fresh and fresh.status == "claimed":
+            raise HTTPException(409, "任务已被其他 Agent 认领，禁止抢占")
+        raise HTTPException(409, f"任务当前状态为 {fresh.status if fresh else 'unknown'}，无法认领")
+    db.commit()
+    db.expire(job)
+    db.refresh(job)
+    return job
+
+
+def assert_can_submit_job(
+    job: AgentJob,
+    *,
+    token_row: AgentToken | None,
+    agent_kind: str,
+) -> None:
+    """Verify job status and claim ownership before allowing submission."""
+    if job.status in ("completed", "cancelled"):
+        raise HTTPException(409, f"任务状态为 {job.status}，不可提交")
+    if job.status == "claimed":
+        if job.claimed_by_token_id is not None:
+            if token_row is None or token_row.id != job.claimed_by_token_id:
+                raise HTTPException(409, "该任务已由其他 Agent 认领，禁止越权提交")
+        elif token_row is not None:
+            raise HTTPException(409, "该任务已由其他会话认领，禁止越权提交")
+
+
+def resolve_authorized_job_image(
+    db: Session,
+    job_id: int,
+    image_index: int,
+    *,
+    tenant: Tenant,
+    member: TenantMembership,
+    token_row: AgentToken | None,
+) -> tuple[Path, str, int]:
+    """Resolve one upload image strictly owned by an authorized grade_submission or step_check job."""
+    job = assert_job_access(db, db.get(AgentJob, job_id), tenant, member, token_row, write=False)
+    if job.job_type not in ("grade_submission", "step_check"):
+        raise HTTPException(422, "仅拍卷批改与步骤核对任务包含图片附件")
+    p = job.payload or {}
+    candidates: list[str] = []
+    if job.job_type == "grade_submission":
+        local_list = p.get("local_image_paths") or []
+        raw_list = p.get("raw_images") or []
+        candidates = [str(x) for x in (local_list if local_list else raw_list) if str(x).strip()]
+    else:
+        one = str(p.get("local_image_path") or p.get("step_image_url") or "").strip()
+        if one:
+            candidates = [one]
+    if not candidates:
+        raise HTTPException(404, "该任务没有可用的图片附件")
+    if image_index < 0 or image_index >= len(candidates):
+        raise HTTPException(404, f"图片序号越界（共 {len(candidates)} 张）")
+
+    upload_root = get_settings().upload_path.resolve()
+    raw_ref = candidates[image_index]
+    if raw_ref.startswith("/uploads/"):
+        rel = raw_ref.removeprefix("/uploads/").lstrip("/\\")
+        if ".." in Path(rel).parts:
+            raise HTTPException(403, "非法图片路径")
+        target = (upload_root / rel).resolve()
+    else:
+        target = Path(raw_ref).resolve()
+    try:
+        target.relative_to(upload_root)
+    except ValueError:
+        raise HTTPException(403, "禁止访问上传目录之外的文件")
+    if not target.is_file():
+        raise HTTPException(404, "图片文件不存在或已清理")
+    mime = mimetypes.guess_type(target.name)[0] or "image/jpeg"
+    return target, mime, len(candidates)
+
+
+def _resolve_agent_bridge_script(filename: str) -> str:
+    """Resolve an absolute path to agent-bridge/<filename> across dev repo and packaged desktop builds."""
+    here = Path(__file__).resolve()
+    candidates = [
+        here.parents[3] / "agent-bridge" / filename,  # repo root: backend/app/services -> root
+        here.parents[2] / "agent-bridge" / filename,  # packaged backend sibling
+        Path(sys.executable).resolve().parent / "agent-bridge" / filename,
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return str(candidates[0])
+
+
 def build_agent_setup_snippets(base_url: str, token_placeholder: str = "<你的_LIXI_AGENT_TOKEN>") -> dict[str, Any]:
-    """Generate ready-to-paste config snippets for Antigravity, Gemini, Doubao, DeepSeek Harness, and Codex."""
+    """Generate ready-to-paste config snippets with absolute interpreter & script paths."""
     clean_base = (base_url or "http://127.0.0.1:8000").rstrip("/")
+    py_cmd = sys.executable or "python"
+    mcp_path = _resolve_agent_bridge_script("mcp_server.py")
+    cli_path = _resolve_agent_bridge_script("cli.py")
     return {
         "antigravity": {
             "title": "Antigravity 插件 / MCP 配置",
@@ -380,8 +777,8 @@ def build_agent_setup_snippets(base_url: str, token_placeholder: str = "<你的_
                 {
                     "mcpServers": {
                         "lixi-studio": {
-                            "command": "python",
-                            "args": ["agent-bridge/mcp_server.py"],
+                            "command": py_cmd,
+                            "args": [mcp_path],
                             "env": {
                                 "LIXI_API_URL": clean_base,
                                 "LIXI_AGENT_TOKEN": token_placeholder,
@@ -399,8 +796,8 @@ def build_agent_setup_snippets(base_url: str, token_placeholder: str = "<你的_
             "format": "toml",
             "snippet": (
                 '[mcp_servers.lixi_studio]\n'
-                'command = "python"\n'
-                'args = ["agent-bridge/mcp_server.py"]\n\n'
+                f'command = {json.dumps(py_cmd)}\n'
+                f'args = [{json.dumps(mcp_path)}]\n\n'
                 '[mcp_servers.lixi_studio.env]\n'
                 f'LIXI_API_URL = "{clean_base}"\n'
                 f'LIXI_AGENT_TOKEN = "{token_placeholder}"\n'
@@ -414,8 +811,8 @@ def build_agent_setup_snippets(base_url: str, token_placeholder: str = "<你的_
                 {
                     "mcpServers": {
                         "lixi-studio": {
-                            "command": "python",
-                            "args": ["agent-bridge/mcp_server.py"],
+                            "command": py_cmd,
+                            "args": [mcp_path],
                             "env": {
                                 "LIXI_API_URL": clean_base,
                                 "LIXI_AGENT_TOKEN": token_placeholder,
@@ -448,7 +845,7 @@ def build_agent_setup_snippets(base_url: str, token_placeholder: str = "<你的_
                 {
                     "tools_schema_url": f"{clean_base}/api/v1/agent-bridge/tools-schema",
                     "mcp_http_url": f"{clean_base}/mcp",
-                    "cli_example": f"python agent-bridge/cli.py --url {clean_base} --token {token_placeholder} jobs",
+                    "cli_example": f'"{py_cmd}" "{cli_path}" --url {clean_base} --token {token_placeholder} jobs',
                     "headers": {"Authorization": f"Bearer {token_placeholder}"},
                 },
                 ensure_ascii=False,
@@ -462,8 +859,8 @@ def build_agent_setup_snippets(base_url: str, token_placeholder: str = "<你的_
                 {
                     "mcpServers": {
                         "lixi-studio": {
-                            "command": "python",
-                            "args": ["agent-bridge/mcp_server.py"],
+                            "command": py_cmd,
+                            "args": [mcp_path],
                             "env": {
                                 "LIXI_API_URL": clean_base,
                                 "LIXI_AGENT_TOKEN": token_placeholder,
@@ -507,6 +904,34 @@ def _choice_matches_answer(choice_text: str, answer_val: Any) -> bool:
     return False
 
 
+def _strip_numeric_unit(raw: Any) -> str:
+    s = str(raw or "").strip()
+    m = re.match(
+        r"^\s*([+-]?\d+(?:\.\d+)?(?:/\d+)?(?:e[+-]?\d+)?)\s*(?:\\,|\s)*(?:[a-zA-Z°℃%Ωμ/^\-0-9\\text{}]+)?\s*$",
+        s,
+    )
+    return m.group(1) if m else s
+
+
+def _is_nontrivial_verify_expr(expr: str, answer_str: str) -> bool:
+    """Require verify_expr to encode an independent calculation or symbolic expression, not a bare number copy."""
+    s = (expr or "").strip()
+    if not s:
+        return False
+    # Reject bare numeric constants such as "4", "-3.5", "(6)"
+    unwrapped = s.strip("() \t")
+    if re.fullmatch(r"[+-]?\s*\d+(?:\.\d+)?(?:e[+-]?\d+)?", unwrapped, flags=re.IGNORECASE):
+        return False
+    # Reject exact string duplicate of answer unless it actually contains arithmetic/function operations
+    has_op = bool(re.search(r"(?:\*\*|[+\-*/^]|sqrt|sin|cos|tan|log|ln|pi|exp|abs|frac)", unwrapped, flags=re.IGNORECASE))
+    if not has_op:
+        return False
+    # For pure fractions like "3/2", reject if identical to answer_str without further computation
+    if re.fullmatch(r"[+-]?\d+/\d+", unwrapped) and unwrapped == (answer_str or "").strip():
+        return False
+    return True
+
+
 def verify_and_apply_variant_job(
     db: Session,
     job: AgentJob,
@@ -515,21 +940,57 @@ def verify_and_apply_variant_job(
     tenant: Tenant,
     member: TenantMembership,
     agent_kind: str,
+    token_row: AgentToken | None = None,
 ) -> dict[str, Any]:
-    """Deterministically verify an Agent-authored variant (SymPy/numeric + distinct choices + family dedup + slot contract)
-    before atomically committing it to the target draft or paper."""
+    """Deterministically verify an Agent-authored variant with independent SymPy sandbox + distinct options +
+    family dedup + slot contract before atomically committing it in a single transaction."""
     from app.api.papers import _commit_with_revision, summary
+    from app.services.ai_variant import verify_variant_sandbox
 
     if job.job_type != "ai_variant":
         raise HTTPException(422, "任务类型不是变式出题")
-    if job.status in ("completed", "cancelled"):
-        raise HTTPException(409, f"任务状态为 {job.status}，不可重复提交")
+    assert_can_submit_job(job, token_row=token_row, agent_kind=agent_kind)
 
     def _reject(msg: str):
         job.validation_error = msg
         job.updated_at = utcnow()
         db.commit()
         raise HTTPException(422, msg)
+
+    verify_expr = str(result_data.get("verify_expr") or "").strip()
+    allow_unverified_preview = bool(result_data.get("allow_unverified_preview"))
+
+    def _run_independent_check(
+        *,
+        subject: str,
+        stem: str,
+        answer_str: str,
+        unit: str,
+        chem_eq: str,
+    ) -> tuple[bool, list[str]]:
+        if not verify_expr:
+            if allow_unverified_preview:
+                return False, ["Agent 创作", "未提供独立 verify_expr（待教师人工审校）"]
+            _reject(
+                "缺少可独立求值的验算算式 verify_expr（如 2*3），无法自动标记为已验算并写入试卷；"
+                "请补充 verify_expr，或传 allow_unverified_preview=true 仅保存为待教师审校候选"
+            )
+        if not _is_nontrivial_verify_expr(verify_expr, answer_str):
+            _reject("verify_expr 不能仅重复答案常量，请提供独立计算的数学表达式（例如 2*3）")
+        ok, err_msg, v_log = verify_variant_sandbox(
+            subject,
+            {
+                "stem": stem,
+                "answer": answer_str,
+                "verify_expr": verify_expr,
+                "unit": unit,
+                "chemical_equation": chem_eq,
+            },
+            choice=False,
+        )
+        if not ok:
+            _reject(f"独立 SymPy 沙箱验算不通过：{err_msg}")
+        return True, ["Agent 创作", *list(v_log.get("checks") or ["sympy_verified"])]
 
     # Standalone Knowledge-Library single-node variant (resource_kind == "node")
     if job.resource_kind == "node":
@@ -540,7 +1001,7 @@ def verify_and_apply_variant_job(
         p = job.payload or {}
         stem = str(result_data.get("stem") or "").strip()
         solution = str(result_data.get("solution") or "").strip()
-        if len(stem) < 6:
+        if len(stem) < 10:
             _reject("变式题干过短，请补充完整题目条件")
         if len(solution) < 6:
             _reject("变式缺少完整解析，请补充解题依据与步骤")
@@ -548,6 +1009,7 @@ def verify_and_apply_variant_job(
         choices_in = [str(c).strip() for c in (result_data.get("choices") or []) if str(c).strip()]
         key_raw = str(result_data.get("key") if result_data.get("key") is not None else result_data.get("answer") or "").strip()
         unit = str(result_data.get("unit") or "").strip()
+        chem_eq = str(result_data.get("chemical_equation") or "").strip()
         if is_choice:
             if len(choices_in) != 4 or len({choice_identity(c) for c in choices_in}) != 4:
                 _reject("选择题必须提供 4 个互异选项")
@@ -557,14 +1019,24 @@ def verify_and_apply_variant_job(
                 if matched_idx < 0:
                     _reject("单选题答案必须为 A/B/C/D 或与某一选项一致")
                 key_norm = "ABCD"[matched_idx]
+            chosen_opt = choices_in["ABCD".index(key_norm)]
             ans_val = result_data.get("answer_value")
-            if ans_val is not None and not _choice_matches_answer(choices_in["ABCD".index(key_norm)], ans_val):
+            if ans_val is not None and not _choice_matches_answer(chosen_opt, ans_val):
                 _reject(f"验算不通过：选项 {key_norm} 与声明答案 {ans_val} 不等价")
+            sandbox_ans = str(ans_val).strip() if ans_val is not None else _strip_numeric_unit(chosen_opt)
             final_key = key_norm
         else:
             if not key_raw:
                 _reject("填空/计算题必须提供明确参考答案")
+            sandbox_ans = key_raw
             final_key = key_raw
+        verified_ok, checks = _run_independent_check(
+            subject=node.subject,
+            stem=stem,
+            answer_str=sandbox_ans,
+            unit=unit,
+            chem_eq=chem_eq,
+        )
         variant_obj = {
             "node": node.id,
             "code": node.code,
@@ -576,14 +1048,15 @@ def verify_and_apply_variant_job(
             "key": final_key,
             "solution": solution,
             "rubric": result_data.get("rubric") or [],
-            "verified": True,
-            "sandbox_checks": ["Agent 创作", "本地选项/SymPy 验算通过"],
+            "verified": verified_ok,
+            "needs_teacher_review": not verified_ok,
+            "sandbox_checks": checks,
             "provider": f"agent:{agent_kind}",
         }
         job.status = "completed"
         job.claimed_by_agent = agent_kind
         job.validation_error = ""
-        job.result = {"variant": variant_obj}
+        job.result = {"variant": variant_obj, "verified": verified_ok, "needs_teacher_review": not verified_ok}
         job.completed_at = utcnow()
         db.commit()
         return {"job": serialize_job(job), "variant": variant_obj}
@@ -608,9 +1081,15 @@ def verify_and_apply_variant_job(
         raise HTTPException(422, "题位索引越界")
     old = dict(items[idx])
 
+    # Guard composite multi-part slots against stale sub_questions mismatch
+    if old.get("sub_questions"):
+        submitted_subs = result_data.get("sub_questions")
+        if not isinstance(submitted_subs, list) or len(submitted_subs) != len(old.get("sub_questions") or []):
+            _reject("多问解答题不可仅替换总题干而遗留旧小问，请完整提交数量一致的 sub_questions 或使用换题候选")
+
     stem = str(result_data.get("stem") or "").strip()
     solution = str(result_data.get("solution") or "").strip()
-    if len(stem) < 6:
+    if len(stem) < 10:
         _reject("变式题干过短，请补充完整题目条件")
     if len(solution) < 6:
         _reject("变式缺少完整解析，请补充解题依据与步骤")
@@ -620,6 +1099,7 @@ def verify_and_apply_variant_job(
     choices_in = [str(c).strip() for c in (result_data.get("choices") or []) if str(c).strip()]
     key_raw = str(result_data.get("key") if result_data.get("key") is not None else result_data.get("answer") or "").strip()
     unit = str(result_data.get("unit") if result_data.get("unit") is not None else old.get("unit") or "").strip()
+    chem_eq = str(result_data.get("chemical_equation") or "").strip()
 
     if is_choice:
         if len(choices_in) != 4:
@@ -630,25 +1110,23 @@ def verify_and_apply_variant_job(
         if qk == "multi_choice":
             if not (2 <= len(key_norm) <= 3 and all(c in "ABCD" for c in key_norm)):
                 _reject("多选题答案必须为 2~3 个 A-D 字母组合")
+            sandbox_ans = str(result_data.get("answer_value") or "").strip()
         else:
             if key_norm not in ("A", "B", "C", "D"):
-                # Allow agent to submit the exact choice value and map it to A-D
                 matched_idx = next((i for i, c in enumerate(choices_in) if choice_identity(c) == choice_identity(key_raw)), -1)
                 if matched_idx < 0:
                     _reject("单选题答案必须为 A/B/C/D 或与某一选项完全一致")
                 key_norm = "ABCD"[matched_idx]
-        # Optional numeric/symbolic sanity check when agent also supplies answer_value
-        ans_val = result_data.get("answer_value")
-        if ans_val is not None and qk != "multi_choice":
             chosen_opt = choices_in["ABCD".index(key_norm)]
-            if not _choice_matches_answer(chosen_opt, ans_val):
+            ans_val = result_data.get("answer_value")
+            if ans_val is not None and not _choice_matches_answer(chosen_opt, ans_val):
                 _reject(f"验算不通过：选项 {key_norm}（{chosen_opt}）与声明答案 {ans_val} 不等价")
+            sandbox_ans = str(ans_val).strip() if ans_val is not None else _strip_numeric_unit(chosen_opt)
         final_key = key_norm
     else:
         if not key_raw and not result_data.get("sub_questions"):
             _reject("填空/计算题必须提供明确参考答案")
-        if old.get("kind") in ("number", None, "") and key_raw and not equal(key_raw, key_raw):
-            _reject(f"答案 {key_raw!r} 无法通过本地数值/符号校验")
+        sandbox_ans = key_raw
         final_key = key_raw
 
     # Non-duplicate family check across the entire live paper (including original item)
@@ -656,9 +1134,25 @@ def verify_and_apply_variant_job(
     if stem_family(stem) in live_families:
         _reject("提交的变式与当前试卷已有题目属于同一问法模板（仅改数字），请设计新的情境或推理方式")
 
+    # Independent verification gate
+    if qk == "multi_choice" and not verify_expr:
+        if not allow_unverified_preview:
+            _reject("多选题未提供可独立校验表达式 verify_expr，请传 allow_unverified_preview=true 保存为待教师审校候选")
+        verified_ok, checks = False, ["Agent 创作", "多选题待教师人工审校"]
+    elif old.get("sub_questions"):
+        verified_ok, checks = False, ["Agent 创作", "多问解答题待教师人工审校"]
+        if not allow_unverified_preview:
+            _reject("多问解答题需教师人工审校后应用，请传 allow_unverified_preview=true 保存审校候选")
+    else:
+        verified_ok, checks = _run_independent_check(
+            subject=doc.exam.subject,
+            stem=stem,
+            answer_str=sandbox_ans,
+            unit=unit,
+            chem_eq=chem_eq,
+        )
+
     new_item = dict(old)
-    # Never keep a stale diagram/caption from the original problem on a brand-new scenario variant
-    # unless the Agent explicitly supplies an updated figure_svg.
     if result_data.get("figure_svg"):
         new_item["figure_svg"] = str(result_data["figure_svg"])
         new_item["figure_caption"] = str(result_data.get("figure_caption") or "")
@@ -672,34 +1166,83 @@ def verify_and_apply_variant_job(
         choices=choices_in if is_choice else [],
         key=final_key,
         unit="" if is_choice else unit,
-        verified=True,
+        verified=verified_ok,
+        needs_teacher_review=not verified_ok,
+        sandbox_checks=checks,
         provider=f"agent:{agent_kind}",
         context_carrier=str(result_data.get("context_carrier") or old.get("context_carrier") or ""),
     )
+    if result_data.get("sub_questions"):
+        new_item["sub_questions"] = result_data["sub_questions"]
     if result_data.get("rubric"):
         new_item["rubric"] = result_data["rubric"]
     new_item["slot_id"] = old.get("slot_id") or f"s{idx + 1}"
     new_item["family_id"] = family_id_of(new_item)
 
+    # Unverified preview candidates NEVER overwrite the live paper automatically!
+    if not verified_ok:
+        job.status = "completed"
+        job.claimed_by_agent = agent_kind
+        job.validation_error = ""
+        job.result = {
+            "applied_directly": False,
+            "verified": False,
+            "needs_teacher_review": True,
+            "candidate_item": new_item,
+            "family_id": new_item["family_id"],
+        }
+        job.completed_at = utcnow()
+        db.commit()
+        return {"job": serialize_job(job), "paper": summary(doc, "teacher"), "candidate_item": new_item}
+
+    # Verified item: update paper/draft AND mark job completed in ONE atomic transaction
     items[idx] = new_item
     expected_rev = job.expected_revision if job.expected_revision is not None else int(getattr(doc, "revision", 1) or 1)
-    _commit_with_revision(db, doc, items, expected_rev)
+    _commit_with_revision(db, doc, items, expected_rev, commit=False)
 
     job.status = "completed"
     job.claimed_by_agent = agent_kind
     job.validation_error = ""
     job.result = {
+        "applied_directly": True,
+        "verified": True,
         "applied_revision": int(getattr(doc, "revision", 1) or 1),
         "manifest_version": getattr(doc, "manifest_version", None),
         "family_id": new_item["family_id"],
+        "sandbox_checks": checks,
         "item_preview": {"stem": stem, "choices": new_item["choices"], "key": final_key, "solution": solution},
     }
     job.completed_at = utcnow()
     db.commit()
+    db.refresh(doc)
+    db.refresh(job)
     return {
         "job": serialize_job(job),
         "paper": summary(doc, "teacher"),
     }
+
+
+def _check_submission_safe_for_agent_grading(db: Session, sub: ExamSubmission) -> None:
+    """Block destructive Agent grading on confirmed, teacher-verified, or appealed submissions."""
+    if sub.status == "confirmed":
+        raise HTTPException(409, "该试卷成绩已由教师确认，禁止 Agent 覆盖或回退为待复核")
+    verified_exists = (
+        db.query(QuestionRecord.id)
+        .filter(QuestionRecord.submission_id == sub.id, QuestionRecord.teacher_verified.is_(True))
+        .first()
+        is not None
+    )
+    if verified_exists:
+        raise HTTPException(409, "该试卷包含教师已复核题目，禁止 Agent 覆盖")
+    open_appeal_exists = (
+        db.query(Appeal.id)
+        .join(QuestionRecord, QuestionRecord.id == Appeal.question_id)
+        .filter(QuestionRecord.submission_id == sub.id, Appeal.resolved.is_(False))
+        .first()
+        is not None
+    )
+    if open_appeal_exists:
+        raise HTTPException(409, "该试卷存在未处理申诉，禁止 Agent 覆盖")
 
 
 def verify_and_apply_grading_job(
@@ -710,12 +1253,12 @@ def verify_and_apply_grading_job(
     tenant: Tenant,
     member: TenantMembership,
     agent_kind: str,
+    token_row: AgentToken | None = None,
 ) -> dict[str, Any]:
-    """Validate Agent-graded questions and write them strictly as ``review_needed`` (never bypassing teacher review)."""
+    """Validate Agent-graded questions and write them strictly as ``review_needed`` (never overwriting confirmed/verified/appealed records)."""
     if job.job_type != "grade_submission":
         raise HTTPException(422, "任务类型不是拍卷批改")
-    if job.status in ("completed", "cancelled"):
-        raise HTTPException(409, f"任务状态为 {job.status}，不可重复提交")
+    assert_can_submit_job(job, token_row=token_row, agent_kind=agent_kind)
 
     sub = db.get(ExamSubmission, job.resource_id)
     if not sub or sub.tenant_id != tenant.id:
@@ -724,6 +1267,9 @@ def verify_and_apply_grading_job(
     if not exam or exam.tenant_id != tenant.id:
         raise HTTPException(404, "目标考试记录不存在")
     check_subject(db, member, exam.subject)
+    if db.query(Student.id).filter(Student.id == sub.student_id, allowed(db, member, exam.subject)).first() is None:
+        raise HTTPException(403, "无权操作该学生的试卷提交记录")
+    _check_submission_safe_for_agent_grading(db, sub)
 
     raw_qs = result_data.get("questions") or []
     if not isinstance(raw_qs, list) or not raw_qs:
@@ -735,37 +1281,23 @@ def verify_and_apply_grading_job(
     }
     valid_codes = {n.code: n.id for n in valid_nodes.values()}
 
-    # Replace any unconfirmed placeholder records cleanly, keeping submission strictly in review_needed
-    db.query(QuestionRecord).filter(QuestionRecord.submission_id == sub.id).delete()
-    db.flush()
-
+    # Validate all submitted questions upfront before touching DB
+    seen_qnos: set[str] = set()
+    parsed_items: list[dict[str, Any]] = []
     total_obt = 0.0
     total_max = 0.0
-    created_count = 0
     for i, rq in enumerate(raw_qs, 1):
+        if not isinstance(rq, dict):
+            raise HTTPException(422, f"第 {i} 题格式无效")
+        qno = str(rq.get("question_no") or i).strip()
+        if not qno or qno in seen_qnos:
+            raise HTTPException(422, f"题号 {qno!r} 为空或重复")
+        seen_qnos.add(qno)
         max_sc = float(rq.get("max_score") or 5.0)
         obt_sc = float(rq.get("obtained_score") if rq.get("obtained_score") is not None else 0.0)
         if max_sc <= 0 or obt_sc < 0 or obt_sc > max_sc + 1e-6:
             raise HTTPException(422, f"第 {i} 题分值不合法（得分 {obt_sc} / 满分 {max_sc}）")
         is_ok = bool(rq.get("is_correct")) if rq.get("is_correct") is not None else (obt_sc >= max_sc - 1e-6)
-        stem = str(rq.get("stem_latex") or rq.get("stem") or f"第 {i} 题").strip()
-        qr = QuestionRecord(
-            submission_id=sub.id,
-            order_index=int(rq.get("order_index") or i),
-            question_no=str(rq.get("question_no") or i),
-            question_type=str(rq.get("question_type") or "calculation"),
-            stem_latex=stem,
-            student_answer_summary=str(rq.get("student_answer_summary") or rq.get("student_answer") or ""),
-            max_score=round(max_sc, 2),
-            obtained_score=round(obt_sc, 2),
-            is_correct=is_ok,
-            error_type=None if is_ok else (str(rq.get("error_type") or "").strip() or None),
-            ai_analysis=str(rq.get("ai_analysis") or rq.get("analysis") or ""),
-            confidence=float(rq.get("confidence") if rq.get("confidence") is not None else 0.85),
-            teacher_verified=False,
-            slot_id=str(rq.get("slot_id") or f"s{i}"),
-            family_id=str(rq.get("family_id") or "").strip() or None,
-        )
         raw_nids = rq.get("knowledge_node_ids") or []
         raw_codes = rq.get("knowledge_codes") or []
         linked_ids: list[int] = []
@@ -776,20 +1308,88 @@ def verify_and_apply_grading_job(
             nid = valid_codes.get(str(code).strip())
             if nid and nid not in linked_ids:
                 linked_ids.append(nid)
-        for nid in linked_ids:
-            qr.knowledge_links.append(QuestionKnowledgeLink(knowledge_node_id=nid))
-        db.add(qr)
+        parsed_items.append(
+            {
+                "order_index": int(rq.get("order_index") or i),
+                "question_no": qno,
+                "question_type": str(rq.get("question_type") or "calculation"),
+                "stem_latex": str(rq.get("stem_latex") or rq.get("stem") or f"第 {i} 题").strip(),
+                "student_answer_summary": str(rq.get("student_answer_summary") or rq.get("student_answer") or ""),
+                "max_score": round(max_sc, 2),
+                "obtained_score": round(obt_sc, 2),
+                "is_correct": is_ok,
+                "error_type": None if is_ok else (str(rq.get("error_type") or "").strip() or None),
+                "ai_analysis": str(rq.get("ai_analysis") or rq.get("analysis") or ""),
+                "confidence": float(rq.get("confidence") if rq.get("confidence") is not None else 0.85),
+                "slot_id": str(rq.get("slot_id") or f"s{i}"),
+                "family_id": str(rq.get("family_id") or "").strip() or None,
+                "linked_ids": linked_ids,
+            }
+        )
         total_obt += obt_sc
         total_max += max_sc
-        created_count += 1
+
+    expected_total = float(exam.total_score or 0)
+    if expected_total > 0 and total_max > expected_total + 0.01:
+        raise HTTPException(422, f"提交题目满分之和（{round(total_max, 2)}）超过试卷设定总分（{round(expected_total, 2)}）")
+
+    mismatch_warning = ""
+    if expected_total > 0 and abs(total_max - expected_total) > 0.01:
+        mismatch_warning = f"（注意：Agent 仅识别出 {round(total_max, 2)} 分题目，与原卷总分 {round(expected_total, 2)} 分不一致，已保留原卷总分待核对）"
+
+    existing_count = db.query(QuestionRecord.id).filter(QuestionRecord.submission_id == sub.id).count()
+    if existing_count > 0:
+        # Never blindly wipe existing QuestionRecords on an already-parsed submission: save as review suggestions!
+        job.status = "completed"
+        job.claimed_by_agent = agent_kind
+        job.validation_error = ""
+        job.result = {
+            "submission_id": sub.id,
+            "status": sub.status,
+            "applied_directly": False,
+            "question_count": len(parsed_items),
+            "suggested_questions": parsed_items,
+            "suggested_total_obtained": round(total_obt, 2),
+            "suggested_total_max": round(total_max, 2),
+            "score_mismatch_warning": mismatch_warning,
+            "notice": "原提交已有识别题目，Agent 批改结果已保存为待人工对比建议，未覆盖原记录。",
+        }
+        job.completed_at = utcnow()
+        db.commit()
+        return {"job": serialize_job(job), "submission": job.result}
+
+    for item in parsed_items:
+        qr = QuestionRecord(
+            submission_id=sub.id,
+            order_index=item["order_index"],
+            question_no=item["question_no"],
+            question_type=item["question_type"],
+            stem_latex=item["stem_latex"],
+            student_answer_summary=item["student_answer_summary"],
+            max_score=item["max_score"],
+            obtained_score=item["obtained_score"],
+            is_correct=item["is_correct"],
+            error_type=item["error_type"],
+            ai_analysis=item["ai_analysis"],
+            confidence=item["confidence"],
+            teacher_verified=False,
+            slot_id=item["slot_id"],
+            family_id=item["family_id"],
+        )
+        for nid in item["linked_ids"]:
+            qr.knowledge_links.append(QuestionKnowledgeLink(knowledge_node_id=nid))
+        db.add(qr)
 
     # CRITICAL: Agent grading ALWAYS lands in review_needed — never auto-confirmed!
     sub.status = "review_needed"
     sub.parser_provider = f"agent:{agent_kind}"
     sub.total_obtained = round(total_obt, 2)
-    sub.total_max = round(total_max, 2)
-    if result_data.get("ai_summary"):
-        sub.ai_summary = str(result_data["ai_summary"])[:2000]
+    sub.total_max = round(expected_total if expected_total > 0 else total_max, 2)
+    summary_text = str(result_data.get("ai_summary") or "").strip()
+    if mismatch_warning:
+        summary_text = (summary_text + " " + mismatch_warning).strip()
+    if summary_text:
+        sub.ai_summary = summary_text[:2000]
 
     job.status = "completed"
     job.claimed_by_agent = agent_kind
@@ -797,9 +1397,12 @@ def verify_and_apply_grading_job(
     job.result = {
         "submission_id": sub.id,
         "status": sub.status,
-        "question_count": created_count,
+        "applied_directly": True,
+        "question_count": len(parsed_items),
         "total_obtained": sub.total_obtained,
         "total_max": sub.total_max,
+        "parsed_max": round(total_max, 2),
+        "score_mismatch_warning": mismatch_warning,
     }
     job.completed_at = utcnow()
     db.commit()
@@ -814,17 +1417,29 @@ def verify_and_apply_distill_job(
     tenant: Tenant,
     member: TenantMembership,
     agent_kind: str,
+    token_row: AgentToken | None = None,
 ) -> dict[str, Any]:
     if job.job_type != "distill_card":
         raise HTTPException(422, "任务类型不是知识提炼")
+    if member.role != "owner":
+        raise HTTPException(403, "仅空间管理员可提交教材知识卡提炼结果")
+    assert_can_submit_job(job, token_row=token_row, agent_kind=agent_kind)
     node = db.get(KnowledgeNode, job.resource_id)
     if not node:
         raise HTTPException(404, "知识点不存在")
     check_subject(db, member, node.subject)
 
-    card = db.get(KnowledgeCard, node.id)
+    # Tenant-scoped override ONLY: never mutate the shared global KnowledgeCard baseline!
+    card = db.get(TenantKnowledgeCard, (tenant.id, node.id))
     if card is None:
-        card = KnowledgeCard(node_id=node.id)
+        base = db.get(KnowledgeCard, node.id)
+        card = TenantKnowledgeCard(
+            tenant_id=tenant.id,
+            node_id=node.id,
+            textbook_book=base.textbook_book if base else "",
+            section_title=base.section_title if base else "",
+            exam_frequency=base.exam_frequency if base else 0.75,
+        )
         db.add(card)
     card.textbook_book = str(result_data.get("textbook_book") or (job.payload or {}).get("textbook_book") or card.textbook_book)
     card.section_title = str(result_data.get("section_title") or (job.payload or {}).get("section_title") or card.section_title)
@@ -836,7 +1451,7 @@ def verify_and_apply_distill_job(
     job.status = "completed"
     job.claimed_by_agent = agent_kind
     job.validation_error = ""
-    job.result = {"node_id": node.id, "code": node.code, "updated": True}
+    job.result = {"node_id": node.id, "code": node.code, "tenant_id": tenant.id, "updated": True}
     job.completed_at = utcnow()
     db.commit()
     return {"job": serialize_job(job), "card": job.result}
@@ -850,17 +1465,19 @@ def verify_and_apply_review_hints_job(
     tenant: Tenant,
     member: TenantMembership,
     agent_kind: str,
+    token_row: AgentToken | None = None,
 ) -> dict[str, Any]:
     """Validate read-only review hints from an Agent (NEVER modifies scores, status, or verification flags)."""
     if job.job_type != "review_hints":
         raise HTTPException(422, "任务类型不是采分点核验建议")
-    if job.status in ("completed", "cancelled"):
-        raise HTTPException(409, f"任务状态为 {job.status}，不可重复提交")
+    assert_can_submit_job(job, token_row=token_row, agent_kind=agent_kind)
 
     sub = db.get(ExamSubmission, job.resource_id)
     if not sub or sub.tenant_id != tenant.id:
         raise HTTPException(404, "提交记录不存在")
     check_subject(db, member, sub.exam.subject)
+    if db.query(Student.id).filter(Student.id == sub.student_id, allowed(db, member, sub.exam.subject)).first() is None:
+        raise HTTPException(403, "无权访问该学生的提交记录")
 
     raw_items = result_data.get("items") or []
     if not isinstance(raw_items, list) or not raw_items:
@@ -903,12 +1520,14 @@ def verify_and_apply_innovate_job(
     tenant: Tenant,
     member: TenantMembership,
     agent_kind: str,
+    token_row: AgentToken | None = None,
 ) -> dict[str, Any]:
     """Validate an Agent-synthesized innovative question preview (never auto-saves without teacher confirmation)."""
+    from app.services.ai_variant import verify_variant_sandbox
+
     if job.job_type != "innovate_question":
         raise HTTPException(422, "任务类型不是创新题合成")
-    if job.status in ("completed", "cancelled"):
-        raise HTTPException(409, f"任务状态为 {job.status}，不可重复提交")
+    assert_can_submit_job(job, token_row=token_row, agent_kind=agent_kind)
 
     node = db.get(KnowledgeNode, job.resource_id)
     if not node:
@@ -934,8 +1553,30 @@ def verify_and_apply_innovate_job(
         ans_val = result_data.get("answer_value")
         key_up = key_raw.upper()
         if ans_val is not None and key_up in ("A", "B", "C", "D"):
-            if not equal(choices["ABCD".index(key_up)], str(ans_val)):
+            if not _choice_matches_answer(choices["ABCD".index(key_up)], str(ans_val)):
                 raise HTTPException(422, "创新题选项与声明答案不等价，请复核计算")
+
+    # Honest verification: mark verified=True ONLY when independent verify_expr passes SymPy sandbox
+    verify_expr = str(result_data.get("verify_expr") or "").strip()
+    verified_ok = False
+    if verify_expr:
+        ans_check = str(result_data.get("answer_value") or key_raw).strip()
+        if not _is_nontrivial_verify_expr(verify_expr, ans_check):
+            raise HTTPException(422, "创新题 verify_expr 不能仅重复答案常量，请提供独立计算表达式")
+        ok, err_msg, _ = verify_variant_sandbox(
+            node.subject,
+            {
+                "stem": stem,
+                "answer": ans_check,
+                "verify_expr": verify_expr,
+                "unit": str(result_data.get("unit") or "").strip(),
+                "chemical_equation": str(result_data.get("chemical_equation") or "").strip(),
+            },
+            choice=False,
+        )
+        if not ok:
+            raise HTTPException(422, f"创新题独立 SymPy 验算不通过：{err_msg}")
+        verified_ok = True
 
     p = job.payload or {}
     inn_type = str(result_data.get("innovation_type") or p.get("innovation_type") or "tech_context")
@@ -967,7 +1608,8 @@ def verify_and_apply_innovate_job(
         "context_carrier": str(result_data.get("context_carrier") or str(p.get("background_material") or "")[:24]),
         "scaffolding_hints": list(result_data.get("scaffolding_hints") or [])[:3],
         "competency_tags": list(result_data.get("competency_tags") or [])[:5],
-        "verified": True,
+        "verified": verified_ok,
+        "needs_teacher_review": True,
         "provider": f"agent:{agent_kind}",
     }
     job.status = "completed"
@@ -975,7 +1617,7 @@ def verify_and_apply_innovate_job(
     job.validation_error = ""
     job.result = {
         "item": item,
-        "verified": True,
+        "verified": verified_ok,
         "needs_teacher_review": True,
         "is_fallback": False,
         "node_matched": True,
@@ -995,11 +1637,11 @@ def verify_and_apply_step_check_job(
     tenant: Tenant,
     member: TenantMembership,
     agent_kind: str,
+    token_row: AgentToken | None = None,
 ) -> dict[str, Any]:
     if job.job_type != "step_check":
         raise HTTPException(422, "任务类型不是步骤核对")
-    if job.status in ("completed", "cancelled"):
-        raise HTTPException(409, f"任务状态为 {job.status}，不可重复提交")
+    assert_can_submit_job(job, token_row=token_row, agent_kind=agent_kind)
     raw_hits = result_data.get("hits") or []
     if not isinstance(raw_hits, list) or not raw_hits:
         raise HTTPException(422, "请提供逐条采分点核对结果 hits")
@@ -1026,12 +1668,7 @@ def verify_and_apply_step_check_job(
         })
 
     # Clean up temporary step-check photo once verified
-    local_img = (job.payload or {}).get("local_image_path")
-    if local_img:
-        try:
-            Path(local_img).unlink(missing_ok=True)
-        except Exception:
-            pass
+    cleanup_step_check_file(job)
 
     job.status = "completed"
     job.claimed_by_agent = agent_kind
@@ -1112,6 +1749,8 @@ MCP_TOOLS_SPEC: list[dict[str, Any]] = [
                 "choices": {"type": "array", "items": {"type": "string"}, "description": "选择题 4 个互异选项"},
                 "key": {"type": "string", "description": "选择题答案字母(A/B/C/D)或填空题标准答案"},
                 "answer_value": {"type": "string", "description": "可选：用于本地 SymPy 二次验算的数值/表达式"},
+                "verify_expr": {"type": "string", "description": "必填（自动写入时）：独立计算的纯数学验算表达式，如 28-4*3，不可仅重复答案常量"},
+                "allow_unverified_preview": {"type": "boolean", "default": False, "description": "无 verify_expr 时仅保存为待教师审校候选，不自动写入试卷"},
                 "unit": {"type": "string"},
                 "solution": {"type": "string", "description": "完整分步解析与适用条件"},
                 "context_carrier": {"type": "string", "description": "新情境载体简述"},
@@ -1205,6 +1844,7 @@ MCP_TOOLS_SPEC: list[dict[str, Any]] = [
                 "key": {"type": "string"},
                 "choices": {"type": "array", "items": {"type": "string"}},
                 "answer_value": {"type": "string"},
+                "verify_expr": {"type": "string", "description": "可选：独立数学验算式，通过本地 SymPy 验算后才标记 verified=true"},
                 "points": {"type": "integer", "default": 12},
                 "innovation_type": {"type": "string"},
                 "context_carrier": {"type": "string"},
@@ -1287,6 +1927,19 @@ MCP_TOOLS_SPEC: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "lixi_get_job_image",
+        "title": "读取已授权任务的试卷/步骤图片",
+        "description": "按任务 ID 和图片序号安全读取已授权的拍卷或步骤核对图片（返回标准 MCP image 内容块与 base64），严禁越权读取其他路径。",
+        "inputSchema": {
+            "type": "object",
+            "required": ["job_id"],
+            "properties": {
+                "job_id": {"type": "integer"},
+                "image_index": {"type": "integer", "minimum": 0, "default": 0},
+            },
+        },
+    },
+    {
         "name": "lixi_apply_candidate",
         "title": "应用预览候选题目",
         "description": "将先前预览的 candidate_id 原子写入试卷草稿并递增版本号。",
@@ -1328,7 +1981,7 @@ def openapi_plugin_spec(server_url: str) -> dict[str, Any]:
         "openapi": "3.1.0",
         "info": {
             "title": "理析学情 Agent Bridge 插件",
-            "version": "1.1.5",
+            "version": PRODUCT_VERSION,
             "description": "Agent 优先的初高中数理化生智能出卷、候选换题、SymPy 验算变式与拍卷待复核批改接口。",
         },
         "servers": [{"url": clean}],
@@ -1368,6 +2021,17 @@ def openapi_plugin_spec(server_url: str) -> dict[str, Any]:
                         "content": {"application/json": {"schema": {"type": "object"}}},
                     },
                     "responses": {"200": {"description": "验算通过并已回写工作台"}},
+                }
+            },
+            "/api/v1/agent-bridge/jobs/{job_id}/images/{image_index}": {
+                "get": {
+                    "operationId": "lixi_get_job_image",
+                    "summary": "获取已授权拍卷/步骤核对任务的单张图片附件",
+                    "parameters": [
+                        {"name": "job_id", "in": "path", "required": True, "schema": {"type": "integer"}},
+                        {"name": "image_index", "in": "path", "required": True, "schema": {"type": "integer"}},
+                    ],
+                    "responses": {"200": {"description": "图片二进制内容"}},
                 }
             },
             "/mcp": {
@@ -1525,7 +2189,7 @@ def workbench_mcp_app_html(api_base_url: str = "http://127.0.0.1:8000") -> str:
   }};
 
   postRpc("ui/initialize", {{
-    appInfo: {{ name: "lixi-workbench", version: "1.1.5" }},
+    appInfo: {{ name: "lixi-workbench", version: "{PRODUCT_VERSION}" }},
     appCapabilities: {{}},
     protocolVersion: "2026-01-26"
   }}).then(() => {{
@@ -1555,12 +2219,14 @@ def execute_mcp_tool(
     agent_kind = token_row.agent_kind if token_row else (tenant.preferred_agent or "antigravity")
 
     if name == "lixi_open_workbench":
-        jobs = (
-            db.query(AgentJob)
-            .filter(AgentJob.tenant_id == tenant.id, AgentJob.status.in_(("pending", "claimed")))
-            .order_by(AgentJob.id.desc())
-            .limit(15)
-            .all()
+        jobs = list_visible_jobs(
+            db,
+            tenant,
+            member,
+            token_row,
+            statuses=("pending", "claimed"),
+            limit=15,
+            asc=False,
         )
         cfg = {
             "ai_execution_mode": tenant.ai_execution_mode or "agent_first",
@@ -1576,20 +2242,21 @@ def execute_mcp_tool(
 
     if name == "lixi_list_jobs":
         status_f = str(args.get("status") or "pending")
-        jtype = args.get("job_type")
+        jtype = str(args["job_type"]) if args.get("job_type") else None
         limit = max(1, min(50, int(args.get("limit") or 10)))
-        q = db.query(AgentJob).filter(AgentJob.tenant_id == tenant.id)
-        if status_f != "all":
-            q = q.filter(AgentJob.status == status_f)
-        if jtype:
-            q = q.filter(AgentJob.job_type == str(jtype))
-        if token_row and token_row.subjects:
-            q = q.filter((AgentJob.subject == "") | (AgentJob.subject.in_(token_row.subjects)))
-        rows = q.order_by(AgentJob.id.asc()).limit(limit).all()
+        statuses = None if status_f == "all" else (status_f,)
+        rows = list_visible_jobs(
+            db,
+            tenant,
+            member,
+            token_row,
+            statuses=statuses,
+            job_type=jtype,
+            limit=limit,
+            asc=True,
+        )
         out = []
         for j in rows:
-            if j.target_agent not in ("", "any") and token_row and j.target_agent != token_row.agent_kind:
-                continue
             item = serialize_job(j)
             item["prompt"] = build_agent_prompt_for_job(j)
             out.append(item)
@@ -1599,19 +2266,8 @@ def execute_mcp_tool(
         }
 
     if name == "lixi_claim_job":
-        assert_agent_scope(db, member, token_row, write=True)
         jid = int(args["job_id"])
-        job = db.get(AgentJob, jid)
-        if not job or job.tenant_id != tenant.id:
-            raise HTTPException(404, "任务不存在")
-        assert_agent_scope(db, member, token_row, subject=job.subject or None, write=True)
-        if job.status not in ("pending", "claimed"):
-            raise HTTPException(409, f"任务当前状态为 {job.status}，无法认领")
-        job.status = "claimed"
-        job.claimed_by_token_id = token_row.id if token_row else None
-        job.claimed_by_agent = agent_kind
-        job.updated_at = utcnow()
-        db.commit()
+        job = claim_agent_job(db, jid, tenant=tenant, member=member, token_row=token_row)
         data = serialize_job(job)
         data["prompt"] = build_agent_prompt_for_job(job)
         return {
@@ -1619,79 +2275,87 @@ def execute_mcp_tool(
             "structuredContent": data,
         }
 
-    if name == "lixi_submit_variant":
-        assert_agent_scope(db, member, token_row, write=True)
+    if name == "lixi_get_job_image":
         jid = int(args["job_id"])
-        job = db.get(AgentJob, jid)
-        if not job or job.tenant_id != tenant.id:
-            raise HTTPException(404, "任务不存在")
-        assert_agent_scope(db, member, token_row, subject=job.subject or None, write=True)
-        res = verify_and_apply_variant_job(db, job, args, tenant=tenant, member=member, agent_kind=agent_kind)
+        img_idx = int(args.get("image_index") or 0)
+        path, mime, total = resolve_authorized_job_image(
+            db, jid, img_idx, tenant=tenant, member=member, token_row=token_row
+        )
+        raw = path.read_bytes()
+        b64 = base64.b64encode(raw).decode("ascii")
+        return {
+            "content": [{"type": "image", "data": b64, "mimeType": mime}],
+            "structuredContent": {
+                "job_id": jid,
+                "image_index": img_idx,
+                "total_images": total,
+                "mime_type": mime,
+                "size_bytes": len(raw),
+                "data_base64": b64,
+            },
+        }
+
+    if name == "lixi_submit_variant":
+        jid = int(args["job_id"])
+        job = assert_job_access(db, db.get(AgentJob, jid), tenant, member, token_row, write=True)
+        res = verify_and_apply_variant_job(
+            db, job, args, tenant=tenant, member=member, agent_kind=agent_kind, token_row=token_row
+        )
         return {
             "content": [{"type": "text", "text": json.dumps(res["job"], ensure_ascii=False)}],
             "structuredContent": res,
         }
 
     if name == "lixi_submit_grading":
-        assert_agent_scope(db, member, token_row, write=True)
         jid = int(args["job_id"])
-        job = db.get(AgentJob, jid)
-        if not job or job.tenant_id != tenant.id:
-            raise HTTPException(404, "任务不存在")
-        assert_agent_scope(db, member, token_row, subject=job.subject or None, write=True)
-        res = verify_and_apply_grading_job(db, job, args, tenant=tenant, member=member, agent_kind=agent_kind)
+        job = assert_job_access(db, db.get(AgentJob, jid), tenant, member, token_row, write=True)
+        res = verify_and_apply_grading_job(
+            db, job, args, tenant=tenant, member=member, agent_kind=agent_kind, token_row=token_row
+        )
         return {
             "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
             "structuredContent": res,
         }
 
     if name == "lixi_submit_knowledge_card":
-        assert_agent_scope(db, member, token_row, write=True)
         jid = int(args["job_id"])
-        job = db.get(AgentJob, jid)
-        if not job or job.tenant_id != tenant.id:
-            raise HTTPException(404, "任务不存在")
-        assert_agent_scope(db, member, token_row, subject=job.subject or None, write=True)
-        res = verify_and_apply_distill_job(db, job, args, tenant=tenant, member=member, agent_kind=agent_kind)
+        job = assert_job_access(db, db.get(AgentJob, jid), tenant, member, token_row, write=True)
+        res = verify_and_apply_distill_job(
+            db, job, args, tenant=tenant, member=member, agent_kind=agent_kind, token_row=token_row
+        )
         return {
             "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
             "structuredContent": res,
         }
 
     if name == "lixi_submit_review_hints":
-        assert_agent_scope(db, member, token_row, write=True)
         jid = int(args["job_id"])
-        job = db.get(AgentJob, jid)
-        if not job or job.tenant_id != tenant.id:
-            raise HTTPException(404, "任务不存在")
-        assert_agent_scope(db, member, token_row, subject=job.subject or None, write=True)
-        res = verify_and_apply_review_hints_job(db, job, args, tenant=tenant, member=member, agent_kind=agent_kind)
+        job = assert_job_access(db, db.get(AgentJob, jid), tenant, member, token_row, write=True)
+        res = verify_and_apply_review_hints_job(
+            db, job, args, tenant=tenant, member=member, agent_kind=agent_kind, token_row=token_row
+        )
         return {
             "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
             "structuredContent": res,
         }
 
     if name == "lixi_submit_innovate_question":
-        assert_agent_scope(db, member, token_row, write=True)
         jid = int(args["job_id"])
-        job = db.get(AgentJob, jid)
-        if not job or job.tenant_id != tenant.id:
-            raise HTTPException(404, "任务不存在")
-        assert_agent_scope(db, member, token_row, subject=job.subject or None, write=True)
-        res = verify_and_apply_innovate_job(db, job, args, tenant=tenant, member=member, agent_kind=agent_kind)
+        job = assert_job_access(db, db.get(AgentJob, jid), tenant, member, token_row, write=True)
+        res = verify_and_apply_innovate_job(
+            db, job, args, tenant=tenant, member=member, agent_kind=agent_kind, token_row=token_row
+        )
         return {
             "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
             "structuredContent": res,
         }
 
     if name == "lixi_submit_step_check":
-        assert_agent_scope(db, member, token_row, write=True)
         jid = int(args["job_id"])
-        job = db.get(AgentJob, jid)
-        if not job or job.tenant_id != tenant.id:
-            raise HTTPException(404, "任务不存在")
-        assert_agent_scope(db, member, token_row, subject=job.subject or None, write=True)
-        res = verify_and_apply_step_check_job(db, job, args, tenant=tenant, member=member, agent_kind=agent_kind)
+        job = assert_job_access(db, db.get(AgentJob, jid), tenant, member, token_row, write=True)
+        res = verify_and_apply_step_check_job(
+            db, job, args, tenant=tenant, member=member, agent_kind=agent_kind, token_row=token_row
+        )
         return {
             "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
             "structuredContent": res,
@@ -1801,11 +2465,17 @@ def handle_mcp_jsonrpc(
     api_base_url: str = "http://127.0.0.1:8000",
 ) -> dict[str, Any] | None:
     """Standard JSON-RPC 2.0 MCP handler usable over both Streamable HTTP (/mcp) and stdio."""
+    if not isinstance(payload, dict) or not payload.get("method"):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
+    has_id = "id" in payload
     req_id = payload.get("id")
     method = str(payload.get("method") or "")
     params = payload.get("params") or {}
+    if not isinstance(params, dict):
+        return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Invalid params: expected object"}}
 
-    if method == "notifications/initialized":
+    # Per MCP 2025-03-26 & JSON-RPC 2.0: ALL notifications return HTTP 202 with empty body
+    if method.startswith("notifications/") or not has_id:
         return None
     if method == "ping":
         return {"jsonrpc": "2.0", "id": req_id, "result": {}}
@@ -1819,7 +2489,7 @@ def handle_mcp_jsonrpc(
                     "tools": {"listChanged": False},
                     "resources": {"subscribe": False, "listChanged": False},
                 },
-                "serverInfo": {"name": "lixi-studio-mcp", "version": "1.1.5"},
+                "serverInfo": {"name": "lixi-studio-mcp", "version": PRODUCT_VERSION},
             },
         }
     if method == "tools/list":
@@ -1859,13 +2529,23 @@ def handle_mcp_jsonrpc(
         return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": f"Unknown resource: {uri}"}}
     if method == "tools/call":
         tname = str(params.get("name") or "")
-        targs = params.get("arguments") or {}
+        targs = params.get("arguments")
+        if targs is None:
+            targs = {}
+        if not isinstance(targs, dict):
+            return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Invalid params: arguments must be an object"}}
         try:
             res = execute_mcp_tool(
                 db, tenant=tenant, member=member, token_row=token_row,
                 name=tname, arguments=targs, api_base_url=api_base_url,
             )
             return {"jsonrpc": "2.0", "id": req_id, "result": res}
+        except (KeyError, ValueError, TypeError) as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": f"Invalid params: {exc}"},
+            }
         except HTTPException as exc:
             return {
                 "jsonrpc": "2.0",

@@ -374,7 +374,7 @@ def test_m4_frozen_manifest_same_question_stats_omr_version_guard_and_exports(cl
     assert client.post(
         API + f"/papers/{p_b['id']}/submit",
         headers=s_hdr_b,
-        json={"answers": [it["key"] for it in p_b_updated["items"]]},
+        json={"answers": [it["key"] for it in p_b_updated["items"]], "expected_revision": p_b_updated["revision"]},
     ).is_success
 
     stats = client.get(API + f"/analytics/exams/{p_a['exam']}", headers=t_hdr)

@@ -1852,10 +1852,48 @@ def _fig_efield_deflection(stem: str, params: dict | None = None) -> tuple[str, 
     return _svg_wrap(body), f"图：带电粒子在平行板电场中的偏转示意图（E={E} V/m，板长 L={L} m，v₀={v0}）"
 
 
+def _fig_circle_chord(stem: str, params: dict | None = None) -> tuple[str, str]:
+    """Parametric perpendicular-bisector chord diagram (⊙O, chord AB, OD⊥AB, sagitta CD)."""
+    params = params or {}
+    R = float(params.get("R") or _num_from(stem, [r"R\s*=\s*([\d.]+)", r"半径[^0-9]*([\d.]+)"], 5))
+    d = float(params.get("d") or _num_from(stem, [r"OD\s*=\s*([\d.]+)", r"弦心距[^0-9]*([\d.]+)"], 3))
+    d = max(0.2 * R, min(0.88 * R, d))
+    cx, cy, r_px = 170.0, 92.0, 68.0
+    dy = r_px * (d / max(R, 1e-6))
+    dx = math.sqrt(max(1.0, r_px * r_px - dy * dy))
+    ax, ay = cx - dx, cy + dy
+    bx, by = cx + dx, cy + dy
+    dx_pt, dy_pt = cx, cy + dy
+    cx_pt, cy_pt = cx, cy + r_px
+    body = (
+        f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r_px:.1f}" fill="#f8fafc" stroke="#0f172a" stroke-width="1.9"/>'
+        f'<line x1="{ax:.1f}" y1="{ay:.1f}" x2="{bx:.1f}" y2="{by:.1f}" stroke="#0369a1" stroke-width="2.2"/>'
+        f'<line x1="{cx:.1f}" y1="{cy:.1f}" x2="{cx_pt:.1f}" y2="{cy_pt:.1f}" stroke="#0f766e" stroke-width="1.8"/>'
+        f'<line x1="{cx:.1f}" y1="{cy:.1f}" x2="{ax:.1f}" y2="{ay:.1f}" stroke="#64748b" stroke-width="1.4" stroke-dasharray="4 3"/>'
+        f'<line x1="{ax:.1f}" y1="{ay:.1f}" x2="{cx_pt:.1f}" y2="{cy_pt:.1f}" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="3 3"/>'
+        f'<line x1="{bx:.1f}" y1="{by:.1f}" x2="{cx_pt:.1f}" y2="{cy_pt:.1f}" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="3 3"/>'
+        f'<rect x="{dx_pt:.1f}" y="{dy_pt - 8:.1f}" width="8" height="8" fill="none" stroke="#0f766e" stroke-width="1.2"/>'
+        f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="2.8" fill="#0f172a"/>'
+        f'<circle cx="{ax:.1f}" cy="{ay:.1f}" r="2.8" fill="#0369a1"/>'
+        f'<circle cx="{bx:.1f}" cy="{by:.1f}" r="2.8" fill="#0369a1"/>'
+        f'<circle cx="{dx_pt:.1f}" cy="{dy_pt:.1f}" r="2.6" fill="#0f766e"/>'
+        f'<circle cx="{cx_pt:.1f}" cy="{cy_pt:.1f}" r="2.8" fill="#be123c"/>'
+        f'<text x="{cx - 10:.1f}" y="{cy - 6:.1f}" font-size="11.5" font-weight="bold" fill="#0f172a">O</text>'
+        f'<text x="{ax - 14:.1f}" y="{ay + 4:.1f}" font-size="11.5" font-weight="bold" fill="#0369a1">A</text>'
+        f'<text x="{bx + 6:.1f}" y="{by + 4:.1f}" font-size="11.5" font-weight="bold" fill="#0369a1">B</text>'
+        f'<text x="{dx_pt + 11:.1f}" y="{dy_pt - 4:.1f}" font-size="11" font-weight="bold" fill="#0f766e">D</text>'
+        f'<text x="{cx_pt + 6:.1f}" y="{cy_pt + 13:.1f}" font-size="11.5" font-weight="bold" fill="#be123c">C</text>'
+        f'<text x="{(cx + ax) / 2 - 14:.1f}" y="{(cy + ay) / 2 - 4:.1f}" font-size="10.5" fill="#475569">R={_fmt_num(R)}</text>'
+        f'<text x="{cx + 6:.1f}" y="{(cy + dy_pt) / 2 + 4:.1f}" font-size="10.5" fill="#0f766e">d={_fmt_num(d)}</text>'
+    )
+    return _svg_wrap(body), f"图：⊙O 垂径定理示意图（R={_fmt_num(R)}，OD={_fmt_num(d)}，OD⊥AB 于 D，延长 OD 交圆于 C）"
+
+
 # ==================== Whitelist dispatch ====================
 
 FIGURE_TYPES: dict[str, Any] = {
     "vt_graph": _fig_vt_graph,
+    "circle_chord": _fig_circle_chord,
     "mechanics_block": lambda stem, p: _fig_mechanics_block(stem),
     "force_incline": _fig_force_incline,
     "block_pull": _fig_block_pull,
@@ -2077,6 +2115,7 @@ FigureTier = Literal["compact", "standard", "detailed"]
 # Simple schematics that only need a concise visual anchor to understand the prompt
 COMPACT_FIGURE_TYPES: frozenset[str] = frozenset({
     "triangle",
+    "circle_chord",
     "circle_line",
     "circle_tangent",
     "inverse_k",

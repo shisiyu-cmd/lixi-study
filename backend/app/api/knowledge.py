@@ -4,17 +4,19 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.common import reserve_vision
-from app.api.deps import check_subject, get_active_teacher_tenant, owner
+from app.api.deps import bearer_scheme, check_subject, get_active_teacher_tenant, owner
 from app.core.database import get_db
+from app.core.security import decode_access_token
 from app.schemas.schemas import KnowledgeGraphOut, KnowledgeNodeOut
 from app.seeds.knowledge_graph import SUBJECT_ERROR_TYPES
-from app.models.entities import KnowledgeEdge, KnowledgeNode
-from app.models.learning import KnowledgeCard
+from app.models.entities import KnowledgeEdge, KnowledgeNode, TenantMembership, User
+from app.models.learning import Closure, KnowledgeCard, TenantKnowledgeCard
 from app.services.agent_bridge import (
     build_agent_prompt_for_job,
     enqueue_agent_job,
@@ -64,7 +66,9 @@ def distill_knowledge(
     if not node:
         raise HTTPException(404, "知识点不存在")
     check_subject(db, member, node.subject)
-    if not body.offline_only and has_active_agent_route(db, tenant):
+    if not body.offline_only and has_active_agent_route(
+        db, tenant, job_type="distill_card", subject=node.subject
+    ):
         pref_agent, _ = resolve_agent_for_job_type(tenant, "distill_card")
         job = enqueue_agent_job(
             db,
@@ -107,23 +111,64 @@ def distill_knowledge(
         base_url_override=tenant.vision_base_url,
         model_override=tenant.vision_model,
         reserve_fn=lambda: reserve_vision(db, tenant.id, 0),
+        tenant_id=tenant.id,
     )
 
 
+def _resolve_optional_tenant_id(
+    db: Session,
+    credentials: HTTPAuthorizationCredentials | None,
+    x_tenant_id: int | None,
+) -> int | None:
+    """Resolve authenticated teacher/agent tenant ID without requiring auth on public baseline reads."""
+    if not credentials or not credentials.credentials:
+        return None
+    raw = credentials.credentials.strip()
+    if raw.startswith("lxag_"):
+        from app.models.learning import AgentToken
+        from app.services.agent_bridge import hash_agent_token
+
+        tok = (
+            db.query(AgentToken)
+            .filter(AgentToken.token_hash == hash_agent_token(raw), AgentToken.revoked.is_(False))
+            .first()
+        )
+        return tok.tenant_id if tok else None
+    payload = decode_access_token(raw)
+    if not payload or "sub" not in payload:
+        return None
+    try:
+        uid = int(payload["sub"])
+    except (TypeError, ValueError):
+        return None
+    user = db.get(User, uid)
+    closure = db.get(Closure, uid) if user else None
+    if not user or (closure and closure.closed):
+        return None
+    q = db.query(TenantMembership).filter(
+        TenantMembership.user_id == user.id,
+        TenantMembership.role.in_(["owner", "teacher"]),
+    )
+    if x_tenant_id is not None:
+        q = q.filter(TenantMembership.tenant_id == x_tenant_id)
+    mem = q.order_by(TenantMembership.id).first()
+    return mem.tenant_id if mem else None
+
+
 @router.get("/knowledge/cards/{node_id}")
-def get_knowledge_card(node_id: int, db: Session = Depends(get_db)):
+def get_knowledge_card(
+    node_id: int,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    x_tenant_id: int | None = Header(default=None, alias="X-Tenant-Id"),
+    db: Session = Depends(get_db),
+):
     node = db.get(KnowledgeNode, node_id)
     if not node:
         raise HTTPException(404, "知识点不存在")
-    card = db.get(KnowledgeCard, node_id)
-    if card is not None:
-        from app.services.knowledge_extras import ensure_card_enriched, serialize_card
+    from app.services.knowledge_extras import serialize_effective_card
 
-        if ensure_card_enriched(db, node, card):
-            db.commit()
-        card_payload = serialize_card(card, node.code)
-    else:
-        card_payload = None
+    tenant_id = _resolve_optional_tenant_id(db, credentials, x_tenant_id)
+    card_payload = serialize_effective_card(db, node, tenant_id=tenant_id)
     return {
         "node_id": node.id,
         "code": node.code,

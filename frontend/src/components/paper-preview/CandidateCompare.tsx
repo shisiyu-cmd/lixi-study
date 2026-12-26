@@ -361,7 +361,9 @@ export function CandidateCompare({
                   if (selectedCard) void onApply(selectedCard)
                 }}
               >
-                应用此题
+                {selectedCard
+                  ? `应用候选 ${(data?.candidates || []).findIndex((c) => c.candidate_id === selectedCard.candidate_id) + 1}`
+                  : '应用此题'}
               </Button>
             </div>
           </div>,

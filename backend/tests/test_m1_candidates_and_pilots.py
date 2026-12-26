@@ -519,7 +519,10 @@ def test_m2_pilot4_jp29_exp_figure_grading_and_bidirectional_replace(client):
         },
     ).json()
     slots = plan["slots"]
-    lab_slot = next(s for s in slots if s.get("question_kind") == "experiment")
+    lab_slot = (
+        next((s for s in slots if s.get("question_kind") == "experiment" and s.get("code") == "JP-29"), None)
+        or next(s for s in slots if s.get("question_kind") == "experiment")
+    )
     lab_slot["node_id"] = jp29["id"]
     lab_slot["code"] = "JP-29"
     lab_slot["locked"] = True

@@ -225,6 +225,7 @@ def distill_textbook_section(
     base_url_override: str | None = None,
     model_override: str | None = None,
     reserve_fn: Any = None,
+    tenant_id: int | None = None,
 ) -> dict[str, Any]:
     """
     Distill raw PEP textbook chapter/section text into a structured KnowledgeCard
@@ -278,10 +279,18 @@ def distill_textbook_section(
     if result is None:
         result = _offline_distill(node, textbook_book, section_title, raw_text)
 
-    card = db.get(KnowledgeCard, node.id)
-    if not card:
-        card = KnowledgeCard(node_id=node.id)
-        db.add(card)
+    if tenant_id is not None:
+        from app.models.learning import TenantKnowledgeCard
+
+        card = db.get(TenantKnowledgeCard, (tenant_id, node.id))
+        if not card:
+            card = TenantKnowledgeCard(tenant_id=tenant_id, node_id=node.id)
+            db.add(card)
+    else:
+        card = db.get(KnowledgeCard, node.id)
+        if not card:
+            card = KnowledgeCard(node_id=node.id)
+            db.add(card)
     card.textbook_book = result["textbook_book"]
     card.section_title = result["section_title"]
     card.core_concepts = result["core_concepts"]

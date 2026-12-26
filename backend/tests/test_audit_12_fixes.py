@@ -693,7 +693,7 @@ def test_12_same_second_backups_unique_and_desktop_upgrade_snapshot(tmp_path, mo
         c.execute("PRAGMA journal_mode=WAL")
         c.execute("ALTER TABLE teacher_paper_drafts ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
         c.execute("ALTER TABLE teacher_paper_drafts ADD COLUMN manifest_version TEXT")
-        for tbl in ("audit_logs", "workspace_states", "workspace_checkpoints", "desktop_tasks", "agent_tokens", "agent_jobs"):
+        for tbl in ("audit_logs", "workspace_states", "workspace_checkpoints", "desktop_tasks", "agent_tokens", "agent_jobs", "tenant_knowledge_cards"):
             c.execute(f"CREATE TABLE IF NOT EXISTS {tbl} (id INTEGER PRIMARY KEY)")
         c.commit()
     assert mod.backup_before_upgrade(home) is None

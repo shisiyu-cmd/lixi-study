@@ -57,7 +57,9 @@ def upload_and_parse_exam(
 ):
     student, role_used = assert_student_access(db, user, student_id, x_tenant_id, subject, write=True)
     tenant = db.query(Tenant).filter(Tenant.id == student.tenant_id).first()
-    use_agent = (not demo_mode) and has_active_agent_route(db, tenant)
+    use_agent = (not demo_mode) and has_active_agent_route(
+        db, tenant, job_type="grade_submission", subject=subject
+    )
     _, _, resolved_api_key, _ = resolve_provider_runtime(
         base_url_override=tenant.vision_base_url if tenant else None,
         model_override=tenant.vision_model if tenant else None,

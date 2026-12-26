@@ -186,7 +186,7 @@ def test_tiered_blueprints_and_pep_distillation_and_batch_cache(client, school, 
         },
     )
     assert dist_res.status_code == 200
-    card_res = client.get(API + f"/knowledge/cards/{sp11_id}").json()
+    card_res = client.get(API + f"/knowledge/cards/{sp11_id}", headers=t).json()
     assert card_res["card"] is not None
     assert "hard" in card_res["tiers"]
 

@@ -53,6 +53,7 @@ from app.services.agent_bridge import (
     has_active_agent_route,
     resolve_agent_for_job_type,
     serialize_job,
+    serialize_step_check_job_for_family,
 )
 from app.services.ai_providers import resolve_provider_runtime
 from app.services.diagnosis.engine import recompute_student_mastery
@@ -342,7 +343,9 @@ def batch_free_photo_upload(
         round(float(total_score), 1), model or settings.VISION_MODEL, fingerprint,
     ]).encode()).hexdigest()[:32]
     bind = db.get_bind()
-    use_agent_batch = (not demo_mode) and has_active_agent_route(db, tenant)
+    use_agent_batch = (not demo_mode) and has_active_agent_route(
+        db, tenant, job_type="grade_submission", subject=subject
+    )
     pref_agent_batch, pref_name_batch = resolve_agent_for_job_type(tenant, "grade_submission")
 
     def _preprocess_and_parse(
@@ -577,7 +580,8 @@ async def grade_essay_step_photo(
     paper = db.get(Paper, pid)
     if not paper:
         raise HTTPException(404, "试卷不存在")
-    assert_student_access(db, user, paper.student_id, tid, paper.exam.subject, write=True)
+    _, role_used = assert_student_access(db, user, paper.student_id, tid, paper.exam.subject, write=True)
+    reveal_solution = (role_used == "teacher") or bool(paper.submission_id)
     if item_index >= len(paper.items):
         raise HTTPException(422, "题号超出范围")
     item = paper.items[item_index]
@@ -605,7 +609,9 @@ async def grade_essay_step_photo(
     from app.services.ai_providers import resolve_provider_runtime
 
     tenant = db.get(Tenant, paper.student.tenant_id)
-    if tenant is not None and photo and has_active_agent_route(db, tenant):
+    if tenant is not None and photo and has_active_agent_route(
+        db, tenant, job_type="step_check", subject=paper.exam.subject
+    ):
         pref_agent, pref_name = resolve_agent_for_job_type(tenant, "step_check")
         settings = get_settings()
         step_dir = settings.upload_path / f"tenant_{tenant.id}" / "step_checks"
@@ -624,6 +630,7 @@ async def grade_essay_step_photo(
             slot_index=item_index,
             payload={
                 "paper_id": paper.id,
+                "student_id": paper.student_id,
                 "slot_index": item_index,
                 "stem": item.get("stem", ""),
                 "solution": item.get("solution", ""),
@@ -632,11 +639,14 @@ async def grade_essay_step_photo(
                 "local_image_path": str(saved_step),
             },
         )
-        job_out = serialize_job(job)
-        job_out["prompt"] = build_agent_prompt_for_job(job)
+        if role_used == "teacher":
+            job_out = serialize_job(job)
+            job_out["prompt"] = build_agent_prompt_for_job(job)
+        else:
+            job_out = serialize_step_check_job_for_family(job, reveal_solution=reveal_solution)
         pending_hits = [
             {
-                "name": r.get("name", f"步骤{i+1}"),
+                "name": (r.get("name", f"步骤{i+1}") if reveal_solution else f"步骤 {i+1}"),
                 "points": float(r.get("points", 2)),
                 "status": "pending",
                 "evidence": f"已派发给 {pref_name} 对照采分点核对…",
@@ -728,10 +738,10 @@ async def grade_essay_step_photo(
     # Honest offline/fallback mode: preserve rubric structure for self-checking without fabricating fake scores
     fallback_hits = [
         {
-            "name": r.get("name", f"步骤{i+1}"),
+            "name": (r.get("name", f"步骤{i+1}") if reveal_solution else f"步骤 {i+1}"),
             "points": float(r.get("points", 2)),
             "status": "pending",
-            "evidence": "未取得完整评分依据，请对照解析自查该采分点",
+            "evidence": "未取得完整评分依据，请对照解析自查该采分点" if reveal_solution else "交卷后可对照标准采分点逐条核对",
         }
         for i, r in enumerate(rubric)
     ]
@@ -758,11 +768,13 @@ def get_step_check_job_status(
     paper = db.get(Paper, pid)
     if not paper:
         raise HTTPException(404, "试卷不存在")
-    assert_student_access(db, user, paper.student_id, tid, paper.exam.subject, write=False)
+    _, role_used = assert_student_access(db, user, paper.student_id, tid, paper.exam.subject, write=False)
     job = db.get(AgentJob, job_id)
     if not job or job.tenant_id != paper.student.tenant_id or job.job_type != "step_check" or job.resource_id != paper.id:
         raise HTTPException(404, "核对任务不存在")
-    return serialize_job(job)
+    if role_used == "teacher":
+        return serialize_job(job)
+    return serialize_step_check_job_for_family(job, reveal_solution=bool(paper.submission_id))
 
 
 @router.post("/submissions/upload-stream")
@@ -826,7 +838,9 @@ async def upload_submission_stream(
     node_code_to_id = {n.code: n.id for n in kg_nodes}
     tenant_base = tenant.vision_base_url if tenant else None
     tenant_model = tenant.vision_model if tenant else None
-    use_agent_stream = (not demo_mode) and has_active_agent_route(db, tenant)
+    use_agent_stream = (not demo_mode) and has_active_agent_route(
+        db, tenant, job_type="grade_submission", subject=subject
+    )
     pref_agent_stream, pref_name_stream = resolve_agent_for_job_type(tenant, "grade_submission")
 
     def event_stream():

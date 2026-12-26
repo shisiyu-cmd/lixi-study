@@ -197,6 +197,26 @@ class KnowledgeCard(Base):
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
 
 
+class TenantKnowledgeCard(Base):
+    """Tenant-scoped textbook knowledge card override isolating custom distillations per workspace."""
+
+    __tablename__ = "tenant_knowledge_cards"
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True)
+    node_id: Mapped[int] = mapped_column(ForeignKey("knowledge_nodes.id", ondelete="CASCADE"), primary_key=True)
+    textbook_book: Mapped[str] = mapped_column(default="")
+    section_title: Mapped[str] = mapped_column(default="")
+    core_concepts: Mapped[list] = mapped_column(JSON, default=list)
+    applicable_conditions: Mapped[list] = mapped_column(JSON, default=list)
+    problem_models: Mapped[list] = mapped_column(JSON, default=list)
+    common_pitfalls: Mapped[list] = mapped_column(JSON, default=list)
+    exam_frequency: Mapped[float] = mapped_column(default=0.75)
+    source_note: Mapped[str] = mapped_column(default="")
+    textbook_tree_path: Mapped[str] = mapped_column(default="")
+    worked_examples: Mapped[list] = mapped_column(JSON, default=list)
+    confusion_table: Mapped[list] = mapped_column(JSON, default=list)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+
+
 class TextbookExperiment(Base):
     """PEP curriculum mandatory experiment library (with parametric apparatus figure bindings)."""
 

@@ -51,10 +51,13 @@ def practice_points(db: Session, student: Student, subject: str) -> list[dict]:
     points = []
     for snap in _calculate_snapshots(student, subject, submissions, {}):
         node = snap.knowledge_node
-        if node.stage != student.stage or snap.mastery_score >= 75 or snap.total_score_possible <= 0:
+        ev = transfer_map.get(node.id) or {}
+        is_retest_due = bool(ev.get("retest_due", False))
+        if node.stage != student.stage or snap.total_score_possible <= 0:
+            continue
+        if snap.mastery_score >= 75 and not is_retest_due:
             continue
         obs = node_obs.get(node.id, [])
-        ev = transfer_map.get(node.id) or {}
         bkt_p, bkt_conf = bkt_mastery_probability(obs, difficulty=node.difficulty)
         choice_only = bool(obs) and all(o[2] for o in obs)
         eff_m = bayesian_effective_mastery(

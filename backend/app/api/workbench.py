@@ -386,7 +386,7 @@ def entry(
     tid: int | None = tenant_header,
     db: Session = Depends(get_db),
 ):
-    from app.api.papers import Answers
+    from app.api.papers import Answers, validate_submission_version
     from pydantic import ValidationError
 
     p, role = access(db, user, tid, pid, True)
@@ -395,11 +395,13 @@ def entry(
     if p.submission_id:
         raise HTTPException(409, "此卷已交")
     try:
-        parsed = Answers.model_validate_json(answers).answers
+        parsed_body = Answers.model_validate_json(answers)
+        parsed = parsed_body.answers
     except ValidationError:
         raise HTTPException(422, "答案列表格式无效")
     if len(parsed) != len(p.items):
         raise HTTPException(422, "题数与试卷不符")
+    force_review = validate_submission_version(p, parsed_body)
     if role == "student" and any(
         not a.strip() and not (q.get("kind") == "manual" and files) for q, a in zip(p.items, parsed)
     ):
@@ -435,7 +437,17 @@ def entry(
                     raise HTTPException(422, "无法读取原卷，请检查文件，总页数不超过 6 页")
                 pages.extend(["/uploads/" + a.relative_to(root).as_posix() for a in images])
                 path.unlink()
-        result = grade(db, p, user, parsed, role=role, pages=pages, commit=False)
+        result = grade(
+            db,
+            p,
+            user,
+            parsed,
+            role=role,
+            pages=pages,
+            commit=False,
+            hints_used=parsed_body.hints_used,
+            force_review_reason=force_review,
+        )
         db.commit()
         return result
     except Exception:

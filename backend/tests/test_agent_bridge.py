@@ -344,6 +344,7 @@ def test_variant_job_verification_gates_and_revision_lock(client):
             "choices": ["16", "12", "20", "40"],
             "key": "A",
             "answer_value": "16",
+            "verify_expr": "28 - 4*3",
             "solution": "刹车未停止时间 $t_0=28/4=7\\,\\text{s}>3\\,\\text{s}$，由 $v=v_0-at=28-4\\times 3=16\\,\\text{m/s}$，选 A。",
             "context_carrier": "高铁进站制动测试",
         },
@@ -379,6 +380,7 @@ def test_variant_job_verification_gates_and_revision_lock(client):
             "choices": ["30", "15", "45", "60"],
             "key": "A",
             "answer_value": "30",
+            "verify_expr": "15 * 2",
             "solution": "由 $v=at=15\\times 2=30\\,\\text{m/s}$，选 A。",
         },
     )
@@ -815,6 +817,7 @@ def test_all_seven_ai_capabilities_route_through_selected_agent_zero_api_key(cli
                     "choices": ["6 m/s", "9 m/s", "12 m/s", "30 m/s"],
                     "key": "A",
                     "answer_value": "6",
+                    "verify_expr": "18 - 3*4",
                     "solution": "由 $v=v_0-at=18-3\\times 4=6\\,\\text{m/s}$，故选 A。",
                 },
             },

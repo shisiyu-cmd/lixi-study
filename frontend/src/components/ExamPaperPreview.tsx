@@ -185,7 +185,7 @@ export function ExamPaperPreview(props: Props) {
       tier: effectiveTier,
       allow_seen: extra?.allow_seen,
       allow_cross_tier: extra?.allow_cross_tier,
-      include_open_bank: extra?.include_open_bank ?? true,
+      include_open_bank: extra?.include_open_bank ?? false,
       limit: 3,
     })
       .then((res) => {

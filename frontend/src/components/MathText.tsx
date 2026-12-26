@@ -17,6 +17,11 @@ function humanizePlainMath(raw: string): string {
     .replace(/sqrt\(([^()]+)\)/g, '√$1')
 }
 
+function renderPlainSegment(raw: string): string {
+  const escaped = escapeHtml(humanizePlainMath(raw))
+  return escaped.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>')
+}
+
 /**
  * Renders Chinese prose interleaved with inline $...$ or display $$...$$ LaTeX formulas via KaTeX.
  * Tokenizes BEFORE HTML-escaping so inequalities (<, >) and alignment (&) inside LaTeX parse cleanly.
@@ -31,7 +36,7 @@ export function MathText({ text, className = '' }: MathTextProps) {
 
     while ((match = regex.exec(text)) !== null) {
       if (match.index > lastIndex) {
-        out += escapeHtml(humanizePlainMath(text.slice(lastIndex, match.index)))
+        out += renderPlainSegment(text.slice(lastIndex, match.index))
       }
       const token = match[0]
       const isDisplay = token.startsWith('$$')
@@ -45,7 +50,7 @@ export function MathText({ text, className = '' }: MathTextProps) {
     }
 
     if (lastIndex < text.length) {
-      out += escapeHtml(humanizePlainMath(text.slice(lastIndex)))
+      out += renderPlainSegment(text.slice(lastIndex))
     }
     return out
   }, [text])

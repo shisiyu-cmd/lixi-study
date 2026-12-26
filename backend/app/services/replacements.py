@@ -75,7 +75,7 @@ def clear_candidate_store() -> None:
 
 
 def resolve_item_index(items: list[dict[str, Any]], item_ref: str | int) -> int:
-    """Accept either a 0-based numeric index or a stable slot_id (e.g. 's7')."""
+    """Accept either a 0-based numeric index or a unique stable slot_id (e.g. 's7')."""
     if isinstance(item_ref, int):
         idx = item_ref
     else:
@@ -83,7 +83,10 @@ def resolve_item_index(items: list[dict[str, Any]], item_ref: str | int) -> int:
         if raw.isdigit():
             idx = int(raw)
         else:
-            idx = next((i for i, it in enumerate(items) if str(it.get("slot_id") or "") == raw), -1)
+            matches = [i for i, it in enumerate(items) if str(it.get("slot_id") or "") == raw]
+            if len(matches) > 1:
+                raise HTTPException(409, f"试卷题位标识 {raw} 存在重复冲突，请刷新试卷后重试")
+            idx = matches[0] if matches else -1
     if idx < 0 or idx >= len(items):
         raise HTTPException(422, "题号或题位标识超出范围")
     return idx
@@ -156,6 +159,7 @@ def _collect_same_node_candidates(
     limit: int = 3,
     allow_cross_tier: bool = False,
     include_open_bank: bool = False,
+    prefer_families: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Collect up to `limit` distinct-family compatible candidates on the same node,
     preserving each candidate's real `actual_tier`. Returns (candidates, cross_tier_available_count)."""
@@ -168,7 +172,7 @@ def _collect_same_node_candidates(
     from app.services.question_bank.innovation_bank import list_innovation_pool
     from app.services.question_bank.junior_cases import CASES as JUNIOR_CASES, COUNT as JUNIOR_COUNT
     from app.services.question_bank.science_caps import junior_row, review_rows
-    from app.services.variants import generate as generate_variants
+    from app.services.variants import generate as generate_variants, question_bank_templates
 
     rng = random.Random()
     points = int(old.get("points") or 5)
@@ -176,6 +180,9 @@ def _collect_same_node_candidates(
     seen_fams = set(blocked_families)
     seen_family_ids: set[str] = {family_id_of(old)}
     cross_tier_found: list[dict[str, Any]] = []
+    prefer_list = [f for f in (prefer_families or []) if isinstance(f, str)]
+    prefer_set = set(prefer_list)
+    collect_cap = max(limit, limit + len(prefer_set)) if prefer_set else limit
 
     def accept(raw_cand: dict[str, Any], actual_tier: str) -> bool:
         if not _is_replacement_compatible(raw_cand, old, seen_fams):
@@ -194,17 +201,17 @@ def _collect_same_node_candidates(
         prepared = _prepare_candidate_item(cand_copy, old, node, mode="same_node", preserve_actual_tier=True)
         seen_fams.add(sf)
         seen_family_ids.add(fid)
-        if actual_tier == requested_tier or allow_cross_tier or old.get("question_kind") in ("multi_choice", "experiment"):
+        if actual_tier == requested_tier or allow_cross_tier:
             found.append(prepared)
         else:
             cross_tier_found.append(prepared)
-        return len(found) >= limit
+        return len(found) >= collect_cap
 
     # 1) Innovation items on THIS exact node
     if old.get("question_kind") != "multi_choice":
         inn_pool = [r for r in list_innovation_pool(stage=node.stage, subject=node.subject) if r[2] == node.code]
         for idx_r, (_, _, _, itype, fn) in enumerate(inn_pool):
-            if len(found) >= limit:
+            if len(found) >= collect_cap:
                 break
             try:
                 raw_inn = dict(fn(random.Random(rng.randint(1, 10**6) + idx_r)))
@@ -214,14 +221,95 @@ def _collect_same_node_candidates(
             except Exception:
                 continue
 
-    # 2) Structured bank on requested_tier first, then other tiers
+    # 2) Structured bank: iterate EVERY registered template deterministically first (eliminating random misses!)
     tiers_order = [requested_tier] + [t for t in ("medium", "hard", "basic") if t != requested_tier]
+    node_templates = list(question_bank_templates().get(node.code) or [])
     for t_cand in tiers_order:
-        if len(found) >= limit and (allow_cross_tier or len(cross_tier_found) >= 1):
+        if len(found) >= collect_cap and (allow_cross_tier or len(cross_tier_found) >= 1):
             break
         allow_basic = t_cand == "basic"
+        tier_tmpls = [tm for tm in node_templates if getattr(tm, "tier", "") == t_cand]
+        for tm in tier_tmpls:
+            if len(found) >= collect_cap and t_cand == requested_tier and not prefer_set:
+                break
+            try:
+                raw_data = tm.generator(random.Random(rng.randint(1, 10**6)))
+                if not isinstance(raw_data, dict) or not raw_data.get("stem"):
+                    continue
+                is_choice_old = bool(old.get("choices"))
+                raw_qk = str(
+                    raw_data.get("question_kind")
+                    or getattr(tm, "question_style", "")
+                    or ("essay_multi_part" if raw_data.get("sub_questions") else ("single_choice" if raw_data.get("choices") else "blank"))
+                )
+                if raw_qk == "multi_choice":
+                    cand = {
+                        "node": node.id,
+                        "code": node.code,
+                        "name": node.name,
+                        "module": node.module,
+                        "book": book_of(node),
+                        "stem": raw_data["stem"],
+                        "choices": list(raw_data.get("choices") or []),
+                        "key": str(raw_data.get("key") or raw_data.get("answer") or ""),
+                        "solution": str(raw_data.get("solution") or ""),
+                        "unit": "",
+                        "rubric": list(raw_data.get("rubric") or []),
+                        "kind": "choice",
+                        "question_kind": "multi_choice",
+                        "partial_credit": True,
+                        "points": points,
+                        "verified": True,
+                    }
+                elif raw_data.get("sub_questions"):
+                    cand = {
+                        "node": node.id,
+                        "code": node.code,
+                        "name": node.name,
+                        "module": node.module,
+                        "book": book_of(node),
+                        "stem": raw_data["stem"],
+                        "choices": [],
+                        "key": str(raw_data.get("key") or raw_data.get("answer") or ""),
+                        "solution": str(raw_data.get("solution") or ""),
+                        "unit": str(raw_data.get("unit") or ""),
+                        "rubric": list(raw_data.get("rubric") or []),
+                        "sub_questions": list(raw_data.get("sub_questions") or []),
+                        "kind": "multi_blank" if raw_qk in ("experiment", "multi_blank") else "manual",
+                        "question_kind": raw_qk,
+                        "points": points,
+                        "verified": True,
+                    }
+                elif is_choice_old and raw_data.get("choices"):
+                    cand = {
+                        "node": node.id,
+                        "code": node.code,
+                        "name": node.name,
+                        "module": node.module,
+                        "book": book_of(node),
+                        "stem": raw_data["stem"],
+                        "choices": list(raw_data.get("choices") or []),
+                        "key": str(raw_data.get("key") or raw_data.get("answer") or ""),
+                        "solution": str(raw_data.get("solution") or ""),
+                        "unit": "",
+                        "rubric": list(raw_data.get("rubric") or []),
+                        "kind": "choice",
+                        "question_kind": "single_choice",
+                        "points": points,
+                        "verified": True,
+                    }
+                else:
+                    continue
+                if raw_data.get("figure_spec"):
+                    fig = build_question_figure(node.code, cand["stem"], figure_spec=raw_data["figure_spec"])
+                    if fig:
+                        cand["figure_spec"] = raw_data["figure_spec"]
+                        cand["figure_svg"], cand["figure_caption"] = fig
+                accept(cand, t_cand)
+            except Exception:
+                continue
         for _ in range(6):
-            if len(found) >= limit and t_cand == requested_tier:
+            if len(found) >= collect_cap and t_cand == requested_tier:
                 break
             try:
                 cand = _generate_single_item(
@@ -240,23 +328,23 @@ def _collect_same_node_candidates(
             accept(cand, real_tier)
 
     # 3) Original verified multi-part / concept checks
-    if len(found) < limit and old.get("question_kind") != "multi_choice":
+    if len(found) < collect_cap and old.get("question_kind") != "multi_choice":
         if old.get("sub_questions") and node.code in JUNIOR_CASES:
             for num in rng.sample(range(1, JUNIOR_COUNT + 1), min(12, JUNIOR_COUNT)):
-                if len(found) >= limit:
+                if len(found) >= collect_cap:
                     break
                 row = junior_row(node.code, num)
                 cand = _format_original_row(row, node, old, rng)
                 accept(cand, "hard")
         if old.get("sub_questions"):
             for row in [r for r in review_rows() if r.get("code") == node.code]:
-                if len(found) >= limit:
+                if len(found) >= collect_cap:
                     break
                 cand = _format_original_row(row, node, old, rng)
                 accept(cand, "hard")
         if old.get("choices"):
             for check_map in (CHECKS, APPLIED):
-                if len(found) >= limit:
+                if len(found) >= collect_cap:
                     break
                 chk = check_map.get(node.code)
                 if not chk:
@@ -287,7 +375,7 @@ def _collect_same_node_candidates(
                 accept(cand, "medium")
 
     # 4) Teacher private / tenant-shared question bank (strict tenant & actor isolation!)
-    if len(found) < limit:
+    if len(found) < collect_cap:
         rows = (
             db.query(TeacherQuestionBankItem)
             .filter(
@@ -300,7 +388,7 @@ def _collect_same_node_candidates(
         )
         rows = [r for r in rows if r.shared_in_tenant or r.created_by == p.exam.created_by]
         for row in rows:
-            if len(found) >= limit:
+            if len(found) >= collect_cap:
                 break
             cand = {
                 "node": node.id,
@@ -326,15 +414,15 @@ def _collect_same_node_candidates(
                 cand["figure_caption"] = row.figure_caption
             accept(cand, str(getattr(row, "tier", None) or requested_tier))
 
-    # 4.5) Local 107k open-bank clean solved items on THIS exact node (O(1) inverted index)
-    if include_open_bank:
+    # 4.5) Local 107k open-bank clean solved items ONLY fill remaining slots (never overwrite built-in candidates!)
+    if include_open_bank and len(found) < collect_cap:
         from app.services.open_bank import sample_clean_open_bank_items
 
         qk_ob = str(
             old.get("question_kind")
             or ("essay_multi_part" if old.get("sub_questions") else ("single_choice" if old.get("choices") else "blank"))
         )
-        need_ob = max(1, limit - len(found))
+        need_ob = max(1, collect_cap - len(found))
         ob_cands = sample_clean_open_bank_items(
             node,
             qk_ob,
@@ -344,30 +432,13 @@ def _collect_same_node_candidates(
             limit=need_ob + 2,
             rng=rng,
         )
-        # If built-in candidates already filled all slots and limit >= 3, surface 1 open-bank option at the last slot
-        if len(found) >= limit and limit >= 3 and ob_cands and not any(
-            str(it.get("provider") or "").startswith("open-bank:") for it in found
-        ):
-            for raw_ob in ob_cands:
-                if not _is_replacement_compatible(raw_ob, old, seen_fams):
-                    continue
-                sf = stem_family(raw_ob["stem"])
-                fid = family_id_of(raw_ob)
-                if sf in seen_fams or fid in seen_family_ids:
-                    continue
-                prepared_ob = _prepare_candidate_item(raw_ob, old, node, mode="same_node", preserve_actual_tier=True)
-                seen_fams.add(sf)
-                seen_family_ids.add(fid)
-                found[-1] = prepared_ob
+        for raw_ob in ob_cands:
+            if len(found) >= collect_cap:
                 break
-        else:
-            for raw_ob in ob_cands:
-                if len(found) >= limit:
-                    break
-                accept(raw_ob, requested_tier)
+            accept(raw_ob, requested_tier)
 
     # 5) Basic parametric BANK fallback (distinct family from current stem)
-    if len(found) < limit and not old.get("sub_questions") and old.get("question_kind") != "multi_choice":
+    if len(found) < collect_cap and not old.get("sub_questions") and old.get("question_kind") != "multi_choice":
         try:
             is_choice = bool(old.get("choices"))
             sk = "choice" if is_choice else ("essay" if old.get("kind") == "manual" else "blank")
@@ -385,6 +456,12 @@ def _collect_same_node_candidates(
         except ValueError:
             pass
 
+    if prefer_set and len(found) > limit:
+        # When teacher explicitly asked to review previously seen items (allow_seen=True),
+        # deterministically preserve recent families inside the returned window.
+        preferred = [it for it in found if stem_family(str(it.get("stem") or "")) in prefer_set]
+        others = [it for it in found if stem_family(str(it.get("stem") or "")) not in prefer_set]
+        found = (preferred + others)[:limit]
     return found[:limit], len(cross_tier_found)
 
 
@@ -423,7 +500,7 @@ def preview_candidates(
         raise HTTPException(422, "题目学科或学段不一致")
 
     default_tier = str(old.get("tier") or "medium")
-    if old.get("question_kind") == "essay_multi_part" and old.get("template_tier") in ("basic", "medium", "hard"):
+    if old.get("question_kind") in ("essay_multi_part", "experiment", "multi_choice") and old.get("template_tier") in ("basic", "medium", "hard"):
         default_tier = str(old["template_tier"])
     requested_tier = tier or default_tier
     if requested_tier not in ("basic", "medium", "hard"):
@@ -463,18 +540,27 @@ def preview_candidates(
             reason_code = "ai_unsupported_kind"
             message = "AI 智能变式仅支持单选题和数值填空题，原题已保留。"
         else:
+            from app.services.agent_bridge import has_active_agent_route
+
             tenant = db.get(Tenant, p.exam.tenant_id)
-            students = [p.student_id] if isinstance(p, Paper) else []
-            signals = _mistake_signals(db, students, node.subject, p.exam.tenant_id)
-            try:
-                ai_cand = _ai_item(
-                    db, node, old, requested_tier, paper_stem_keys, signals.get(node.id, []),
-                    tenant.vision_base_url if tenant else None, tenant.vision_model if tenant else None,
-                )
-                candidates_raw = [_prepare_candidate_item(ai_cand, old, node, mode="ai_variant")]
-            except VariantUnavailable as exc:
-                reason_code = "ai_unavailable"
-                message = str(exc)
+            if tenant is not None and (
+                tenant.ai_execution_mode == "agent_only"
+                or has_active_agent_route(db, tenant, job_type="ai_variant", subject=node.subject)
+            ):
+                reason_code = "agent_only_mode" if tenant.ai_execution_mode == "agent_only" else "agent_routed"
+                message = "当前已启用 Agent 路由（免 API Key），请使用「请 Agent 生成变式」通过所选 Agent 协作完成，已阻止传统云端 API 调用。"
+            else:
+                students = [p.student_id] if isinstance(p, Paper) else []
+                signals = _mistake_signals(db, students, node.subject, p.exam.tenant_id)
+                try:
+                    ai_cand = _ai_item(
+                        db, node, old, requested_tier, paper_stem_keys, signals.get(node.id, []),
+                        tenant.vision_base_url if tenant else None, tenant.vision_model if tenant else None,
+                    )
+                    candidates_raw = [_prepare_candidate_item(ai_cand, old, node, mode="ai_variant")]
+                except VariantUnavailable as exc:
+                    reason_code = "ai_unavailable"
+                    message = str(exc)
     elif mode == "same_module":
         pool = (
             db.query(KnowledgeNode)
@@ -510,6 +596,7 @@ def preview_candidates(
             limit=limit,
             allow_cross_tier=allow_cross_tier,
             include_open_bank=include_open_bank,
+            prefer_families=recent if allow_seen else None,
         )
         if not candidates_raw and not allow_seen and recent:
             seen_cands, _ = _collect_same_node_candidates(

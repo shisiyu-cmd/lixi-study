@@ -208,6 +208,7 @@ def _prune_backup_db_to_tenant(conn: sqlite3.Connection, tenant_id: int) -> None
     _delete("agent_tokens", "1 = 1")
     for tbl in (
         "agent_jobs",
+        "tenant_knowledge_cards",
         "audit_logs",
         "desktop_tasks",
         "workspace_checkpoints",

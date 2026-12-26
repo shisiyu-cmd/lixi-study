@@ -68,6 +68,7 @@ def evaluate_transfer_evidence(
             "wrong_count": 0,
             "pending_appeal_count": 0,
             "independent_family_counts": Counter(),
+            "wrong_family_ids": set(),
             "recent_attempts": [],  # (is_correct, hint_used, family_id, is_variant, exam_date)
             "error_counts": Counter(),
             "last_evidence_date": None,
@@ -109,6 +110,8 @@ def evaluate_transfer_evidence(
                             b["independent_family_counts"][fid] += 1
                 else:
                     b["wrong_count"] += 1
+                    if fid:
+                        b["wrong_family_ids"].add(fid)
                     if q.error_type and q.error_type != "待阅卷":
                         b["error_counts"][q.error_type] += 1
 
@@ -129,14 +132,37 @@ def evaluate_transfer_evidence(
         last_indep_ok = bool(recent and recent[-1][0] and not recent[-1][1])
         has_any_family_id = any(r[2] is not None for r in recent if r[3])
 
+        # True trailing consecutive independent-correct streak (resets to 0 on any wrong or hint_used!)
+        trailing_indep_streak = 0
+        for ok_r, hint_r, _fid_r, _isv_r, _dt_r in reversed(recent):
+            if ok_r and not hint_r:
+                trailing_indep_streak += 1
+            else:
+                break
+
+        trailing_same_family_streak = 0
+        if recent and recent[-1][0] and not recent[-1][1] and recent[-1][2]:
+            last_fid = recent[-1][2]
+            for ok_r, hint_r, fid_r, _isv_r, _dt_r in reversed(recent):
+                if ok_r and not hint_r and fid_r == last_fid:
+                    trailing_same_family_streak += 1
+                else:
+                    break
+
         # Check legacy fallback ONLY when variant records have no family_id (never override family-aware check)
         legacy_variant_streak = False
         if not has_any_family_id:
             vseq = [r[0] and not r[1] for r in recent if r[3]]
             legacy_variant_streak = len(vseq) >= 2 and vseq[-2:] == [True, True] and last_indep_ok
 
+        # Compute next_due FIRST so delayed 3-day retest due dates actually trigger retest_due!
+        next_due: date | None = min(b["due_dates"]) if b["due_dates"] else None
+        if next_due is None and transfer_verified and b["last_evidence_date"]:
+            next_due = b["last_evidence_date"] + timedelta(days=3)
+        retest_due = bool(b["retest_due"] or (next_due is not None and next_due <= ref_day))
+
         # Evidence status
-        if b["retest_due"]:
+        if retest_due:
             status = "retest_due"
         elif transfer_verified and last_indep_ok:
             status = "observe"
@@ -156,11 +182,6 @@ def evaluate_transfer_evidence(
         else:
             rec_purpose = "consolidation"
 
-        # Next retest date: earliest FSRS review due date, or 3-day delayed retest when observed
-        next_due: date | None = min(b["due_dates"]) if b["due_dates"] else None
-        if next_due is None and transfer_verified and b["last_evidence_date"]:
-            next_due = b["last_evidence_date"] + timedelta(days=3)
-
         # Transparent, evidence-backed Chinese explanation (never fabricated)
         if status == "retest_due":
             reason = f"延迟复测已到期（共 {b['confirmed_attempts']} 次已确认作答" + (
@@ -169,7 +190,10 @@ def evaluate_transfer_evidence(
         elif transfer_verified and last_indep_ok:
             reason = f"已在 {distinct_count} 种不同问法下独立答对，可转入观察并在 {next_due.isoformat() if next_due else '3 天后'} 延迟复测"
         elif same_family_repeat:
-            reason = f"同一问法已连对 {max(fam_counts.values())} 次，尚未完成跨问法迁移检验，建议切换新问法"
+            if trailing_same_family_streak >= 2:
+                reason = f"同一问法近期已连对 {trailing_same_family_streak} 次，尚未完成跨问法迁移检验，建议切换新问法"
+            else:
+                reason = f"同一问法累计独立答对 {max(fam_counts.values())} 次（当前连对 {trailing_indep_streak} 次），尚未完成跨问法迁移检验，建议切换新问法"
         elif b["assisted_correct_count"] > 0 and b["independent_correct_count"] == 0:
             reason = f"近期 {b['assisted_correct_count']} 次正确作答使用了提示，尚缺独立作答证据，建议不看提示重测"
         elif b["wrong_count"] > 0:
@@ -188,16 +212,19 @@ def evaluate_transfer_evidence(
             "pending_appeal_count": b["pending_appeal_count"],
             "distinct_families_correct": distinct_count,
             "same_family_repeat_correct": same_family_repeat,
+            "consecutive_independent_streak": trailing_indep_streak,
+            "trailing_same_family_streak": trailing_same_family_streak,
             "transfer_verified": transfer_verified,
             "has_family_evidence": has_any_family_id,
             "legacy_variant_streak": legacy_variant_streak,
             "last_independent_correct": last_indep_ok,
-            "retest_due": b["retest_due"],
+            "retest_due": retest_due,
             "next_retest_date": next_due.isoformat() if next_due else None,
             "last_evidence_date": b["last_evidence_date"].isoformat() if b["last_evidence_date"] else None,
             "evidence_status": status,
             "recommended_purpose": rec_purpose,
             "reason_text": reason,
             "solved_family_ids": distinct_fams,
+            "wrong_family_ids": sorted(b["wrong_family_ids"]),
         }
     return out

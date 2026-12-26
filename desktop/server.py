@@ -58,6 +58,7 @@ _EXPECTED_TABLES = {
     "desktop_tasks",
     "agent_tokens",
     "agent_jobs",
+    "tenant_knowledge_cards",
 }
 
 
@@ -180,7 +181,10 @@ class PrivateApp:
         is_agent_endpoint = (
             path == "/mcp"
             or path in ("/api/v1/agent-bridge/heartbeat", "/api/v1/agent-bridge/jobs/next")
-            or (path.startswith("/api/v1/agent-bridge/jobs/") and (path.endswith("/claim") or path.endswith("/submit")))
+            or (
+                path.startswith("/api/v1/agent-bridge/jobs/")
+                and (path.endswith("/claim") or path.endswith("/submit") or "/images/" in path)
+            )
         )
         is_agent_schema = path in (
             "/api/v1/agent-bridge/tools-schema",

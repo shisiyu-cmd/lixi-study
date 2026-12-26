@@ -67,7 +67,9 @@ def create_ai_verified_variant(
         model_override = tenant.vision_model
     except HTTPException:
         pass
-    if tenant is not None and member is not None and has_active_agent_route(db, tenant):
+    if tenant is not None and member is not None and has_active_agent_route(
+        db, tenant, job_type="ai_variant", subject=node.subject
+    ):
         pref_agent, _ = resolve_agent_for_job_type(tenant, "ai_variant")
         job = enqueue_agent_job(
             db,

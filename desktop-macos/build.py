@@ -25,8 +25,8 @@ PRODUCT_NAME = "理析学情"
 APP_BUNDLE_NAME = "理析学情.app"
 EXECUTABLE_NAME = "LixiStudy"
 BUNDLE_ID = "com.lixistudy.desktop"
-PRODUCT_VERSION = "1.1.7"
-SCHEMA_VERSION = 5
+PRODUCT_VERSION = "1.1.8"
+SCHEMA_VERSION = 6
 
 STANDALONE_PYTHONS: dict[str, tuple[str, str]] = {
     "arm64": (
@@ -191,6 +191,13 @@ def copy_backend(resources_dir: Path) -> None:
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
     )
     shutil.copyfile(ROOT / "desktop" / "server.py", backend_dest / "server.py")
+    bridge_src = ROOT / "agent-bridge"
+    if bridge_src.is_dir():
+        shutil.copytree(
+            bridge_src,
+            resources_dir / "agent-bridge",
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
+        )
 
 
 def generate_build_info(resources_dir: Path, build_id: str, arch: str) -> dict:

@@ -917,4 +917,4 @@ _EXP = [
 ]
 for _code, _fn in _EXP:
     TEMPLATES.append((_code, "medium", 1, 62, "experiment", "", _fn))
-TEMPLATES.append(("JP-29", "hard", 2, 55, "experiment", "", _jp29_exp_2))
+TEMPLATES.append(("JP-29", "medium", 2, 58, "experiment", "", _jp29_exp_2))

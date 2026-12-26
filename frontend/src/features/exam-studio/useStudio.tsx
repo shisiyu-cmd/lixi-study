@@ -68,7 +68,7 @@ export function useStudio({
     [blueprint, setBlueprint] = useState(''),
     [useAiVariants, setUseAiVariants] = useState(false),
     [useTeacherBank, setUseTeacherBank] = useState(true),
-    [useOpenBank, setUseOpenBank] = useState(true),
+    [useOpenBank, setUseOpenBank] = useState(false),
     [includeInnovation, setIncludeInnovation] = useState(!weakPractice),
     [innovationRatio, setInnovationRatio] = useState(20),
     [preflight, setPreflight] = useState<{
@@ -623,12 +623,18 @@ export function useStudio({
   async function submit(hintsUsed?: boolean[]) {
     if (!opened) return
     wait(true)
+    const versionMeta = {
+      ...(hintsUsed?.length ? { hints_used: hintsUsed } : {}),
+      ...(opened.revision != null ? { expected_revision: opened.revision } : {}),
+      ...(opened.manifest_version ? { manifest_version: opened.manifest_version } : {}),
+      slot_ids: opened.items.map((it, idx) => it.slot_id || `s${idx + 1}`),
+    }
     try {
       const res = attachments.length
-        ? await submitEntry(opened.id, answers, attachments)
+        ? await submitEntry(opened.id, answers, attachments, versionMeta)
         : await action<SubmissionDetail>('/papers/' + opened.id + '/submit', {
             answers,
-            ...(hintsUsed?.length ? { hints_used: hintsUsed } : {}),
+            ...versionMeta,
           })
       show(res)
       reload(v + 1)

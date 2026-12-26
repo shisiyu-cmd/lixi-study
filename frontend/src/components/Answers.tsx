@@ -184,9 +184,28 @@ export function Attach({ pick }: { pick: (v: File[]) => void }) {
   )
 }
 
-export function submitEntry(id: number, answers: string[], files: File[]) {
+export function submitEntry(
+  id: number,
+  answers: string[],
+  files: File[],
+  meta?: {
+    hints_used?: boolean[]
+    expected_revision?: number
+    manifest_version?: string
+    slot_ids?: string[]
+  },
+) {
   const fd = new FormData()
-  fd.set('answers', JSON.stringify({ answers }))
+  fd.set(
+    'answers',
+    JSON.stringify({
+      answers,
+      ...(meta?.hints_used?.length ? { hints_used: meta.hints_used } : {}),
+      ...(meta?.expected_revision != null ? { expected_revision: meta.expected_revision } : {}),
+      ...(meta?.manifest_version ? { manifest_version: meta.manifest_version } : {}),
+      ...(meta?.slot_ids?.length ? { slot_ids: meta.slot_ids } : {}),
+    }),
+  )
   files.forEach((f) => fd.append('files', f))
   return action<SubmissionDetail>('/papers/' + id + '/entry', fd)
 }

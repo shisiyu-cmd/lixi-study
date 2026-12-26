@@ -26,7 +26,7 @@ def _jm08_essay_1(rng: random.Random):
     y_p = b // 2
     area_tri = k * 3 // 4
     stem = (
-        f"在平面直角坐标系中，反比例函数 $y=\\dfrac{{k}}{{x}}\\ (x>0)$ 的图像经过点 $A({a},{b})$ 与点 $P({x_p},m)$。"
+        f"在平面直角坐标系中，反比例函数 $y=\\dfrac{{k}}{{x}}\\ (x\\ne 0)$ 的图像在第一象限的分支经过点 $A({a},{b})$ 与点 $P({x_p},m)$。"
         "过点 $A$ 分别作 $x$ 轴、$y$ 轴的垂线，垂足为 $B,C$；过点 $P$ 作 $PD\\perp x$ 轴于点 $D$。"
     )
     subs = [
@@ -181,7 +181,11 @@ def _jm34_essay_2(rng: random.Random):
     k = x1 * x2
     y1, y2 = x2, x1
     area = (x2 * x2 - x1 * x1) // 2
-    xp_tex = _fmt_frac(x1 * x1 + x2 * x2, x1 + x2)
+    xp_num, xp_den = x1 * x1 + x2 * x2, x1 + x2
+    g_xp = math.gcd(xp_num, xp_den)
+    xp_n, xp_d = xp_num // g_xp, xp_den // g_xp
+    xp_tex = _fmt_frac(xp_num, xp_den)
+    xp_plain = str(xp_n) if xp_d == 1 else f"{xp_n}/{xp_d}"
     stem = (
         f"直线 $y=-x+b$ 与反比例函数 $y=\\dfrac{{k}}{{x}}\\ (x>0)$ 的图像相交于第一象限两点 $A({x1},{y1})$ 和 $B({x2},m)$。"
     )
@@ -209,13 +213,13 @@ def _jm34_essay_2(rng: random.Random):
         ),
         sq(
             "在 $x$ 轴上是否存在一点 $P$，使 $PA+PB$ 的值最小？若存在，求点 $P$ 的坐标并说明作图依据。",
-            f"存在；作点 A({x1},{y1}) 关于 x 轴的对称点 A'({x1},-{y1})，连接 A'B 与 x 轴交点即为 P({xp_tex}, 0)。",
+            f"存在；作点 A({x1},{y1}) 关于 x 轴的对称点 A'({x1},-{y1})，连接 A'B 与 x 轴交点即为 P({xp_plain}, 0)。",
             5,
             "text",
             rubric=[
                 (f"作点 A 关于 x 轴对称点 A'({x1},-{y1}) 并说明两点之间线段最短", 2),
                 ("写出直线 A'B 解析式并令 y=0 求解", 2),
-                (f"准确求得 P({xp_tex}, 0)", 1),
+                (f"准确求得 P({xp_plain}, 0)", 1),
             ],
         ),
     ]
@@ -276,20 +280,27 @@ def _jm33_essay_1(rng: random.Random):
         f"（2）$S_{{\\triangle ABC}}=\\dfrac12\\cdot AB\\cdot CD={area}$；在 $\\text{{Rt}}\\triangle ADC$ 中，$AC^2=AD^2+CD^2={h}^2+{sag}^2={ac_sq}$。"
         "（3）若 $E$ 在优弧 $AB$ 上，由同弧所对圆周角等于圆心角一半得 $\\angle AEB=\\alpha$；若 $E$ 在劣弧 $AB$ 上，取优弧上一点 $F$，四边形 $AEBF$ 内接于圆，对角互补得 $\\angle AEB=180^\\circ-\\alpha$。"
     )
-    return mp(stem, subs, sol, tags=["逻辑推理", "分类讨论"])
+    return mp(
+        stem,
+        subs,
+        sol,
+        tags=["逻辑推理", "分类讨论"],
+        figure_spec={"type": "circle_chord", "params": {"R": R, "d": d, "ab": ab, "sag": sag}},
+    )
 
 
 def _jm33_essay_2(rng: random.Random):
-    R, ab, d1, cd, d2, ang = rng.choice(
+    R, ab, d1, cd, d2 = rng.choice(
         [
-            (5, 8, 3, 6, 4, 70),
-            (10, 16, 6, 12, 8, 65),
-            (13, 24, 5, 10, 12, 75),
+            (5, 8, 3, 6, 4),
+            (10, 16, 6, 12, 8),
+            (13, 24, 5, 10, 12),
         ]
     )
     same_side = abs(d2 - d1)
     opp_side = d1 + d2
-    sup = 180 - ang
+    area_same = (ab + cd) * same_side // 2
+    area_opp = (ab + cd) * opp_side // 2
     stem = (
         f"在半径为 $R={R}$ 的 $\\odot O$ 中，有两条互相平行的弦 $AB={ab}$ 与 $CD={cd}$。"
     )
@@ -315,21 +326,22 @@ def _jm33_essay_2(rng: random.Random):
             ],
         ),
         sq(
-            f"连接 $AC,BD$ 构成圆内接四边形 $ABDC$（$AB\\parallel CD$），若 $\\angle ABD={ang}^\\circ$，求 $\\angle ACD$ 与 $\\angle BAC$ 的度数；并判断仅已知 $R,AB,CD$ 能否唯一确定四边形 $ABDC$ 的面积。",
-            f"∠ACD = {sup}°，∠BAC = {ang}°；不能唯一确定面积，因为两弦在圆心同侧与异侧对应的梯形高分别为 {same_side} 和 {opp_side}，对应两个不同面积。",
+            "顺次连接四点构成圆内接四边形 $ABDC$（满足 $AB\\parallel CD$ 且 $AC,BD$ 为两腰），证明 $\\angle BAC=\\angle ABD$ 且 $AC=BD$；并分别求出两弦在圆心同侧与异侧时四边形 $ABDC$ 的面积，说明仅已知 $R,AB,CD$ 能否唯一确定该面积。",
+            f"由 AB∥CD 得 ∠BAC + ∠ACD = 180°，由圆内接四边形对角互补得 ∠ABD + ∠ACD = 180°，故 ∠BAC = ∠ABD，从而弧 AC = 弧 BD、弦 AC = BD（等腰梯形）；同侧面积为 {area_same}，异侧面积为 {area_opp}，因高有 {same_side} 与 {opp_side} 两种情况故面积不唯一。",
             5,
             "text",
             rubric=[
-                (f"利用圆内接四边形对角互补得 ∠ACD = 180° − {ang}° = {sup}°", 2),
-                (f"由 AB∥CD 同旁内角互补得 ∠BAC = {ang}°", 1),
-                (f"指出存在同侧/异侧两种高（{same_side} 与 {opp_side}）故面积不唯一", 2),
+                ("由 AB∥CD 同旁内角互补与圆内接四边形对角互补证得 ∠BAC = ∠ABD", 2),
+                ("由等角对等弧（或对称性）证得 AC = BD（等腰梯形）", 1),
+                (f"算出同侧面积 {area_same}、异侧面积 {area_opp} 并说明面积不唯一", 2),
             ],
         ),
     ]
     sol = (
         f"（1）由垂径定理 $d_1=\\sqrt{{{R}^2-{ab // 2}^2}}={d1}$，$d_2=\\sqrt{{{R}^2-{cd // 2}^2}}={d2}$。"
-        f"（2）若两弦在圆心 $O$ 同侧，距离为 $|{d2}-{d1}|={same_side}$；若在异侧，距离为 ${d1}+{d2}={opp_side}$。"
-        f"（3）圆内接四边形对角互补得 $\\angle ACD=180^\\circ-{ang}^\\circ={sup}^\\circ$，又 $AB\\parallel CD$ 得 $\\angle BAC=180^\\circ-{sup}^\\circ={ang}^\\circ$；因两种位置下梯形的高不同，面积不唯一。"
+        f"（2）若两弦在圆心 $O$ 同侧，距离为 $h_1=|{d2}-{d1}|={same_side}$；若在异侧，距离为 $h_2={d1}+{d2}={opp_side}$。"
+        f"（3）因 $AB\\parallel CD$，有 $\\angle BAC+\\angle ACD=180^\\circ$；又四边形 $ABDC$ 内接于 $\\odot O$，对角互补得 $\\angle ABD+\\angle ACD=180^\\circ$，故 $\\angle BAC=\\angle ABD$，进而 $\\widehat{{AC}}=\\widehat{{BD}}$、$AC=BD$。"
+        f"四边形 $ABDC$ 为等腰梯形，面积 $S_1=\\dfrac12({ab}+{cd})\\times {same_side}={area_same}$，$S_2=\\dfrac12({ab}+{cd})\\times {opp_side}={area_opp}$，因存在同侧与异侧两种位置，面积不唯一。"
     )
     return mp(stem, subs, sol, tags=["逻辑推理", "分类讨论"])
 

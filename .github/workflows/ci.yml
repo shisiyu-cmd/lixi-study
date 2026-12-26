@@ -41,13 +41,16 @@ jobs:
           import json
           d = json.load(open("/tmp/audit-ci.json", encoding="utf-8"))
           bps = d["blueprints"]
+          total_runs = sum(x["runs"] for x in bps)
+          total_gen = sum(x["generated"] for x in bps)
+          assert total_runs > 0 and total_gen == total_runs, f"Incomplete blueprint runs: {total_gen}/{total_runs}"
           assert sum(x.get("errors", 0) for x in bps) == 0, "Blueprint errors found"
-          assert sum(x.get("node_changed", 0) for x in bps) == 0, "Silent node drift found"
-          assert sum(x.get("missed_innovation", 0) for x in bps) == 0, "Missed innovation slots found"
+          assert sum(x["node_changes"] for x in bps) == 0, "Silent node drift found"
+          assert sum(x["missed_innovation"] for x in bps) == 0, "Missed innovation slots found"
           assert d["api"]["gaokao_physics_innovation"]["draft"] == 200
           pb = sum(1 for n in d["nodes"] for p in n["probe"].values() if p.get("status") == "ok")
           assert pb >= 417, f"Expected >= 417 probe_B ok, got {pb}"
-          print(f"CI audit OK: 600/600 runs, 0 errors/drift, probe_B={pb}")
+          print(f"CI audit OK: {total_gen}/{total_runs} runs, 0 errors/drift, probe_B={pb}")
           PY
 
   frontend-build:

@@ -104,6 +104,10 @@ def main(argv: list[str] | None = None) -> int:
     p_submit.add_argument("--json", dest="json_body", default=None, help="JSON 字符串")
     p_submit.add_argument("--file", dest="json_file", default=None, help="JSON 文件路径")
 
+    p_img = sub.add_parser("job-image", help="通过受限接口拉取已授权任务的单张图片（返回 base64）")
+    p_img.add_argument("job_id", type=int)
+    p_img.add_argument("--index", type=int, default=0)
+
     p_mcp = sub.add_parser("mcp-call", help="直接调用任意 MCP 工具")
     p_mcp.add_argument("tool_name")
     p_mcp.add_argument("--args", dest="json_body", default="{}")
@@ -138,6 +142,14 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "submit":
         payload = _load_json_arg(args.json_body, args.json_file)
         status, data = _http_json(url, token, "POST", f"/api/v1/agent-bridge/jobs/{args.job_id}/submit", payload)
+    elif args.cmd == "job-image":
+        rpc = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "lixi_get_job_image", "arguments": {"job_id": args.job_id, "image_index": args.index}},
+        }
+        status, data = _http_json(url, token, "POST", "/mcp", rpc)
     elif args.cmd == "mcp-call":
         tool_args = _load_json_arg(args.json_body, args.json_file)
         rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": args.tool_name, "arguments": tool_args}}

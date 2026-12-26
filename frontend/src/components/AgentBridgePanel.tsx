@@ -237,7 +237,7 @@ export function AgentBridgePanel({
     const raw = config.setup_snippets[snippetTab] || config.setup_snippets.antigravity
     if (!raw) return null
     const filled =
-      freshToken && (freshToken.agent_kind === snippetTab || snippetTab === 'antigravity')
+      freshToken && freshToken.agent_kind === snippetTab
         ? raw.snippet.split('<你的_LIXI_AGENT_TOKEN>').join(freshToken.token)
         : raw.snippet
     return { ...raw, snippet: filled }

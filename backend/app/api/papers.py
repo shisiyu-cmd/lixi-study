@@ -229,8 +229,15 @@ def clone_as_private_draft(db: Session, p, tenant_id: int, user_id: int, suffix:
     return draft
 
 
-def _commit_with_revision(db: Session, p, new_items: list[dict], expected_revision: int | None):
-    """Atomically verify expected_revision (when provided), update items, stamp manifest_version, and bump revision."""
+def _commit_with_revision(
+    db: Session,
+    p,
+    new_items: list[dict],
+    expected_revision: int | None,
+    *,
+    commit: bool = True,
+):
+    """Atomically verify expected_revision (and unsubmitted status for Paper), update items, stamp manifest_version, and bump revision."""
     from app.services.paper_snapshot import compute_manifest_version, ensure_item_identities
 
     stamped_items = ensure_item_identities(new_items)
@@ -240,20 +247,27 @@ def _commit_with_revision(db: Session, p, new_items: list[dict], expected_revisi
         stage=p.exam.stage,
         subject=p.exam.subject,
     )
-    model_cls = PaperDraft if isinstance(p, PaperDraft) else Paper
-    pk_col = PaperDraft.exam_id if isinstance(p, PaperDraft) else Paper.id
-    pk_val = p.exam_id if isinstance(p, PaperDraft) else p.id
+    is_draft = isinstance(p, PaperDraft)
+    model_cls = PaperDraft if is_draft else Paper
+    pk_col = PaperDraft.exam_id if is_draft else Paper.id
+    pk_val = p.exam_id if is_draft else p.id
     cur_rev = int(getattr(p, "revision", 1) or 1)
+    where_clauses = [pk_col == pk_val]
+    if not is_draft:
+        where_clauses.append(Paper.submission_id.is_(None))
     if expected_revision is not None:
+        where_clauses.append(model_cls.revision == expected_revision)
         stmt = (
             update(model_cls)
-            .where(pk_col == pk_val, model_cls.revision == expected_revision)
+            .where(*where_clauses)
             .values(items=stamped_items, revision=expected_revision + 1, manifest_version=new_mv)
         )
         res = db.execute(stmt)
         if res.rowcount == 0:
             db.rollback()
             fresh = db.get(model_cls, pk_val)
+            if not is_draft and fresh is not None and fresh.submission_id is not None:
+                raise HTTPException(409, "该试卷学生已交卷，禁止修改")
             actual = int(getattr(fresh, "revision", cur_rev) or 1) if fresh else cur_rev
             raise HTTPException(
                 409,
@@ -262,15 +276,23 @@ def _commit_with_revision(db: Session, p, new_items: list[dict], expected_revisi
     else:
         stmt = (
             update(model_cls)
-            .where(pk_col == pk_val)
+            .where(*where_clauses)
             .values(items=stamped_items, revision=cur_rev + 1, manifest_version=new_mv)
         )
-        db.execute(stmt)
-    if isinstance(p, PaperDraft) or not db.query(Paper.id).filter(Paper.exam_id == p.exam_id, Paper.id != p.id).first():
+        res = db.execute(stmt)
+        if res.rowcount == 0 and not is_draft:
+            db.rollback()
+            raise HTTPException(409, "该试卷学生已交卷，禁止修改")
+    if is_draft or not db.query(Paper.id).filter(Paper.exam_id == p.exam_id, Paper.id != p.id).first():
         p.exam.total_score = sum(int(it.get("points", 5)) for it in stamped_items)
-    db.commit()
-    db.expire(p)
-    db.refresh(p)
+    if commit:
+        db.commit()
+        db.expire(p)
+        db.refresh(p)
+    else:
+        db.flush()
+        db.expire(p)
+        db.refresh(p)
 
 
 def access(db, user, tid, pid, write=False):
@@ -1083,9 +1105,11 @@ def build_items(
         from app.services.agent_bridge import has_active_agent_route
 
         t_obj = db.get(Tenant, tenant_id) if tenant_id else None
-        if t_obj is not None and has_active_agent_route(db, t_obj):
-            # When Agent routing is active, never call cloud API Key during paper assembly;
-            # teacher triggers or receives Agent variants through the Agent job queue.
+        if t_obj is not None and (
+            t_obj.ai_execution_mode == "agent_only"
+            or has_active_agent_route(db, t_obj, job_type="ai_variant", subject=b.subject)
+        ):
+            # When Agent routing or agent_only mode is active, never call cloud API Key during paper assembly.
             allow_ai = False
     if b.use_ai_variants and allow_ai:
         signals = _mistake_signals(db, student_ids, b.subject, tenant_id)
@@ -1209,6 +1233,8 @@ def create(
             or b.planned_slots
         ):
             raise HTTPException(403, "家庭端仅可生成个人巩固小卷")
+        if role != "teacher" and b.use_open_bank:
+            b = b.model_copy(update={"use_open_bank": False})
         students = [st]
     elif b.mode != "single" and b.classroom_id:
         tenant, mem = get_active_teacher_tenant(user, tid, db)
@@ -1309,8 +1335,7 @@ def create(
                 created_by=user.id if role == "teacher" else None,
             )
             generated_items = ensure_item_identities(generated_items)
-            # M3 transfer preference: when practice_purpose == "transfer" (or auto on transfer-ready single/personal nodes),
-            # prefer an unseen family_id for nodes the student has already solved on a single approach.
+            # M3 transfer & error_retest preference: prefer unseen/fresh variants for transfer or error_retest nodes
             if b.mode in ("single", "personal") and b.practice_purpose in ("transfer", "auto", "error_retest"):
                 ev_map = evaluate_transfer_evidence(db, s, b.subject)
                 dummy_paper = SimpleNamespace(exam=exam)
@@ -1318,28 +1343,38 @@ def create(
                 paper_keys = {stem_family(st_s) for st_s in paper_stems}
                 for idx_it, it in enumerate(generated_items):
                     ev = ev_map.get(it.get("node"))
-                    if not ev or not ev.get("solved_family_ids"):
+                    if not ev:
                         continue
                     want_transfer = b.practice_purpose == "transfer" or (
                         b.practice_purpose == "auto" and ev.get("recommended_purpose") == "transfer"
                     )
-                    if not want_transfer:
+                    want_error_retest = b.practice_purpose == "error_retest" or (
+                        b.practice_purpose == "auto" and ev.get("recommended_purpose") == "error_retest"
+                    )
+                    if not (want_transfer or want_error_retest):
                         continue
+                    avoid_fids = set(ev.get("solved_family_ids") or [])
+                    if want_error_retest:
+                        avoid_fids |= set(ev.get("wrong_family_ids") or [])
                     cur_fid = it.get("family_id") or family_id_of(it)
-                    if cur_fid in ev["solved_family_ids"]:
+                    if avoid_fids and cur_fid in avoid_fids:
                         nd = node_by_id.get(it["node"])
                         if not nd:
                             continue
                         cand = _pick_same_node_replacement(
                             db, dummy_paper, nd, str(it.get("tier") or "medium"), it, paper_stems, paper_keys
                         )
-                        if cand and family_id_of(cand) not in ev["solved_family_ids"]:
+                        if cand and family_id_of(cand) not in avoid_fids:
                             cand["slot_id"] = it.get("slot_id") or f"s{idx_it + 1}"
                             cand["family_id"] = family_id_of(cand)
-                            cand["practice_purpose"] = "transfer"
+                            cand["practice_purpose"] = "error_retest" if want_error_retest else "transfer"
                             generated_items[idx_it] = cand
                             paper_stems.add(str(cand.get("stem") or "").strip())
                             paper_keys.add(stem_family(str(cand.get("stem") or "")))
+                        elif want_error_retest:
+                            it["practice_purpose"] = "error_retest_fallback"
+                    elif want_error_retest:
+                        it["practice_purpose"] = "error_retest"
             cache[target] = generated_items
         p = Paper(student_id=s.id, exam_id=exam.id, items=ensure_item_identities(cache[target]), token=secrets.token_hex(12))
         p.exam = exam
@@ -2457,10 +2492,24 @@ def specification(db, p):
     )
 
 
-def grade(db, p, user, answers, confidence=None, image=None, *, role="student", pages=None, commit=True, hints_used=None):
+def grade(
+    db,
+    p,
+    user,
+    answers,
+    confidence=None,
+    image=None,
+    *,
+    role="student",
+    pages=None,
+    commit=True,
+    hints_used=None,
+    force_review_reason: str | None = None,
+):
     if len(answers) != len(p.items):
         raise HTTPException(422, "答案数量不符")
     manual = any(i.get("kind") == "manual" for i in p.items)
+    unreviewed_external = any(bool(i.get("needs_teacher_review")) for i in p.items)
     if p.submission_id:
         raise HTTPException(409, "这份练习已提交")
     if any(
@@ -2470,6 +2519,14 @@ def grade(db, p, user, answers, confidence=None, image=None, *, role="student", 
         raise HTTPException(422, "答案过长")
     total = p.total_score
     scores = [round(total * i / len(answers), 2) for i in range(len(answers) + 1)]
+    review_reasons: list[str] = []
+    if unreviewed_external:
+        review_reasons.append("本卷含未经教师核对的外部题库题目，已转入待复核队列，确认后才计入正式掌握度。")
+    if force_review_reason:
+        review_reasons.append(force_review_reason)
+    needs_review_overall = bool(
+        manual or unreviewed_external or force_review_reason or (confidence and min(confidence) < 0.8)
+    )
     sub = ExamSubmission(
         tenant_id=p.exam.tenant_id,
         exam_id=p.exam_id,
@@ -2478,9 +2535,10 @@ def grade(db, p, user, answers, confidence=None, image=None, *, role="student", 
         uploader_role="teacher" if image else role,
         raw_images=pages or [],
         total_max=total,
-        status="review_needed" if manual or (confidence and min(confidence) < 0.8) else "confirmed",
+        status="review_needed" if needs_review_overall else "confirmed",
         parser_provider="OMR" if image else "rubric" if manual else "local",
         total_obtained=0,
+        ai_summary=" ".join(review_reasons) if review_reasons else None,
     )
     db.add(sub)
     db.flush()
@@ -2576,6 +2634,53 @@ def grade(db, p, user, answers, confidence=None, image=None, *, role="student", 
 class Answers(BaseModel):
     answers: list[str] = Field(max_length=60)
     hints_used: list[bool] | None = Field(default=None, max_length=60)
+    expected_revision: int | None = Field(default=None, ge=1)
+    manifest_version: str | None = Field(default=None, max_length=64)
+    slot_ids: list[str] | None = Field(default=None, max_length=60)
+
+
+def validate_submission_version(p: Paper, payload: Answers) -> str | None:
+    """Verify paper revision / manifest_version / slot_ids before grading.
+
+    Raises 409 Conflict whenever client version metadata disagrees with the live paper
+    (preventing silently misgraded answers after teacher reordering/editing).
+    For legacy clients omitting all version fields on a modified paper (revision > 1),
+    returns a force_review_reason so the submission is routed to review_needed instead of auto-confirmed.
+    """
+    from app.services.paper_snapshot import compute_manifest_version, ensure_item_identities
+
+    cur_rev = int(getattr(p, "revision", 1) or 1)
+    live_items = list(p.items or [])
+    cur_mv = p.manifest_version or compute_manifest_version(
+        ensure_item_identities(live_items),
+        title=p.exam.title,
+        stage=p.exam.stage,
+        subject=p.exam.subject,
+    )
+    cur_slots = [str(it.get("slot_id") or f"s{i + 1}") for i, it in enumerate(live_items)]
+    has_version_meta = (
+        payload.expected_revision is not None
+        or bool(payload.manifest_version)
+        or payload.slot_ids is not None
+    )
+    if payload.expected_revision is not None and payload.expected_revision != cur_rev:
+        raise HTTPException(
+            409,
+            f"试卷已更新至第 {cur_rev} 版（你打开时为第 {payload.expected_revision} 版），已保留作答，请刷新试卷核对题序后再提交",
+        )
+    if payload.manifest_version and payload.manifest_version != cur_mv:
+        raise HTTPException(
+            409,
+            "试卷题目或顺序已被教师修订，已保留你的作答，请刷新试卷核对题号后再提交",
+        )
+    if payload.slot_ids is not None and list(payload.slot_ids) != cur_slots:
+        raise HTTPException(
+            409,
+            "试卷题序已调整，已保留你的作答，请刷新试卷核对题号后再提交",
+        )
+    if not has_version_meta and cur_rev > 1:
+        return f"交卷请求未携带试卷版本号且该卷已修订至第 {cur_rev} 版，已转入待复核队列，请核对题序后确认。"
+    return None
 
 
 @router.post("/papers/{pid}/submit")
@@ -2591,7 +2696,15 @@ def submit(
         raise HTTPException(403, "请使用本人学生账号作答")
     if any(not a.strip() for a in payload.answers):
         raise HTTPException(422, "请完成所有题目后再提交")
-    return grade(db, p, user, payload.answers, hints_used=payload.hints_used)
+    force_review = validate_submission_version(p, payload)
+    return grade(
+        db,
+        p,
+        user,
+        payload.answers,
+        hints_used=payload.hints_used,
+        force_review_reason=force_review,
+    )
 
 
 @router.post("/omr")
@@ -2619,6 +2732,7 @@ def batch(
                     if not p or not omr.supports_card(p.items) or p.exam.tenant_id != tenant_id:
                         raise ValueError("卷号不匹配")
                     access(db, user, tenant_id, p.id, True)
+                    omr_force_review: str | None = None
                     if card_mv:
                         cur_mv = p.manifest_version or compute_manifest_version(
                             ensure_item_identities(list(p.items or [])),
@@ -2628,6 +2742,8 @@ def batch(
                         )
                         if card_mv != cur_mv:
                             raise ValueError("题卡版本与当前试卷不一致，已阻止自动确认，请核对最新印前版本后重扫")
+                    elif int(getattr(p, "revision", 1) or 1) > 1:
+                        omr_force_review = "旧版无版本码答题卡遇到已修订试卷，已转入待复核队列，请人工核对题序后确认。"
                     n = len(p.items)
                     multi_indices = {
                         idx
@@ -2635,7 +2751,7 @@ def batch(
                         if it.get("question_kind") == "multi_choice" or len(str(it.get("key") or "").strip()) > 1
                     }
                     answers, conf = omr.read_bubbles(aligned, total=n, multi_choice_indices=multi_indices)
-                    sub = grade(db, p, user, answers[:n], conf[:n], img)
+                    sub = grade(db, p, user, answers[:n], conf[:n], img, force_review_reason=omr_force_review)
                     msg = f"{sub.student_name} · {sub.total_obtained}/{sub.total_max} · " + (
                         "待复核" if sub.status == "review_needed" else "已批改"
                     )

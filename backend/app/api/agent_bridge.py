@@ -8,9 +8,9 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.api.deps import SUBJECTS, get_active_teacher_tenant, get_current_user
+from app.api.deps import SUBJECTS, allowed, get_active_teacher_tenant, get_current_user, owner
 from app.core.database import get_db
-from app.models.entities import ExamSubmission, KnowledgeNode, Tenant, TenantMembership, utcnow
+from app.models.entities import ExamSubmission, KnowledgeNode, QuestionRecord, Student, Tenant, TenantMembership, utcnow
 from app.models.learning import AgentJob, AgentToken, Paper, PaperDraft
 from app.schemas.schemas import SubjectType
 from app.services.agent_bridge import (
@@ -18,18 +18,24 @@ from app.services.agent_bridge import (
     AGENT_IDS,
     AGENT_NAMES,
     EXECUTION_MODES,
+    _check_submission_safe_for_agent_grading,
     assert_agent_scope,
+    assert_job_access,
     authenticate_agent_token,
     build_agent_prompt_for_job,
     build_agent_setup_snippets,
+    claim_agent_job,
+    cleanup_step_check_file,
     create_agent_token,
     detect_local_agent_clis,
     get_global_ai_routing_matrix,
     handle_mcp_jsonrpc,
     has_active_agent_route,
+    list_visible_jobs,
     openai_function_tools_schema,
     openapi_plugin_spec,
     resolve_agent_for_job_type,
+    resolve_authorized_job_image,
     serialize_job,
     serialize_token,
     verify_and_apply_distill_job,
@@ -106,10 +112,8 @@ def get_agent_bridge_config(
         .all()
     )
     active_tokens = [t for t in tokens if not t.revoked]
-    pending_count = (
-        db.query(AgentJob)
-        .filter(AgentJob.tenant_id == tenant.id, AgentJob.status.in_(("pending", "claimed")))
-        .count()
+    pending_count = len(
+        list_visible_jobs(db, tenant, member, None, statuses=("pending", "claimed"), limit=100, asc=False)
     )
     base_url = str(request.base_url).rstrip("/")
     mode = tenant.ai_execution_mode if tenant.ai_execution_mode in EXECUTION_MODES else "agent_first"
@@ -152,7 +156,7 @@ def get_agent_bridge_config(
 @router.put("/api/v1/agent-bridge/config")
 def update_agent_bridge_config(
     body: AgentConfigUpdate,
-    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+    ctx: tuple[Tenant, TenantMembership] = Depends(owner),
     db: Session = Depends(get_db),
 ):
     tenant, _ = ctx
@@ -237,11 +241,9 @@ def list_workbench_jobs(
     ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
     db: Session = Depends(get_db),
 ):
-    tenant, _ = ctx
-    q = db.query(AgentJob).filter(AgentJob.tenant_id == tenant.id)
-    if status != "all":
-        q = q.filter(AgentJob.status == status)
-    rows = q.order_by(AgentJob.id.desc()).limit(max(1, min(100, limit))).all()
+    tenant, member = ctx
+    statuses = None if status == "all" else (status,)
+    rows = list_visible_jobs(db, tenant, member, None, statuses=statuses, limit=limit, asc=False)
     out = []
     for j in rows:
         item = serialize_job(j)
@@ -276,6 +278,8 @@ def create_workbench_job(
             doc = db.get(Paper, body.resource_id)
             if not doc or doc.exam.tenant_id != tenant.id:
                 raise HTTPException(404, "试卷不存在")
+            if db.query(Student.id).filter(Student.id == doc.student_id, allowed(db, member, doc.exam.subject)).first() is None:
+                raise HTTPException(403, "无权操作该学生的试卷")
             if doc.submission_id:
                 raise HTTPException(409, "已提交练习禁止修改")
         else:
@@ -312,16 +316,22 @@ def create_workbench_job(
             raise HTTPException(404, "提交记录不存在")
         subject = sub.exam.subject
         assert_agent_scope(db, member, None, subject=subject, write=True)
+        if db.query(Student.id).filter(Student.id == sub.student_id, allowed(db, member, subject)).first() is None:
+            raise HTTPException(403, "无权操作该学生的提交记录")
+        _check_submission_safe_for_agent_grading(db, sub)
         payload = {
             "submission_id": sub.id,
             "exam_id": sub.exam_id,
             "exam_title": sub.exam.title,
             "stage": sub.exam.stage,
             "subject": subject,
+            "expected_total_score": float(sub.exam.total_score or 100.0),
             "raw_images": list(sub.raw_images or []),
             "extra_instructions": body.extra_instructions,
         }
     elif body.job_type == "distill_card":
+        if member.role != "owner":
+            raise HTTPException(403, "仅空间管理员可创建教材知识卡提炼任务")
         node = db.get(KnowledgeNode, body.resource_id)
         if not node:
             raise HTTPException(404, "知识点不存在")
@@ -367,17 +377,19 @@ def agent_next_jobs(
     auth=Depends(_resolve_agent_or_teacher),
     db: Session = Depends(get_db),
 ):
-    tenant, _, token_row = auth
-    q = db.query(AgentJob).filter(AgentJob.tenant_id == tenant.id, AgentJob.status == "pending")
-    if job_type:
-        q = q.filter(AgentJob.job_type == job_type)
-    if token_row and token_row.subjects:
-        q = q.filter((AgentJob.subject == "") | (AgentJob.subject.in_(token_row.subjects)))
-    rows = q.order_by(AgentJob.id.asc()).limit(max(1, min(50, limit))).all()
+    tenant, member, token_row = auth
+    rows = list_visible_jobs(
+        db,
+        tenant,
+        member,
+        token_row,
+        statuses=("pending",),
+        job_type=job_type,
+        limit=max(1, min(50, limit)),
+        asc=True,
+    )
     out = []
     for j in rows:
-        if j.target_agent not in ("", "any") and token_row and j.target_agent != token_row.agent_kind:
-            continue
         item = serialize_job(j)
         item["prompt"] = build_agent_prompt_for_job(j)
         out.append(item)
@@ -390,10 +402,8 @@ def get_workbench_job(
     ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
     db: Session = Depends(get_db),
 ):
-    tenant, _ = ctx
-    job = db.get(AgentJob, job_id)
-    if not job or job.tenant_id != tenant.id:
-        raise HTTPException(404, "任务不存在")
+    tenant, member = ctx
+    job = assert_job_access(db, db.get(AgentJob, job_id), tenant, member, None, write=False)
     item = serialize_job(job)
     item["prompt"] = build_agent_prompt_for_job(job)
     return item
@@ -405,13 +415,31 @@ def cancel_workbench_job(
     ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
     db: Session = Depends(get_db),
 ):
-    tenant, _ = ctx
-    job = db.get(AgentJob, job_id)
-    if not job or job.tenant_id != tenant.id:
-        raise HTTPException(404, "任务不存在")
+    tenant, member = ctx
+    job = assert_job_access(db, db.get(AgentJob, job_id), tenant, member, None, write=True)
     if job.status in ("pending", "claimed"):
         job.status = "cancelled"
         job.updated_at = utcnow()
+        if job.job_type == "step_check":
+            cleanup_step_check_file(job)
+        if job.job_type == "grade_submission" and job.resource_id is not None:
+            sub = db.get(ExamSubmission, job.resource_id)
+            if sub and sub.tenant_id == tenant.id and sub.status == "pending_agent":
+                other_active = (
+                    db.query(AgentJob.id)
+                    .filter(
+                        AgentJob.tenant_id == tenant.id,
+                        AgentJob.job_type == "grade_submission",
+                        AgentJob.resource_id == sub.id,
+                        AgentJob.id != job.id,
+                        AgentJob.status.in_(("pending", "claimed")),
+                    )
+                    .first()
+                )
+                q_cnt = db.query(QuestionRecord.id).filter(QuestionRecord.submission_id == sub.id).count()
+                if other_active is None and q_cnt == 0:
+                    sub.status = "cancelled_agent"
+                    sub.ai_summary = "已取消外部 Agent 批改任务，原卷图片已保留，可重新派发或切换视觉 API 识别。"
         db.commit()
     return serialize_job(job)
 
@@ -432,6 +460,21 @@ def agent_heartbeat(
     }
 
 
+@router.get("/api/v1/agent-bridge/jobs/{job_id}/images/{image_index}")
+def agent_get_job_image(
+    job_id: int,
+    image_index: int,
+    auth=Depends(_resolve_agent_or_teacher),
+    db: Session = Depends(get_db),
+):
+    """Scoped image download endpoint strictly bound to an authorized grade_submission/step_check job."""
+    tenant, member, token_row = auth
+    path, mime, _ = resolve_authorized_job_image(
+        db, job_id, image_index, tenant=tenant, member=member, token_row=token_row
+    )
+    return Response(content=path.read_bytes(), media_type=mime)
+
+
 @router.post("/api/v1/agent-bridge/jobs/{job_id}/claim")
 def agent_claim_job(
     job_id: int,
@@ -439,18 +482,7 @@ def agent_claim_job(
     db: Session = Depends(get_db),
 ):
     tenant, member, token_row = auth
-    assert_agent_scope(db, member, token_row, write=True)
-    job = db.get(AgentJob, job_id)
-    if not job or job.tenant_id != tenant.id:
-        raise HTTPException(404, "任务不存在")
-    assert_agent_scope(db, member, token_row, subject=job.subject or None, write=True)
-    if job.status not in ("pending", "claimed"):
-        raise HTTPException(409, f"任务当前状态为 {job.status}")
-    job.status = "claimed"
-    job.claimed_by_token_id = token_row.id if token_row else None
-    job.claimed_by_agent = token_row.agent_kind if token_row else (tenant.preferred_agent or "antigravity")
-    job.updated_at = utcnow()
-    db.commit()
+    job = claim_agent_job(db, job_id, tenant=tenant, member=member, token_row=token_row)
     out = serialize_job(job)
     out["prompt"] = build_agent_prompt_for_job(job)
     return out
@@ -464,24 +496,32 @@ def agent_submit_job(
     db: Session = Depends(get_db),
 ):
     tenant, member, token_row = auth
-    assert_agent_scope(db, member, token_row, write=True)
-    job = db.get(AgentJob, job_id)
-    if not job or job.tenant_id != tenant.id:
-        raise HTTPException(404, "任务不存在")
-    assert_agent_scope(db, member, token_row, subject=job.subject or None, write=True)
+    job = assert_job_access(db, db.get(AgentJob, job_id), tenant, member, token_row, write=True)
     agent_kind = token_row.agent_kind if token_row else str(body.get("agent_kind") or tenant.preferred_agent or "antigravity")
     if job.job_type == "ai_variant":
-        return verify_and_apply_variant_job(db, job, body, tenant=tenant, member=member, agent_kind=agent_kind)
+        return verify_and_apply_variant_job(
+            db, job, body, tenant=tenant, member=member, agent_kind=agent_kind, token_row=token_row
+        )
     if job.job_type == "grade_submission":
-        return verify_and_apply_grading_job(db, job, body, tenant=tenant, member=member, agent_kind=agent_kind)
+        return verify_and_apply_grading_job(
+            db, job, body, tenant=tenant, member=member, agent_kind=agent_kind, token_row=token_row
+        )
     if job.job_type == "review_hints":
-        return verify_and_apply_review_hints_job(db, job, body, tenant=tenant, member=member, agent_kind=agent_kind)
+        return verify_and_apply_review_hints_job(
+            db, job, body, tenant=tenant, member=member, agent_kind=agent_kind, token_row=token_row
+        )
     if job.job_type == "innovate_question":
-        return verify_and_apply_innovate_job(db, job, body, tenant=tenant, member=member, agent_kind=agent_kind)
+        return verify_and_apply_innovate_job(
+            db, job, body, tenant=tenant, member=member, agent_kind=agent_kind, token_row=token_row
+        )
     if job.job_type == "distill_card":
-        return verify_and_apply_distill_job(db, job, body, tenant=tenant, member=member, agent_kind=agent_kind)
+        return verify_and_apply_distill_job(
+            db, job, body, tenant=tenant, member=member, agent_kind=agent_kind, token_row=token_row
+        )
     if job.job_type == "step_check":
-        return verify_and_apply_step_check_job(db, job, body, tenant=tenant, member=member, agent_kind=agent_kind)
+        return verify_and_apply_step_check_job(
+            db, job, body, tenant=tenant, member=member, agent_kind=agent_kind, token_row=token_row
+        )
     raise HTTPException(422, f"未知任务类型：{job.job_type}")
 
 
@@ -499,6 +539,12 @@ def get_openapi_plugin(request: Request):
 
 
 # -------- Standard Streamable HTTP MCP Endpoint (/mcp) --------
+@router.get("/mcp")
+def mcp_streamable_http_get():
+    """Per MCP 2025-03-26 Streamable HTTP: return 405 Method Not Allowed when server does not open an SSE stream."""
+    return Response(status_code=405, headers={"Allow": "POST"})
+
+
 @router.post("/mcp")
 async def mcp_streamable_http(
     request: Request,
@@ -509,7 +555,11 @@ async def mcp_streamable_http(
     try:
         payload = await request.json()
     except Exception:
-        raise HTTPException(400, "无效的 MCP JSON-RPC 请求体")
+        return Response(
+            content='{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}',
+            status_code=400,
+            media_type="application/json",
+        )
     base_url = str(request.base_url).rstrip("/")
     res = handle_mcp_jsonrpc(
         db,

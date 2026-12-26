@@ -32,6 +32,18 @@ _TENANT_MIGRATIONS = {
 }
 
 
+_POSTGRES_DDL_OVERRIDES: dict[tuple[str, str], str] = {
+    ("question_records", "hint_used"): "BOOLEAN NOT NULL DEFAULT FALSE",
+}
+
+
+def resolve_column_ddl(table: str, column: str, default_ddl: str, dialect_name: str | None = None) -> str:
+    """Return dialect-appropriate DDL (e.g. PostgreSQL BOOLEAN vs SQLite INTEGER for boolean columns)."""
+    if (dialect_name or "").lower().startswith("postgres"):
+        return _POSTGRES_DDL_OVERRIDES.get((table, column), default_ddl)
+    return default_ddl
+
+
 COLUMN_MIGRATIONS = {
     "tenants": _TENANT_MIGRATIONS,
     "knowledge_cards": _KNOWLEDGE_CARD_MIGRATIONS,
