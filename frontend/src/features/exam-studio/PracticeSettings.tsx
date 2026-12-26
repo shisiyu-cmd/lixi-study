@@ -536,7 +536,33 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
           {model.weakPractice && ` · 限定 ${selectedNodeIds.length} 个薄弱点`}
         </p>
       )}
-      {model.createError && <p className="text-sm text-rose-700" role="alert">{model.createError}</p>}
+      {model.createError && (
+        <div className="space-y-2 rounded-xl border border-rose-200 bg-rose-50/80 p-2.5 text-xs text-rose-800" role="alert">
+          <p>{model.createError}</p>
+          {teacher && !draft && model.createError.includes('未经教师核对') && (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                type="button"
+                disabled={busy}
+                onClick={() => model.modeSet('draft')}
+              >
+                切到「生成草稿」先核准
+              </Button>
+              <Button
+                variant="glass"
+                size="sm"
+                type="button"
+                disabled={busy}
+                onClick={() => void create({ allowUnreviewedDispatch: true })}
+              >
+                已知风险，带着待复核标记派发
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
       <Button
         variant="primary"
         disabled={
@@ -549,7 +575,7 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
           effectiveCount > 30
         }
         loading={busy}
-        onClick={create}
+        onClick={() => void create()}
       >
         {busy ? '处理中…' : student ? '生成 3 道自测题'
           : model.weakPractice ? `生成并派发专项练习（${effectiveCount} 题）`

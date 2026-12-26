@@ -38,14 +38,18 @@ export interface Props {
   agentCatalog?: { id: string; name: string }[]
   paperAgentJobs?: {
     id: number
+    job_type?: string
     status: 'pending' | 'claimed' | 'completed' | 'cancelled'
     target_agent: string
     target_agent_name: string
     slot_index: number | null
     validation_error: string
     prompt: string
+    result?: Record<string, unknown> | null
   }[]
   onRequestAgentVariant?: (idx: number, targetAgent?: string) => void
+  onApproveAgentJob?: (jobId: number) => void
+  onApproveItemReview?: (idx: number) => void
   onCancelAgentJob?: (jobId: number) => void
   onSwitchPreferredAgent?: (agentId: string) => void
   onRefreshAgentJobs?: () => void
@@ -87,6 +91,8 @@ export function ExamPaperPreview(props: Props) {
     agentCatalog = [],
     paperAgentJobs = [],
     onRequestAgentVariant,
+    onApproveAgentJob,
+    onApproveItemReview,
     onCancelAgentJob,
     onSwitchPreferredAgent,
     onRefreshAgentJobs,
@@ -145,7 +151,9 @@ export function ExamPaperPreview(props: Props) {
     })
   }
   const [draftPts, setDraftPts] = useState<number>(Number(paper.items[selectedIndex]?.points ?? 5))
-  const [draftTier, setDraftTier] = useState<string>(String(paper.items[selectedIndex]?.tier || 'medium'))
+  const [draftTier, setDraftTier] = useState<string>(
+    String(paper.items[selectedIndex]?.template_tier || paper.items[selectedIndex]?.tier || 'medium'),
+  )
   const [newNodeId, setNewNodeId] = useState<number | ''>('')
   const [newPoints, setNewPoints] = useState(5)
   const [candOpen, setCandOpen] = useState(false)
@@ -157,8 +165,14 @@ export function ExamPaperPreview(props: Props) {
   const [candError, setCandError] = useState('')
   const [candData, setCandData] = useState<CandidatePreviewResponse | null>(null)
   const [copiedJobId, setCopiedJobId] = useState<number | null>(null)
+  const [dismissedJobIds, setDismissedJobIds] = useState<number[]>([])
   const candTicketRef = useRef(0)
   const activeAgentJobs = paperAgentJobs.filter((j) => j.status === 'pending' || j.status === 'claimed')
+  const pendingApprovalJobs = paperAgentJobs.filter((j) => {
+    if (j.status !== 'completed' || dismissedJobIds.includes(j.id)) return false
+    const res = j.result as Record<string, unknown> | null | undefined
+    return Boolean(res && res.applied_directly === false && res.candidate_item)
+  })
 
   const openCandidateCompare = (
     idx: number,
@@ -176,13 +190,14 @@ export function ExamPaperPreview(props: Props) {
     setCandOpen(true)
     setCandIdx(idx)
     setCandMode(nextMode)
-    const effectiveTier = tierOverride ?? paper.items[idx]?.tier
+    // Only send explicit tier when caller overrides difficulty; otherwise backend matches actual template_tier
+    const effectiveTier = tierOverride || undefined
     setCandTier(effectiveTier)
     setCandLoading(true)
     setCandError('')
     setCandData(null)
     onPreviewCandidates(idx, nextMode, {
-      tier: effectiveTier,
+      ...(effectiveTier ? { tier: effectiveTier } : {}),
       allow_seen: extra?.allow_seen,
       allow_cross_tier: extra?.allow_cross_tier,
       include_open_bank: extra?.include_open_bank ?? false,
@@ -234,7 +249,7 @@ export function ExamPaperPreview(props: Props) {
     const cur = paper.items[safeIdx]
     if (cur) {
       setDraftPts(Number(cur.points ?? 5))
-      setDraftTier(String(cur.tier || 'medium'))
+      setDraftTier(String(cur.template_tier || cur.tier || 'medium'))
     }
   }, [selectedIndex, paper.items])
 
@@ -459,7 +474,7 @@ export function ExamPaperPreview(props: Props) {
             <div className="flex items-center gap-2 font-semibold">
               <Bot className="w-4 h-4 text-teal-700 shrink-0" />
               <span>
-                Agent 变式协作进行中（{activeAgentJobs.length} 条待回写 · 验算通过后将自动刷新卷面）
+                Agent 变式协作进行中（{activeAgentJobs.length} 条待回写 · 回传后将进入教师核准区，不会自动覆写试卷）
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -533,6 +548,90 @@ export function ExamPaperPreview(props: Props) {
                 </div>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+      {editable && pendingApprovalJobs.length > 0 && (
+        <div
+          role="region"
+          aria-label="待教师核准的 Agent 变式候选"
+          className="no-print rounded-2xl border border-amber-300 bg-amber-50/90 px-4 py-3 space-y-2.5 text-xs text-amber-950"
+        >
+          <div className="flex items-center gap-2 font-semibold">
+            <Bot className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              有 {pendingApprovalJobs.length} 道 Agent 变式候选等待教师核准（算式自洽不等于题干建模正确，请审阅后再应用）
+            </span>
+          </div>
+          <div className="space-y-2">
+            {pendingApprovalJobs.map((j) => {
+              const res = (j.result || {}) as Record<string, unknown>
+              const cand = (res.candidate_item || {}) as PaperItem
+              const arithOk = Boolean(res.arithmetic_verified)
+              const vExpr = String(res.verify_expr || '')
+              return (
+                <div key={j.id} className="rounded-xl bg-white border border-amber-200 p-3 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono font-bold text-teal-800">#{j.id}</span>
+                      <span className="font-semibold text-slate-900">
+                        {j.slot_index != null ? `第 ${j.slot_index + 1} 题候选` : '变式候选'}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          arithOk
+                            ? 'bg-amber-100 text-amber-900'
+                            : 'bg-rose-100 text-rose-800'
+                        }`}
+                      >
+                        {arithOk ? '算式自洽 · 请核对建模与答案' : '未通过算式检查 · 请人工审校'}
+                      </span>
+                      {vExpr && (
+                        <span className="font-mono text-[11px] text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">
+                          验算式：{vExpr}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {onApproveAgentJob && (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          type="button"
+                          disabled={busy}
+                          onClick={() => onApproveAgentJob(j.id)}
+                        >
+                          <Check className="w-3 h-3" />
+                          核准并应用到{j.slot_index != null ? `第 ${j.slot_index + 1} 题` : '试卷'}
+                        </Button>
+                      )}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        type="button"
+                        onClick={() => setDismissedJobIds((prev) => [...prev, j.id])}
+                      >
+                        暂不应用
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="text-slate-800 leading-relaxed">{cand.stem}</div>
+                  {cand.choices && cand.choices.length > 0 && (
+                    <div className="grid grid-cols-2 gap-1 text-[11px] text-slate-700">
+                      {cand.choices.map((c, ci) => (
+                        <div key={ci}>
+                          {'ABCD'[ci]}. {c}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="text-[11px] text-slate-600">
+                    参考答案：<b className="text-teal-800">{cand.key || '见解析'}</b>
+                    {cand.solution ? ` · 解析：${cand.solution}` : ''}
+                  </div>
+                </div>
+              )
+            })}
           </div>
         </div>
       )}
@@ -735,8 +834,42 @@ export function ExamPaperPreview(props: Props) {
                       共 {paper.items.length} 题 · 卷面总分 {paper.total} 分
                     </div>
                   </div>
-                  <TierBadge tier={selectedItem.tier || 'medium'} />
+                  <div className="flex flex-col items-end gap-1">
+                    <TierBadge tier={selectedItem.template_tier || selectedItem.tier || 'medium'} />
+                    {selectedItem.template_tier && selectedItem.template_tier !== selectedItem.tier && (
+                      <span className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded-full px-1.5 py-0.2">
+                        目标：
+                        {selectedItem.tier === 'hard'
+                          ? '压轴'
+                          : selectedItem.tier === 'basic'
+                            ? '基础'
+                            : '中档'}
+                      </span>
+                    )}
+                  </div>
                 </div>
+
+                {selectedItem.needs_teacher_review && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/85 p-2.5 text-[11px] text-amber-950 space-y-1.5">
+                    <div className="font-semibold">本题待教师核准（外部题库/AI 来源）</div>
+                    <p className="text-amber-900/90 leading-snug">
+                      核对题干、答案与解析无误后点下方核准；未核准题目交卷时将强制进入待复核队列。
+                    </p>
+                    {onApproveItemReview && (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        type="button"
+                        className="w-full"
+                        disabled={busy}
+                        onClick={() => onApproveItemReview(selectedIndex)}
+                      >
+                        <Check className="w-3 h-3" />
+                        核准本题
+                      </Button>
+                    )}
+                  </div>
+                )}
 
                 {/* Quick Question Jump Strip */}
                 <div className="space-y-1.5">
@@ -845,7 +978,11 @@ export function ExamPaperPreview(props: Props) {
                   <ReplacementActions
                     item={selectedItem}
                     index={selectedIndex}
-                    tier={draftTier}
+                    tier={
+                      draftTier !== String(selectedItem.template_tier || selectedItem.tier || 'medium')
+                        ? draftTier
+                        : undefined
+                    }
                     busy={busy}
                     agentMode={agentMode}
                     preferredAgentName={preferredAgentName}

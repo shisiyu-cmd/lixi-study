@@ -163,7 +163,52 @@ def create_draft(
     stamp_paper_manifest(draft)
     db.add(draft)
     db.commit()
-    return summary(draft, "teacher")
+    out = summary(draft, "teacher")
+    if b.use_ai_variants:
+        from app.services.agent_bridge import (
+            enqueue_batch_variant_jobs_for_doc,
+            has_active_agent_route,
+            serialize_job,
+        )
+
+        if has_active_agent_route(
+            db,
+            tenant,
+            job_type="ai_variant",
+            subject=b.subject,
+            draft_owner_id=member.user_id,
+        ):
+            queued = enqueue_batch_variant_jobs_for_doc(
+                db, tenant, draft, created_by=member.user_id, max_jobs=3
+            )
+            out["queued_agent_jobs"] = [serialize_job(j) for j in queued]
+            out["ai_variant_notice"] = (
+                f"已为前 {len(queued)} 道适配题自动派发 Agent 变式任务（待 Agent 回传并经教师核准后入卷）。"
+                if queued
+                else "当前试卷暂无支持 AI 变式的单选/填空题位，已保留本地原题。"
+            )
+        elif tenant.ai_execution_mode == "agent_only":
+            out["queued_agent_jobs"] = []
+            out["ai_variant_notice"] = (
+                "当前为「仅用 Agent」模式，但暂无可认领本草稿的在线可写 Agent 令牌；"
+                "已先生成本地原题（未调用云端 API），连接令牌后可随时单题派发。"
+            )
+    return out
+
+
+@router.post("/{pid}/items/{item_ref}/approve-review")
+def approve_draft_item_review(
+    item_ref: str,
+    expected_revision: int | None = None,
+    draft=Depends(draft_by_id),
+    ctx=Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    """Mark an external/unreviewed item on this draft as explicitly teacher-approved."""
+    from app.api.papers import approve_item_review
+
+    tenant, member = ctx
+    return approve_item_review(db, draft, tenant.id, member.user_id, item_ref, expected_revision)
 
 
 @router.put("/{pid}/items")

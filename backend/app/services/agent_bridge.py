@@ -167,6 +167,9 @@ def _token_matches_route(
     target_agent: str,
     subject: str | None = None,
     require_write: bool = True,
+    require_owner: bool = False,
+    student_id: int | None = None,
+    draft_owner_id: int | None = None,
 ) -> bool:
     if tok.revoked:
         return False
@@ -183,6 +186,10 @@ def _token_matches_route(
     )
     if not mem or mem.role not in ("owner", "teacher"):
         return False
+    if require_owner and mem.role != "owner":
+        return False
+    if draft_owner_id is not None and mem.user_id != draft_owner_id:
+        return False
     if subject and mem.role != "owner":
         has_assign = (
             db.query(Assignment.id)
@@ -192,7 +199,53 @@ def _token_matches_route(
         )
         if not has_assign:
             return False
+    if student_id is not None:
+        can_access_student = (
+            db.query(Student.id)
+            .filter(Student.id == student_id, allowed(db, mem, subject))
+            .first()
+            is not None
+        )
+        if not can_access_student:
+            return False
     return True
+
+
+def find_claimable_agent_tokens(
+    db: Session,
+    tenant: Tenant | None,
+    *,
+    job_type: str | None = None,
+    subject: str | None = None,
+    require_write: bool = True,
+    require_owner: bool = False,
+    student_id: int | None = None,
+    draft_owner_id: int | None = None,
+) -> list[AgentToken]:
+    """Return active tokens that can ACTUALLY claim and complete this exact resource/subject/job_type."""
+    if tenant is None:
+        return []
+    eff_require_owner = bool(require_owner or job_type == "distill_card")
+    target_agent = resolve_agent_for_job_type(tenant, job_type)[0] if job_type else selected_agent_info(tenant)[0]
+    tokens = (
+        db.query(AgentToken)
+        .filter(AgentToken.tenant_id == tenant.id, AgentToken.revoked.is_(False))
+        .all()
+    )
+    return [
+        t
+        for t in tokens
+        if _token_matches_route(
+            db,
+            t,
+            target_agent=target_agent,
+            subject=subject,
+            require_write=require_write,
+            require_owner=eff_require_owner,
+            student_id=student_id,
+            draft_owner_id=draft_owner_id,
+        )
+    ]
 
 
 def has_active_agent_route(
@@ -202,38 +255,153 @@ def has_active_agent_route(
     job_type: str | None = None,
     subject: str | None = None,
     require_write: bool = True,
+    require_owner: bool = False,
+    student_id: int | None = None,
+    draft_owner_id: int | None = None,
 ) -> bool:
     """Return True when AI calls for ``tenant`` should route through the selected Agent.
 
     - ``api_first``  -> False (traditional API Key preferred)
-    - ``agent_only`` -> True  (100% of AI calls go through selected Agent, never API Key)
+    - ``agent_only`` -> True ONLY when a claimable token exists (or caller checks ``ensure_agent_route_claimable``
+                        which raises 409 instead of silently falling back to paid API or stranding orphan jobs!)
     - ``agent_first``-> True ONLY when an active, authorized AgentToken exists that can actually
-                        claim/complete this ``(job_type, subject)`` route (matching target_agent,
-                        can_write, token.subjects, and live member permissions).
+                        claim/complete this exact ``(job_type, subject, student/draft/owner)`` resource.
     """
     if tenant is None:
         return False
     mode = tenant.ai_execution_mode if tenant.ai_execution_mode in EXECUTION_MODES else "agent_first"
     if mode == "api_first":
         return False
-    if mode == "agent_only":
+    claimable = find_claimable_agent_tokens(
+        db,
+        tenant,
+        job_type=job_type,
+        subject=subject,
+        require_write=require_write,
+        require_owner=require_owner,
+        student_id=student_id,
+        draft_owner_id=draft_owner_id,
+    )
+    if claimable:
         return True
-    target_agent = resolve_agent_for_job_type(tenant, job_type)[0] if job_type else selected_agent_info(tenant)[0]
-    tokens = (
-        db.query(AgentToken)
-        .filter(AgentToken.tenant_id == tenant.id, AgentToken.revoked.is_(False))
-        .all()
+    return False
+
+
+def ensure_agent_route_claimable(
+    db: Session,
+    tenant: Tenant | None,
+    *,
+    job_type: str,
+    subject: str | None = None,
+    require_write: bool = True,
+    require_owner: bool = False,
+    student_id: int | None = None,
+    draft_owner_id: int | None = None,
+) -> bool:
+    """Decide whether to route to Agent; in ``agent_only`` mode, raise 409 if no online token can claim this resource.
+
+    - ``api_first``  -> False
+    - ``agent_first``-> True iff at least one active token can claim this exact resource (otherwise False so no zombie job is created)
+    - ``agent_only`` -> True iff at least one active token can claim this exact resource; otherwise raises 409 with clear blocker reason
+                        (NEVER falls back to cloud API Key, NEVER strands an unclaimable pending_agent job).
+    """
+    if tenant is None:
+        return False
+    mode = tenant.ai_execution_mode if tenant.ai_execution_mode in EXECUTION_MODES else "agent_first"
+    if mode == "api_first":
+        return False
+    claimable = find_claimable_agent_tokens(
+        db,
+        tenant,
+        job_type=job_type,
+        subject=subject,
+        require_write=require_write,
+        require_owner=require_owner,
+        student_id=student_id,
+        draft_owner_id=draft_owner_id,
     )
-    return any(
-        _token_matches_route(
-            db,
-            t,
-            target_agent=target_agent,
-            subject=subject,
-            require_write=require_write,
+    if claimable:
+        return True
+    if mode == "agent_only":
+        target_id, target_name = resolve_agent_for_job_type(tenant, job_type)
+        if require_owner or job_type == "distill_card":
+            raise HTTPException(
+                409,
+                f"当前为「仅用 Agent」模式，但教材知识卡提炼任务仅空间管理员的 {target_name} 可写令牌可认领；"
+                "请使用空间管理员账号签发可写令牌，或在「账号与设置」切换执行模式。",
+            )
+        if student_id is not None:
+            raise HTTPException(
+                409,
+                f"当前为「仅用 Agent」模式，但暂无拥有该学生任教权限的 {target_name} 可写令牌可接单；"
+                "请由空间管理员或该生任课教师签发可写令牌，或调整授权后再试（已阻止自动调用付费 API）。",
+            )
+        if draft_owner_id is not None:
+            raise HTTPException(
+                409,
+                f"当前为「仅用 Agent」模式，但暂无属于本草稿作者的 {target_name} 可写令牌可接单；"
+                "请先在「账号与设置 → Agent 桥接」签发自己的可写令牌。",
+            )
+        raise HTTPException(
+            409,
+            f"当前为「仅用 Agent」模式，但暂无可认领本任务（{target_name}）的在线可写令牌；"
+            "请先在「账号与设置 → Agent 桥接」发放对应令牌，或切换为「Agent 优先，API 兜底」。",
         )
-        for t in tokens
-    )
+    return False
+
+
+def enqueue_batch_variant_jobs_for_doc(
+    db: Session,
+    tenant: Tenant,
+    doc: Paper | PaperDraft,
+    *,
+    created_by: int,
+    max_jobs: int = 3,
+) -> list[AgentJob]:
+    """Automatically enqueue up to ``max_jobs`` ai_variant Agent jobs for eligible slots on a newly created draft/paper."""
+    from app.services.ai_variant import supports_ai_variant
+
+    is_draft = isinstance(doc, PaperDraft)
+    resource_kind = "draft" if is_draft else "paper"
+    resource_id = doc.exam_id if is_draft else doc.id
+    cur_rev = int(getattr(doc, "revision", 1) or 1)
+    queued: list[AgentJob] = []
+    for idx, it in enumerate(list(doc.items or [])):
+        if len(queued) >= max_jobs:
+            break
+        if not supports_ai_variant(it):
+            continue
+        job = enqueue_agent_job(
+            db,
+            tenant=tenant,
+            created_by=created_by,
+            subject=doc.exam.subject,
+            job_type="ai_variant",
+            resource_kind=resource_kind,
+            resource_id=resource_id,
+            slot_index=idx,
+            expected_revision=cur_rev,
+            payload={
+                "paper_title": doc.exam.title,
+                "stage": doc.exam.stage,
+                "subject": doc.exam.subject,
+                "slot_index": idx,
+                "slot_id": it.get("slot_id") or f"s{idx + 1}",
+                "node_id": it.get("node"),
+                "node_code": it.get("code") or "",
+                "node_name": it.get("name") or "",
+                "tier": it.get("tier") or "medium",
+                "points": int(it.get("points") or 5),
+                "question_kind": it.get("question_kind") or ("single_choice" if it.get("choices") else "blank"),
+                "original_stem": it.get("stem") or "",
+                "original_choices": it.get("choices") or [],
+                "original_key": it.get("key") or "",
+                "original_family_id": it.get("family_id") or "",
+                "extra_instructions": "批量组卷自动派发：请为本题创作新情境变式，教师核准后再应用到试卷。",
+            },
+        )
+        queued.append(job)
+    return queued
 
 
 def resolve_agent_for_job_type(tenant: Tenant | None, job_type: str) -> tuple[str, str]:
@@ -464,32 +632,113 @@ def assert_agent_scope(
         check_subject(db, member, subject)
 
 
+_SAFE_STEP_EVIDENCE: dict[str, str] = {
+    "hit": "已检测到该关键步骤，请继续保持规范书写",
+    "partial": "该步骤尚不完整，请核对公式条件、代入过程或单位",
+    "miss": "暂未检测到该关键步骤，请先检查核心方程与已知条件",
+    "pending": "待对照核查（交卷后可查看标准采分点与详解）",
+}
+
+
+def sanitize_step_check_for_audience(
+    raw_res: dict[str, Any],
+    rubric: list[dict[str, Any]] | None,
+    *,
+    reveal_solution: bool,
+    scaffolding_hints: list[str] | None = None,
+) -> dict[str, Any]:
+    """Unified audience serializer for ALL step-check paths (VLM, Agent, and offline fallback).
+
+    When ``reveal_solution`` is False (student or parent before paper submission):
+    - NEVER expose raw rubric step names (which often contain intermediate answers like k=12 or area=9).
+    - NEVER forward raw model/Agent free-text ``evidence``, ``student_steps_summary``, or ``coaching_tip``.
+    - ALWAYS derive step points and ``max_score`` from the server-owned ``rubric``.
+    """
+    rubric_list = [r for r in (rubric or []) if isinstance(r, dict)]
+    raw_hits = [h for h in (raw_res.get("hits") or []) if isinstance(h, dict)]
+    server_max = round(sum(float(r.get("points", 2)) for r in rubric_list), 1) if rubric_list else round(
+        sum(float(h.get("points") or 0) for h in raw_hits), 1
+    )
+
+    ratios = {"hit": 1.0, "partial": 0.5, "miss": 0.0}
+    safe_hits: list[dict[str, Any]] = []
+    all_graded = bool(raw_hits) and (not rubric_list or len(raw_hits) == len(rubric_list))
+    earned = 0.0
+
+    count = len(rubric_list) if rubric_list else len(raw_hits)
+    for idx in range(count):
+        r_ref = rubric_list[idx] if idx < len(rubric_list) else {}
+        h = raw_hits[idx] if idx < len(raw_hits) else {}
+        st = str(h.get("status") or "pending")
+        if st not in ("hit", "partial", "miss", "pending"):
+            st = "pending"
+        pts = float(r_ref.get("points", 2)) if r_ref else float(h.get("points") or 0)
+        if st in ratios:
+            earned += pts * ratios[st]
+        else:
+            all_graded = False
+        if reveal_solution:
+            step_name = str(r_ref.get("name") or h.get("name") or f"步骤 {idx + 1}")
+            ev_text = str(h.get("evidence") or _SAFE_STEP_EVIDENCE[st])
+        else:
+            step_name = f"步骤 {idx + 1}"
+            ev_text = _SAFE_STEP_EVIDENCE[st]
+        safe_hits.append(
+            {
+                "name": step_name,
+                "points": pts,
+                "status": st,
+                "evidence": ev_text,
+            }
+        )
+
+    auto_graded = bool(raw_res.get("auto_graded")) and all_graded and count > 0
+    earned_out = round(earned, 1) if auto_graded else None
+
+    if reveal_solution:
+        summary_text = str(raw_res.get("student_steps_summary") or "已完成手写解题步骤核对")
+        tip_text = str(raw_res.get("coaching_tip") or "请对照采分点补全漏写步骤后再复练。")
+    else:
+        if auto_graded:
+            n_hit = sum(1 for x in safe_hits if x["status"] == "hit")
+            n_part = sum(1 for x in safe_hits if x["status"] == "partial")
+            n_miss = sum(1 for x in safe_hits if x["status"] == "miss")
+            summary_text = (
+                f"已完成步骤结构核查：命中 {n_hit} 项、部分命中 {n_part} 项、待补全 {n_miss} 项"
+                "（交卷后可查看标准采分点与详细解析）。"
+            )
+        else:
+            summary_text = "未取得完整步骤核查结果，请自查后交卷查看标准采分点与解析。"
+        vetted = [str(x).strip() for x in (scaffolding_hints or []) if str(x).strip()]
+        tip_text = (
+            f"审题思路提示：{'；'.join(vetted[:2])}"
+            if vetted
+            else "请逐条检查已知条件、主方程、代入数据与单位换算，交卷后可对照完整解析复盘。"
+        )
+
+    return {
+        "student_steps_summary": summary_text,
+        "earned_score": earned_out,
+        "max_score": server_max,
+        "hits": safe_hits,
+        "coaching_tip": tip_text,
+        "auto_graded": auto_graded,
+        "provider": str(raw_res.get("provider") or ""),
+    }
+
+
 def serialize_step_check_job_for_family(row: AgentJob, *, reveal_solution: bool = False) -> dict[str, Any]:
     """Family-safe serializer for student/parent step_check polling: NEVER exposes payload, prompt, solution, rubric, or paths."""
     raw_res = row.result if isinstance(row.result, dict) else None
     safe_res: dict[str, Any] | None = None
     if raw_res is not None:
-        safe_hits = []
-        for idx, h in enumerate(raw_res.get("hits") or []):
-            if not isinstance(h, dict):
-                continue
-            safe_hits.append(
-                {
-                    "name": (str(h.get("name") or f"步骤 {idx + 1}") if reveal_solution else f"步骤 {idx + 1}"),
-                    "points": float(h.get("points") or 0),
-                    "status": str(h.get("status") or "pending"),
-                    "evidence": str(h.get("evidence") or ""),
-                }
-            )
-        safe_res = {
-            "student_steps_summary": str(raw_res.get("student_steps_summary") or ""),
-            "earned_score": raw_res.get("earned_score"),
-            "max_score": raw_res.get("max_score"),
-            "hits": safe_hits,
-            "coaching_tip": str(raw_res.get("coaching_tip") or ""),
-            "auto_graded": bool(raw_res.get("auto_graded")),
-            "provider": str(raw_res.get("provider") or ""),
-        }
+        payload = row.payload if isinstance(row.payload, dict) else {}
+        safe_res = sanitize_step_check_for_audience(
+            raw_res,
+            payload.get("rubric") or [],
+            reveal_solution=reveal_solution,
+            scaffolding_hints=payload.get("scaffolding_hints") or [],
+        )
     return {
         "id": row.id,
         "job_type": row.job_type,
@@ -1048,15 +1297,26 @@ def verify_and_apply_variant_job(
             "key": final_key,
             "solution": solution,
             "rubric": result_data.get("rubric") or [],
-            "verified": verified_ok,
-            "needs_teacher_review": not verified_ok,
+            "verify_expr": verify_expr,
+            "arithmetic_verified": verified_ok,
+            "verified": False,
+            "teacher_approved": False,
+            "needs_teacher_review": True,
+            "verification_status": "arithmetic_only" if verified_ok else "unverified",
             "sandbox_checks": checks,
             "provider": f"agent:{agent_kind}",
         }
         job.status = "completed"
         job.claimed_by_agent = agent_kind
         job.validation_error = ""
-        job.result = {"variant": variant_obj, "verified": verified_ok, "needs_teacher_review": not verified_ok}
+        job.result = {
+            "variant": variant_obj,
+            "arithmetic_verified": verified_ok,
+            "verified": False,
+            "teacher_approved": False,
+            "needs_teacher_review": True,
+            "verify_expr": verify_expr,
+        }
         job.completed_at = utcnow()
         db.commit()
         return {"job": serialize_job(job), "variant": variant_obj}
@@ -1074,6 +1334,13 @@ def verify_and_apply_variant_job(
             raise HTTPException(409, "目标练习已提交，禁止修改")
     else:
         raise HTTPException(422, "缺少有效的目标试卷引用")
+
+    cur_rev = int(getattr(doc, "revision", 1) or 1)
+    if job.expected_revision is not None and int(job.expected_revision) != cur_rev:
+        raise HTTPException(
+            409,
+            f"目标试卷已更新至第 {cur_rev} 版（任务创建于第 {job.expected_revision} 版），请重新发起变式任务",
+        )
 
     items = list(doc.items or [])
     idx = int(job.slot_index if job.slot_index is not None else -1)
@@ -1134,17 +1401,17 @@ def verify_and_apply_variant_job(
     if stem_family(stem) in live_families:
         _reject("提交的变式与当前试卷已有题目属于同一问法模板（仅改数字），请设计新的情境或推理方式")
 
-    # Independent verification gate
+    # Independent arithmetic/sandbox check (proves arithmetic consistency ONLY — NOT physical/math modeling truth!)
     if qk == "multi_choice" and not verify_expr:
         if not allow_unverified_preview:
             _reject("多选题未提供可独立校验表达式 verify_expr，请传 allow_unverified_preview=true 保存为待教师审校候选")
-        verified_ok, checks = False, ["Agent 创作", "多选题待教师人工审校"]
+        arithmetic_ok, checks = False, ["Agent 创作", "多选题待教师人工审校"]
     elif old.get("sub_questions"):
-        verified_ok, checks = False, ["Agent 创作", "多问解答题待教师人工审校"]
+        arithmetic_ok, checks = False, ["Agent 创作", "多问解答题待教师人工审校"]
         if not allow_unverified_preview:
             _reject("多问解答题需教师人工审校后应用，请传 allow_unverified_preview=true 保存审校候选")
     else:
-        verified_ok, checks = _run_independent_check(
+        arithmetic_ok, checks = _run_independent_check(
             subject=doc.exam.subject,
             stem=stem,
             answer_str=sandbox_ans,
@@ -1166,8 +1433,12 @@ def verify_and_apply_variant_job(
         choices=choices_in if is_choice else [],
         key=final_key,
         unit="" if is_choice else unit,
-        verified=verified_ok,
-        needs_teacher_review=not verified_ok,
+        verify_expr=verify_expr,
+        arithmetic_verified=arithmetic_ok,
+        verified=False,
+        teacher_approved=False,
+        needs_teacher_review=True,
+        verification_status="arithmetic_only" if arithmetic_ok else "unverified",
         sandbox_checks=checks,
         provider=f"agent:{agent_kind}",
         context_carrier=str(result_data.get("context_carrier") or old.get("context_carrier") or ""),
@@ -1179,40 +1450,149 @@ def verify_and_apply_variant_job(
     new_item["slot_id"] = old.get("slot_id") or f"s{idx + 1}"
     new_item["family_id"] = family_id_of(new_item)
 
-    # Unverified preview candidates NEVER overwrite the live paper automatically!
-    if not verified_ok:
-        job.status = "completed"
-        job.claimed_by_agent = agent_kind
-        job.validation_error = ""
-        job.result = {
-            "applied_directly": False,
-            "verified": False,
-            "needs_teacher_review": True,
-            "candidate_item": new_item,
-            "family_id": new_item["family_id"],
-        }
-        job.completed_at = utcnow()
-        db.commit()
-        return {"job": serialize_job(job), "paper": summary(doc, "teacher"), "candidate_item": new_item}
-
-    # Verified item: update paper/draft AND mark job completed in ONE atomic transaction
-    items[idx] = new_item
-    expected_rev = job.expected_revision if job.expected_revision is not None else int(getattr(doc, "revision", 1) or 1)
-    _commit_with_revision(db, doc, items, expected_rev, commit=False)
-
+    # CRITICAL TEACHING SAFETY GATE:
+    # Free-form Agent variants NEVER silently overwrite live papers/drafts or mark themselves
+    # teacher-approved (``verified=True`` / ``needs_teacher_review=False``). SymPy only proves
+    # that ``verify_expr`` evaluates to ``answer``, NOT that the model's formula matches the stem.
+    # Store as a validated candidate for explicit teacher approval via /jobs/{id}/approve.
     job.status = "completed"
     job.claimed_by_agent = agent_kind
     job.validation_error = ""
     job.result = {
-        "applied_directly": True,
-        "verified": True,
-        "applied_revision": int(getattr(doc, "revision", 1) or 1),
-        "manifest_version": getattr(doc, "manifest_version", None),
+        "applied_directly": False,
+        "arithmetic_verified": arithmetic_ok,
+        "verified": False,
+        "teacher_approved": False,
+        "needs_teacher_review": True,
+        "verification_status": "arithmetic_only" if arithmetic_ok else "unverified",
+        "verify_expr": verify_expr,
+        "base_revision": cur_rev,
+        "candidate_item": new_item,
         "family_id": new_item["family_id"],
         "sandbox_checks": checks,
-        "item_preview": {"stem": stem, "choices": new_item["choices"], "key": final_key, "solution": solution},
+        "item_preview": {
+            "stem": stem,
+            "choices": new_item["choices"],
+            "key": final_key,
+            "solution": solution,
+            "verify_expr": verify_expr,
+        },
+        "review_notice": (
+            "算式求值自洽，但尚未核对题干建模关系；请教师审阅题干、算式与答案后点击「核准并应用」写入试卷。"
+            if arithmetic_ok
+            else "未通过独立算式校验，请教师人工审校题干、解法与答案后再决定是否应用。"
+        ),
     }
     job.completed_at = utcnow()
+    db.commit()
+    db.refresh(job)
+    return {
+        "job": serialize_job(job),
+        "paper": summary(doc, "teacher"),
+        "candidate_item": new_item,
+    }
+
+
+def approve_and_apply_variant_job(
+    db: Session,
+    job: AgentJob,
+    *,
+    tenant: Tenant,
+    member: TenantMembership,
+    expected_revision: int | None = None,
+) -> dict[str, Any]:
+    """Explicit teacher-only approval gate: review an Agent variant candidate and atomically apply it."""
+    from app.api.papers import _commit_with_revision, summary
+    from app.services.audit import record_audit
+
+    if job.job_type != "ai_variant":
+        raise HTTPException(422, "仅变式出题任务支持核准入卷")
+    if job.status != "completed" or not isinstance(job.result, dict):
+        raise HTTPException(409, "该任务尚未提交可核准的候选题目")
+    if job.result.get("applied_directly") and job.result.get("teacher_approved"):
+        raise HTTPException(409, "该候选题目已经核准并应用到试卷")
+
+    cand = job.result.get("candidate_item")
+    if not isinstance(cand, dict) or not cand.get("stem"):
+        raise HTTPException(422, "任务结果中缺少可应用的候选题目")
+
+    doc: Paper | PaperDraft | None = None
+    if job.resource_kind == "draft":
+        doc = db.get(PaperDraft, job.resource_id)
+        if not doc or doc.exam.tenant_id != tenant.id or doc.exam.created_by != member.user_id:
+            raise HTTPException(404, "目标试卷草稿不存在或无权修改")
+    elif job.resource_kind == "paper":
+        doc = db.get(Paper, job.resource_id)
+        if not doc or doc.exam.tenant_id != tenant.id:
+            raise HTTPException(404, "目标试卷不存在或无权修改")
+        if db.query(Student.id).filter(Student.id == doc.student_id, allowed(db, member, doc.exam.subject)).first() is None:
+            raise HTTPException(403, "无权修改该学生的试卷")
+        if doc.submission_id:
+            raise HTTPException(409, "目标练习已提交，禁止修改")
+    else:
+        raise HTTPException(422, "该任务未绑定具体草稿或试卷，无法直接入卷")
+
+    items = list(doc.items or [])
+    idx = int(job.slot_index if job.slot_index is not None else -1)
+    if idx < 0 or idx >= len(items):
+        raise HTTPException(422, "题位索引越界")
+
+    other_fams = {
+        stem_family(str(it.get("stem") or ""))
+        for i, it in enumerate(items)
+        if i != idx and it.get("stem")
+    }
+    if stem_family(str(cand.get("stem") or "")) in other_fams:
+        raise HTTPException(409, "本卷其他题位已包含相同问法，无法应用该候选")
+
+    approved_item = dict(cand)
+    approved_item["slot_id"] = items[idx].get("slot_id") or approved_item.get("slot_id") or f"s{idx + 1}"
+    approved_item["verified"] = True
+    approved_item["teacher_approved"] = True
+    approved_item["needs_teacher_review"] = False
+    approved_item["verification_status"] = "teacher_approved"
+    approved_item["approved_by"] = member.user_id
+    approved_item["approved_at"] = utcnow().isoformat()
+
+    cur_rev = int(getattr(doc, "revision", 1) or 1)
+    eff_rev = expected_revision if expected_revision is not None else (
+        int(job.result["base_revision"]) if job.result.get("base_revision") is not None else cur_rev
+    )
+    items[idx] = approved_item
+    _commit_with_revision(db, doc, items, eff_rev, commit=False)
+
+    new_result = dict(job.result)
+    new_result.update(
+        {
+            "applied_directly": True,
+            "verified": True,
+            "teacher_approved": True,
+            "needs_teacher_review": False,
+            "verification_status": "teacher_approved",
+            "approved_by": member.user_id,
+            "approved_at": approved_item["approved_at"],
+            "applied_revision": int(getattr(doc, "revision", 1) or 1),
+            "manifest_version": getattr(doc, "manifest_version", None),
+            "candidate_item": approved_item,
+        }
+    )
+    job.result = new_result
+    job.updated_at = utcnow()
+    record_audit(
+        db,
+        tenant.id,
+        member.user_id,
+        "agent_variant.teacher_approve",
+        job.resource_kind,
+        job.resource_id or 0,
+        {
+            "job_id": job.id,
+            "slot_index": idx,
+            "arithmetic_verified": bool(new_result.get("arithmetic_verified")),
+            "verify_expr": str(new_result.get("verify_expr") or ""),
+            "applied_revision": new_result["applied_revision"],
+        },
+    )
     db.commit()
     db.refresh(doc)
     db.refresh(job)
@@ -1647,39 +2027,78 @@ def verify_and_apply_step_check_job(
         raise HTTPException(422, "请提供逐条采分点核对结果 hits")
 
     ratios = {"hit": 1.0, "partial": 0.5, "miss": 0.0}
-    rubric = (job.payload or {}).get("rubric") or []
-    clean_hits = []
+    rubric = [r for r in ((job.payload or {}).get("rubric") or []) if isinstance(r, dict)]
+    if rubric and len(raw_hits) != len(rubric):
+        raise HTTPException(
+            422,
+            f"采分点核对条数（{len(raw_hits)}）与服务端标准采分点数（{len(rubric)}）不一致，请逐条核对完整",
+        )
+
+    clean_hits: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+    rubric_has_unique_names = bool(rubric) and len({str(r.get("name") or "").strip() for r in rubric}) == len(rubric)
     earned = 0.0
     max_pts = 0.0
+    has_pending = False
+
     for idx_h, h in enumerate(raw_hits):
+        if not isinstance(h, dict):
+            raise HTTPException(422, f"第 {idx_h + 1} 条采分点格式不合法")
         st = str(h.get("status") or "pending")
         if st not in ("hit", "partial", "miss", "pending"):
             raise HTTPException(422, f"第 {idx_h + 1} 条采分点状态不合法：{st}")
-        pts = float(h.get("points") if h.get("points") is not None else (rubric[idx_h].get("points", 2) if idx_h < len(rubric) else 2))
-        name = str(h.get("name") or (rubric[idx_h].get("name") if idx_h < len(rubric) else f"步骤{idx_h + 1}"))
+        if rubric:
+            expected_name = str(rubric[idx_h].get("name") or f"步骤 {idx_h + 1}").strip()
+            submitted_name = str(h.get("name") or "").strip()
+            if submitted_name and rubric_has_unique_names and submitted_name != expected_name:
+                raise HTTPException(
+                    422,
+                    f"第 {idx_h + 1} 条采分点名称与服务端标准不一致（收到：{submitted_name[:40]}）",
+                )
+            if rubric_has_unique_names:
+                if expected_name in seen_names:
+                    raise HTTPException(422, f"采分点存在重复条目：{expected_name[:40]}")
+                seen_names.add(expected_name)
+            # ALWAYS take step score & name from server-side rubric, never trust arbitrary client max points
+            pts = float(rubric[idx_h].get("points", 2))
+            name = expected_name
+        else:
+            name = str(h.get("name") or f"步骤 {idx_h + 1}").strip()
+            if name in seen_names:
+                raise HTTPException(422, f"采分点存在重复条目：{name[:40]}")
+            seen_names.add(name)
+            pts = float(h.get("points") if h.get("points") is not None else 2)
+            if pts <= 0 or pts > 100:
+                raise HTTPException(422, f"第 {idx_h + 1} 条采分点分值越界")
+
         max_pts += pts
         if st in ratios:
             earned += pts * ratios[st]
-        clean_hits.append({
-            "name": name,
-            "points": pts,
-            "status": st,
-            "evidence": str(h.get("evidence") or "Agent 已核对"),
-        })
+        else:
+            has_pending = True
+        clean_hits.append(
+            {
+                "name": name,
+                "points": pts,
+                "status": st,
+                "evidence": str(h.get("evidence") or "Agent 已核对"),
+            }
+        )
 
     # Clean up temporary step-check photo once verified
     cleanup_step_check_file(job)
 
+    auto_graded = not has_pending and len(clean_hits) > 0
     job.status = "completed"
     job.claimed_by_agent = agent_kind
     job.validation_error = ""
     job.result = {
         "student_steps_summary": str(result_data.get("student_steps_summary") or "已完成手写解题步骤核对"),
-        "earned_score": round(earned, 1),
+        "earned_score": round(earned, 1) if auto_graded else None,
         "max_score": round(max_pts, 1),
         "hits": clean_hits,
         "coaching_tip": str(result_data.get("coaching_tip") or "对照采分点补全漏写步骤后再复练。"),
-        "auto_graded": True,
+        "auto_graded": auto_graded,
         "provider": f"agent:{agent_kind}",
     }
     job.completed_at = utcnow()

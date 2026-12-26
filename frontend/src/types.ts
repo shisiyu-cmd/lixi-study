@@ -169,6 +169,10 @@ export interface SubmissionDetail {
   raw_images: string[]
   total_obtained: number
   total_max: number
+  parsed_max?: number
+  exam_total_max?: number
+  score_gap?: number
+  has_score_gap?: boolean
   ai_summary?: string | null
   parser_provider?: string | null
   created_at: string
@@ -196,6 +200,8 @@ export interface SubmissionListItem {
   status: string
   total_obtained: number
   total_max: number
+  parsed_max?: number
+  has_score_gap?: boolean
   question_count: number
   low_confidence_count: number
   created_at: string

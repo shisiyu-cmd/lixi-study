@@ -55,11 +55,15 @@ def _build_user_profile(db: Session, user: User) -> UserProfile:
         tenants=tenants,
     )
 
-def question_totals(sub: ExamSubmission):
+def question_totals(sub: ExamSubmission) -> tuple[float, float]:
+    """Return ``(total_obtained, effective_total_max)`` without shrinking declared ``sub.total_max`` on partial scans."""
     if not sub.questions:
-        return sub.total_obtained, sub.total_max
-    return (round(sum(q.obtained_score for q in sub.questions), 2),
-            round(sum(q.max_score for q in sub.questions), 2))
+        return round(float(sub.total_obtained or 0.0), 2), round(float(sub.total_max or 0.0), 2)
+    earned = round(sum(q.obtained_score for q in sub.questions), 2)
+    parsed_max = round(sum(q.max_score for q in sub.questions), 2)
+    stored_max = round(float(sub.total_max or 0.0), 2)
+    effective_max = stored_max if stored_max > 0 else parsed_max
+    return earned, effective_max
 
 
 def _serialize_submission(sub: ExamSubmission) -> SubmissionOut:
@@ -128,6 +132,10 @@ def _serialize_submission(sub: ExamSubmission) -> SubmissionOut:
         total_max=sub.total_max,
     )
     earned, maximum = question_totals(sub)
+    parsed_max = round(sum(q.max_score for q in sub.questions), 2) if sub.questions else 0.0
+    exam_total_max = round(float(getattr(sub.exam, "total_score", 0.0) or maximum or parsed_max), 2)
+    score_gap = round(maximum - parsed_max, 2) if sub.questions else 0.0
+    has_score_gap = bool(sub.questions) and maximum > 0 and abs(maximum - parsed_max) > 0.01
     return SubmissionOut(
         id=sub.id,
         exam_id=sub.exam_id,
@@ -142,6 +150,10 @@ def _serialize_submission(sub: ExamSubmission) -> SubmissionOut:
         raw_images=sub.raw_images or [],
         total_obtained=earned,
         total_max=maximum,
+        parsed_max=parsed_max,
+        exam_total_max=exam_total_max,
+        score_gap=score_gap,
+        has_score_gap=has_score_gap,
         ai_summary=sub.ai_summary,
         parser_provider=sub.parser_provider,
         created_at=sub.created_at,

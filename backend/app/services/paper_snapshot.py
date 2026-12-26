@@ -45,6 +45,61 @@ def ensure_item_identities(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def items_need_identity_normalization(items: list[dict[str, Any]] | None) -> bool:
+    """Return True if any item is missing a slot_id/family_id or shares a duplicate slot_id."""
+    if not isinstance(items, list) or not items:
+        return False
+    seen: set[str] = set()
+    for raw in items:
+        if not isinstance(raw, dict):
+            return True
+        sid = str(raw.get("slot_id") or "").strip()
+        if not sid or sid in seen:
+            return True
+        seen.add(sid)
+        if not str(raw.get("family_id") or "").strip():
+            return True
+    return False
+
+
+def normalize_open_paper_identities(bind) -> int:
+    """Idempotently normalize missing/duplicate slot_id, family_id, and manifest_version
+    ONLY on open PaperDrafts and unsubmitted Papers (submission_id IS NULL).
+
+    NEVER mutates already-submitted historical Paper snapshots.
+    """
+    from sqlalchemy import inspect as sa_inspect
+    from sqlalchemy.orm import Session as _Session
+
+    tables = set(sa_inspect(bind).get_table_names())
+    if "teacher_paper_drafts" not in tables and "generated_papers" not in tables:
+        return 0
+    updated = 0
+    with _Session(bind) as db:
+        if "teacher_paper_drafts" in tables:
+            drafts = db.query(PaperDraft).options(joinedload(PaperDraft.exam)).all()
+            for d in drafts:
+                raw_items = list(d.items or [])
+                if items_need_identity_normalization(raw_items) or not d.manifest_version:
+                    stamp_paper_manifest(d)
+                    updated += 1
+        if "generated_papers" in tables:
+            open_papers = (
+                db.query(Paper)
+                .options(joinedload(Paper.exam))
+                .filter(Paper.submission_id.is_(None))
+                .all()
+            )
+            for p in open_papers:
+                raw_items = list(p.items or [])
+                if items_need_identity_normalization(raw_items) or not p.manifest_version:
+                    stamp_paper_manifest(p)
+                    updated += 1
+        if updated:
+            db.commit()
+    return updated
+
+
 def compute_manifest_version(
     items: list[dict[str, Any]],
     *,

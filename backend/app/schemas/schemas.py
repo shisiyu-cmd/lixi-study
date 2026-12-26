@@ -180,6 +180,22 @@ class SubmissionReviewRequest(BaseModel):
     # Optional partial-confirm scope used by the cross-student question review desk:
     # only these question ids become teacher_verified while other scores are saved as-is.
     confirm_question_ids: list[int] | None = None
+    # Explicit audited full-score adjustment when a partial scan missed questions and teacher confirms the new total_max.
+    confirm_total_max_adjustment: bool = False
+    adjusted_total_max: float | None = Field(default=None, gt=0, le=10000)
+    adjustment_reason: str | None = Field(default=None, max_length=300)
+
+
+class AddMissingQuestionRequest(BaseModel):
+    question_no: str = Field(min_length=1, max_length=30)
+    question_type: str = Field(default="calculation", max_length=30)
+    stem_latex: str = Field(min_length=2, max_length=3000)
+    student_answer_summary: str = Field(default="见原卷", max_length=1000)
+    max_score: float = Field(gt=0, le=1000)
+    obtained_score: float = Field(ge=0, le=1000)
+    error_type: str | None = Field(default=None, max_length=80)
+    ai_analysis: str | None = Field(default=None, max_length=2000)
+    knowledge_node_ids: list[int] = []
 
 
 class SubmissionOut(BaseModel):
@@ -196,6 +212,10 @@ class SubmissionOut(BaseModel):
     raw_images: list[str]
     total_obtained: float
     total_max: float
+    parsed_max: float = 0.0
+    exam_total_max: float = 0.0
+    score_gap: float = 0.0
+    has_score_gap: bool = False
     ai_summary: str | None = None
     parser_provider: str | None = None
     created_at: datetime
@@ -217,6 +237,8 @@ class SubmissionListItem(BaseModel):
     status: str
     total_obtained: float
     total_max: float
+    parsed_max: float = 0.0
+    has_score_gap: bool = False
     question_count: int = 0
     low_confidence_count: int = 0
     created_at: datetime

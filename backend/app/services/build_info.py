@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import Any
 
 PRODUCT_NAME = "理析学情"
-PRODUCT_VERSION = "1.1.8"
-SCHEMA_VERSION = 6
+PRODUCT_VERSION = "1.1.9"
+SCHEMA_VERSION = 7
 COMPATIBLE_APP_MIN = "1.1.0"
 
 DEFAULT_FEATURES: dict[str, bool] = {

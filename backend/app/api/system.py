@@ -127,7 +127,9 @@ def test_vision(
     ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
 ):
     tenant, _ = owner(ctx)
-    if not force_api and payload is None and has_active_agent_route(db, tenant):
+    if not force_api and payload is None and (
+        tenant.ai_execution_mode == "agent_only" or has_active_agent_route(db, tenant)
+    ):
         pref_id, pref_name, mode = selected_agent_info(tenant)
         vis_id, vis_name = resolve_agent_for_job_type(tenant, "grade_submission")
         rea_id, rea_name = resolve_agent_for_job_type(tenant, "ai_variant")

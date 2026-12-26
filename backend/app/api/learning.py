@@ -266,6 +266,13 @@ def assign(payload: Assign, ctx=Depends(owner), db: Session = Depends(get_db)):
     db.flush()
     if not db.query(Assignment).filter_by(teacher_id=teacher.id, tenant_id=ctx[0].id).first():
         mem.role = "parent"
+        from app.models.learning import AgentToken
+
+        db.query(AgentToken).filter(
+            AgentToken.tenant_id == ctx[0].id,
+            AgentToken.user_id == teacher.id,
+            AgentToken.revoked.is_(False),
+        ).update({"revoked": True}, synchronize_session=False)
     from app.services.audit import record_audit
 
     record_audit(

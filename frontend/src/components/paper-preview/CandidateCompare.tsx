@@ -69,6 +69,11 @@ export function CandidateCompare({
           {data?.current && (
             <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
               当前：{data.current.code} {data.current.name} · {data.current.focus} · {data.current.points}分
+              {data.current.tier_mismatch_note && (
+                <span className="ml-1.5 text-amber-800 font-medium">
+                  （{data.current.tier_mismatch_note}）
+                </span>
+              )}
             </div>
           )}
         </div>

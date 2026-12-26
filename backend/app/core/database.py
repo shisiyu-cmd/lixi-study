@@ -28,6 +28,13 @@ def ensure_schema_migrations(bind) -> None:
                 if name not in existing:
                     eff_ddl = resolve_column_ddl(table, name, ddl, dialect_name)
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {eff_ddl}"))
+    try:
+        from app.services.paper_snapshot import normalize_open_paper_identities
+
+        normalize_open_paper_identities(bind)
+    except Exception:
+        # Never block schema startup if optional tables are not yet created in partial unit tests
+        pass
 
 
 def _build_engine(database_url: str):

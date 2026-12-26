@@ -50,6 +50,7 @@ from app.schemas.schemas import SubjectType
 from app.services.agent_bridge import (
     build_agent_prompt_for_job,
     enqueue_agent_job,
+    ensure_agent_route_claimable,
     has_active_agent_route,
     resolve_agent_for_job_type,
     serialize_job,
@@ -343,8 +344,11 @@ def batch_free_photo_upload(
         round(float(total_score), 1), model or settings.VISION_MODEL, fingerprint,
     ]).encode()).hexdigest()[:32]
     bind = db.get_bind()
-    use_agent_batch = (not demo_mode) and has_active_agent_route(
-        db, tenant, job_type="grade_submission", subject=subject
+    use_agent_batch = (not demo_mode) and bool(sid_list) and all(
+        ensure_agent_route_claimable(
+            db, tenant, job_type="grade_submission", subject=subject, student_id=st_id
+        )
+        for st_id in sid_list
     )
     pref_agent_batch, pref_name_batch = resolve_agent_for_job_type(tenant, "grade_submission")
 
@@ -609,8 +613,8 @@ async def grade_essay_step_photo(
     from app.services.ai_providers import resolve_provider_runtime
 
     tenant = db.get(Tenant, paper.student.tenant_id)
-    if tenant is not None and photo and has_active_agent_route(
-        db, tenant, job_type="step_check", subject=paper.exam.subject
+    if tenant is not None and photo and ensure_agent_route_claimable(
+        db, tenant, job_type="step_check", subject=paper.exam.subject, student_id=paper.student_id
     ):
         pref_agent, pref_name = resolve_agent_for_job_type(tenant, "step_check")
         settings = get_settings()
@@ -635,6 +639,7 @@ async def grade_essay_step_photo(
                 "stem": item.get("stem", ""),
                 "solution": item.get("solution", ""),
                 "rubric": rubric,
+                "scaffolding_hints": list(item.get("scaffolding_hints") or []),
                 "step_image_url": rel_url,
                 "local_image_path": str(saved_step),
             },
@@ -723,7 +728,9 @@ async def grade_essay_step_photo(
                         "evidence": str(matched["evidence"]),
                     }
                 )
-            return {
+            from app.services.agent_bridge import sanitize_step_check_for_audience
+
+            raw_vlm_result = {
                 "provider": f"vlm-rubric:{resolved_model}",
                 "auto_graded": True,
                 "student_steps_summary": str(parsed.get("student_steps_summary", "已读取手写步骤")),
@@ -732,28 +739,41 @@ async def grade_essay_step_photo(
                 "max_score": round(max_pts, 1),
                 "coaching_tip": str(parsed.get("coaching_tip", "对照采分点补全漏写公式后可再次自测。")),
             }
+            return sanitize_step_check_for_audience(
+                raw_vlm_result,
+                rubric,
+                reveal_solution=reveal_solution,
+                scaffolding_hints=list(item.get("scaffolding_hints") or []),
+            )
         except Exception:
             pass
 
-    # Honest offline/fallback mode: preserve rubric structure for self-checking without fabricating fake scores
-    fallback_hits = [
-        {
-            "name": (r.get("name", f"步骤{i+1}") if reveal_solution else f"步骤 {i+1}"),
-            "points": float(r.get("points", 2)),
-            "status": "pending",
-            "evidence": "未取得完整评分依据，请对照解析自查该采分点" if reveal_solution else "交卷后可对照标准采分点逐条核对",
-        }
-        for i, r in enumerate(rubric)
-    ]
-    return {
+    # Honest offline/fallback mode: preserve rubric structure via the same unified audience sanitizer
+    from app.services.agent_bridge import sanitize_step_check_for_audience
+
+    raw_fallback = {
         "provider": "local-rubric-selfcheck",
         "auto_graded": False,
         "student_steps_summary": "未取得完整的视觉评分结果，请人工核对。本机未保留自测照片。",
-        "hits": fallback_hits,
+        "hits": [
+            {
+                "name": r.get("name", f"步骤{i+1}"),
+                "points": float(r.get("points", 2)),
+                "status": "pending",
+                "evidence": "未取得完整评分依据，请对照解析自查该采分点",
+            }
+            for i, r in enumerate(rubric)
+        ],
         "earned_score": None,
         "max_score": round(max_pts, 1),
         "coaching_tip": "请逐条核对主方程、代入数据与单位换算。",
     }
+    return sanitize_step_check_for_audience(
+        raw_fallback,
+        rubric,
+        reveal_solution=reveal_solution,
+        scaffolding_hints=list(item.get("scaffolding_hints") or []),
+    )
 
 
 @router.get("/papers/{pid}/step-check-jobs/{job_id}")
@@ -838,8 +858,8 @@ async def upload_submission_stream(
     node_code_to_id = {n.code: n.id for n in kg_nodes}
     tenant_base = tenant.vision_base_url if tenant else None
     tenant_model = tenant.vision_model if tenant else None
-    use_agent_stream = (not demo_mode) and has_active_agent_route(
-        db, tenant, job_type="grade_submission", subject=subject
+    use_agent_stream = (not demo_mode) and ensure_agent_route_claimable(
+        db, tenant, job_type="grade_submission", subject=subject, student_id=student.id
     )
     pref_agent_stream, pref_name_stream = resolve_agent_for_job_type(tenant, "grade_submission")
 

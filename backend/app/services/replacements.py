@@ -18,6 +18,7 @@ from app.api.paper_helpers import _tier_band
 from app.models.entities import KnowledgeNode, Tenant
 from app.models.learning import Paper, PaperDraft, TeacherQuestionBankItem
 from app.services.diagrams import build_question_figure, resolve_figure_spec
+from app.services.paper_snapshot import ensure_item_identities
 from app.services.question_catalog import describe_question_focus, family_id_of, source_label_of
 from app.services.variants import (
     _format_innovation_entry,
@@ -490,7 +491,8 @@ def preview_candidates(
     if expected_revision is not None and expected_revision != cur_rev:
         raise HTTPException(409, "试卷版本已更新，请重新加载后再预览候选。")
 
-    items = list(p.items or [])
+    raw_items = list(p.items or [])
+    items = ensure_item_identities(raw_items)
     idx = resolve_item_index(items, item_ref)
     old = dict(items[idx])
     node = db.get(KnowledgeNode, old.get("node"))
@@ -499,9 +501,9 @@ def preview_candidates(
     if node.subject != p.exam.subject or node.stage != p.exam.stage:
         raise HTTPException(422, "题目学科或学段不一致")
 
-    default_tier = str(old.get("tier") or "medium")
-    if old.get("question_kind") in ("essay_multi_part", "experiment", "multi_choice") and old.get("template_tier") in ("basic", "medium", "hard"):
-        default_tier = str(old["template_tier"])
+    plan_tier = str(old.get("tier") or "medium")
+    tmpl_tier = str(old.get("template_tier") or "") if old.get("template_tier") in ("basic", "medium", "hard") else ""
+    default_tier = tmpl_tier or plan_tier
     requested_tier = tier or default_tier
     if requested_tier not in ("basic", "medium", "hard"):
         requested_tier = "medium"
@@ -510,6 +512,22 @@ def preview_candidates(
     paper_stem_keys = {stem_family(s) for s in paper_stems}
     history = old.get("_recent_families")
     recent = [k for k in history[-4:] if isinstance(k, str) and len(k) == 64] if isinstance(history, list) else []
+    raw_snaps = old.get("_recent_snapshots")
+    restorable_snaps: list[dict[str, Any]] = []
+    if isinstance(raw_snaps, list):
+        seen_snap_fams: set[str] = set()
+        for snap in reversed(raw_snaps[-3:]):
+            if not isinstance(snap, dict) or not snap.get("stem"):
+                continue
+            if snap.get("node") != old.get("node"):
+                continue
+            sf = stem_family(str(snap["stem"]))
+            if sf in paper_stem_keys or sf in seen_snap_fams:
+                continue
+            if not _is_replacement_compatible(snap, old, paper_stem_keys):
+                continue
+            seen_snap_fams.add(sf)
+            restorable_snaps.append(_prepare_candidate_item(dict(snap), old, node, mode="same_node"))
 
     resource_kind = "draft" if isinstance(p, PaperDraft) else "paper"
     resource_id = p.exam_id if isinstance(p, PaperDraft) else p.id
@@ -545,7 +563,14 @@ def preview_candidates(
             tenant = db.get(Tenant, p.exam.tenant_id)
             if tenant is not None and (
                 tenant.ai_execution_mode == "agent_only"
-                or has_active_agent_route(db, tenant, job_type="ai_variant", subject=node.subject)
+                or has_active_agent_route(
+                    db,
+                    tenant,
+                    job_type="ai_variant",
+                    subject=node.subject,
+                    draft_owner_id=(p.exam.created_by if isinstance(p, PaperDraft) else None),
+                    student_id=(p.student_id if isinstance(p, Paper) else None),
+                )
             ):
                 reason_code = "agent_only_mode" if tenant.ai_execution_mode == "agent_only" else "agent_routed"
                 message = "当前已启用 Agent 路由（免 API Key），请使用「请 Agent 生成变式」通过所选 Agent 协作完成，已阻止传统云端 API 调用。"
@@ -598,7 +623,20 @@ def preview_candidates(
             include_open_bank=include_open_bank,
             prefer_families=recent if allow_seen else None,
         )
-        if not candidates_raw and not allow_seen and recent:
+        if allow_seen and restorable_snaps:
+            # Guarantee teachers can ALWAYS restore the exact previously replaced original item
+            # (exact family_id, sub_questions, and figure_spec), taking precedence over re-sampled draws.
+            snap_items = [{**s, "_is_restore_snapshot": True} for s in restorable_snaps]
+            snap_stem_fams = {stem_family(str(s.get("stem") or "")) for s in snap_items}
+            snap_fids = {family_id_of(s) for s in snap_items}
+            remaining = [
+                c
+                for c in candidates_raw
+                if stem_family(str(c.get("stem") or "")) not in snap_stem_fams
+                and family_id_of(c) not in snap_fids
+            ]
+            candidates_raw = (snap_items + remaining)[:limit]
+        if not candidates_raw and not allow_seen and (recent or restorable_snaps):
             seen_cands, _ = _collect_same_node_candidates(
                 db,
                 p,
@@ -611,7 +649,9 @@ def preview_candidates(
                 allow_cross_tier=allow_cross_tier,
                 include_open_bank=include_open_bank,
             )
-            seen_available_count = len(seen_cands)
+            seen_fams_all = {stem_family(str(c.get("stem") or "")) for c in seen_cands}
+            seen_fams_all |= {stem_family(str(s.get("stem") or "")) for s in restorable_snaps}
+            seen_available_count = len(seen_fams_all)
         if not candidates_raw:
             qk_cn = {
                 "multi_choice": "多选题",
@@ -620,12 +660,20 @@ def preview_candidates(
                 "single_choice": "单选题",
                 "blank": "填空题",
             }.get(str(old.get("question_kind") or ""), "同题型题目")
+            tier_cn = {"basic": "基础", "medium": "中档", "hard": "压轴"}.get(requested_tier, requested_tier)
+            tmpl_cn = {"basic": "基础", "medium": "中档", "hard": "压轴"}.get(tmpl_tier, "")
             if seen_available_count > 0:
                 reason_code = "only_seen_remaining"
-                message = f"这个考点本轮未看过的新问法已用完（有 {seen_available_count} 道之前换过的题可回看）。原题已保留。"
+                message = f"这个考点本轮未看过的新问法已用完（有 {seen_available_count} 道之前换过的题可回看还原）。原题已保留。"
             elif cross_tier_available_count > 0 and not allow_cross_tier:
                 reason_code = "only_cross_tier_remaining"
-                message = f"该考点在当前难度档暂无另一道 {int(old.get('points') or 5)} 分{qk_cn}（其他难度档有 {cross_tier_available_count} 道，可主动放宽难度查看）。原题已保留。"
+                if tmpl_tier and tmpl_tier != requested_tier:
+                    message = (
+                        f"该考点在「{tier_cn}」档暂无另一道 {int(old.get('points') or 5)} 分{qk_cn}"
+                        f"（当前母题实际为「{tmpl_cn}」档，其他难度档有 {cross_tier_available_count} 道，可主动放宽难度查看）。原题已保留。"
+                    )
+                else:
+                    message = f"该考点在当前难度档暂无另一道 {int(old.get('points') or 5)} 分{qk_cn}（其他难度档有 {cross_tier_available_count} 道，可主动放宽难度查看）。原题已保留。"
             else:
                 reason_code = "no_candidate"
                 message = f"这个考点暂时没有另一道 {int(old.get('points') or 5)} 分{qk_cn}。原题已保留，可补充校本题库或换同模块其他考点。"
@@ -637,12 +685,15 @@ def preview_candidates(
     with _LOCK:
         _prune_locked(now)
         for cand_item in candidates_raw:
+            is_restore = bool(cand_item.pop("_is_restore_snapshot", False))
             cid = "cand_" + secrets.token_urlsafe(12)
-            actual_tier = str(cand_item.get("tier") or requested_tier)
+            actual_tier = str(cand_item.get("template_tier") or cand_item.get("tier") or requested_tier)
             cand_focus = describe_question_focus(cand_item)
             cand_fid = family_id_of(cand_item)
-            reused = stem_family(cand_item["stem"]) in recent
-            if mode == "renumber":
+            reused = is_restore or stem_family(cand_item["stem"]) in recent
+            if is_restore:
+                diff_txt = f"还原此前替换掉的原题（{cand_focus}）"
+            elif mode == "renumber":
                 diff_txt = "同一问法，更换参数数据并重算答案与解析"
             elif mode == "same_module":
                 diff_txt = f"同模块换考点：{node.code} {node.name} → {cand_item.get('code')} {cand_item.get('name')}"
@@ -686,6 +737,12 @@ def preview_candidates(
                 }
             )
 
+    tier_mismatch_note = None
+    if tmpl_tier and tmpl_tier != plan_tier:
+        plan_cn = {"basic": "基础", "medium": "中档", "hard": "压轴"}.get(plan_tier, plan_tier)
+        tmpl_cn = {"basic": "基础", "medium": "中档", "hard": "压轴"}.get(tmpl_tier, tmpl_tier)
+        tier_mismatch_note = f"目标难度为「{plan_cn}」，当前实际母题为「{tmpl_cn}」"
+
     return {
         "resource": f"{'paper-drafts' if resource_kind == 'draft' else 'papers'}/{resource_id}",
         "slot_index": idx,
@@ -698,7 +755,10 @@ def preview_candidates(
             "module": node.module,
             "family_id": old_fid,
             "focus": old_focus,
-            "tier": str(old.get("tier") or "medium"),
+            "tier": plan_tier,
+            "template_tier": tmpl_tier or plan_tier,
+            "effective_tier": requested_tier,
+            "tier_mismatch_note": tier_mismatch_note,
             "points": int(old.get("points") or 5),
             "question_kind": old.get("question_kind") or ("single_choice" if old.get("choices") else "blank"),
         },
@@ -753,7 +813,7 @@ def apply_candidate(
     ):
         raise HTTPException(403, "无权应用该候选，请重新获取当前试卷的候选。")
 
-    items = list(p.items or [])
+    items = ensure_item_identities(list(p.items or []))
     idx = resolve_item_index(items, item_ref)
     if idx != stored.slot_index:
         raise HTTPException(409, "题位顺序已变动，请重新预览候选。")
@@ -778,10 +838,30 @@ def apply_candidate(
     if stored.mode != "same_module":
         history = old.get("_recent_families")
         recent = [k for k in history[-4:] if isinstance(k, str) and len(k) == 64] if isinstance(history, list) else []
+        old_snaps = [
+            s for s in (old.get("_recent_snapshots") or [])
+            if isinstance(s, dict) and s.get("stem")
+        ]
         if stored.mode != "renumber" and old.get("stem"):
-            recent.append(stem_family(str(old["stem"])))
+            old_sf = stem_family(str(old["stem"]))
+            recent.append(old_sf)
+            clean_old_snap = {
+                k: v for k, v in old.items()
+                if k not in ("_recent_families", "_recent_snapshots")
+            }
+            old_snaps = [
+                s for s in old_snaps
+                if stem_family(str(s["stem"])) != old_sf
+            ]
+            old_snaps.append(clean_old_snap)
         if recent:
             new_item["_recent_families"] = recent[-4:]
+        if old_snaps:
+            # Drop snapshot matching the newly applied item itself
+            new_sf = stem_family(str(new_item.get("stem") or ""))
+            kept_snaps = [s for s in old_snaps if stem_family(str(s["stem"])) != new_sf][-3:]
+            if kept_snaps:
+                new_item["_recent_snapshots"] = kept_snaps
 
     items[idx] = new_item
     _commit_with_revision(db, p, items, expected_revision)

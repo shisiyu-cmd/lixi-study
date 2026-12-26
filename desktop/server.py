@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import json
 import os
 import secrets
 import socket
@@ -75,6 +76,47 @@ def _pending_upgrade_reasons(conn: sqlite3.Connection) -> list[str]:
     journal = conn.execute("PRAGMA journal_mode").fetchone()
     if not journal or str(journal[0]).lower() != "wal":
         reasons.append("journal:wal")
+    # Detect open drafts / unsubmitted papers whose items need slot_id / manifest_version normalization
+    def _needs_slot_norm(raw_json: str | None, mv: str | None) -> bool:
+        if not mv:
+            return True
+        if not raw_json:
+            return False
+        try:
+            arr = json.loads(raw_json)
+        except Exception:
+            return False
+        if not isinstance(arr, list) or not arr:
+            return False
+        seen: set[str] = set()
+        for it in arr:
+            if not isinstance(it, dict):
+                return True
+            sid = str(it.get("slot_id") or "").strip()
+            if not sid or sid in seen or not str(it.get("family_id") or "").strip():
+                return True
+            seen.add(sid)
+        return False
+
+    try:
+        if "teacher_paper_drafts" in tables:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(teacher_paper_drafts)")}
+            if {"items", "manifest_version"} <= cols:
+                for raw_items, mv in conn.execute("SELECT items, manifest_version FROM teacher_paper_drafts"):
+                    if _needs_slot_norm(raw_items, mv):
+                        reasons.append("data:draft_slot_identities")
+                        break
+        if "generated_papers" in tables:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(generated_papers)")}
+            if {"items", "manifest_version", "submission_id"} <= cols:
+                for raw_items, mv in conn.execute(
+                    "SELECT items, manifest_version FROM generated_papers WHERE submission_id IS NULL"
+                ):
+                    if _needs_slot_norm(raw_items, mv):
+                        reasons.append("data:open_paper_slot_identities")
+                        break
+    except Exception:
+        pass
     return reasons
 
 

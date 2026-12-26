@@ -120,6 +120,7 @@ class Blueprint(BaseModel):
     use_ai_variants: bool = False
     use_teacher_bank: bool = True
     use_open_bank: bool = False
+    allow_unreviewed_dispatch: bool = False
     include_innovation: bool = False
     innovation_ratio: float = Field(default=0.0, ge=0.0, le=0.5)
     planned_slots: list[PlannedSlot] | None = None
@@ -1107,7 +1108,14 @@ def build_items(
         t_obj = db.get(Tenant, tenant_id) if tenant_id else None
         if t_obj is not None and (
             t_obj.ai_execution_mode == "agent_only"
-            or has_active_agent_route(db, t_obj, job_type="ai_variant", subject=b.subject)
+            or has_active_agent_route(
+                db,
+                t_obj,
+                job_type="ai_variant",
+                subject=b.subject,
+                draft_owner_id=created_by if not student_ids else None,
+                student_id=student_ids[0] if len(student_ids) == 1 else None,
+            )
         ):
             # When Agent routing or agent_only mode is active, never call cloud API Key during paper assembly.
             allow_ai = False
@@ -1383,8 +1391,74 @@ def create(
         papers.append(p)
     if papers and b.planned_slots:
         exam.total_score = sum(int(it.get("points", 5)) for it in papers[0].items)
+    if role == "teacher" and papers:
+        unreviewed_nums = sorted(
+            {
+                idx_u + 1
+                for p_u in papers
+                for idx_u, it_u in enumerate(p_u.items or [])
+                if bool(it_u.get("needs_teacher_review"))
+                or (str(it_u.get("provider") or "").startswith("agent:") and not bool(it_u.get("teacher_approved")))
+            }
+        )
+        if unreviewed_nums:
+            if not b.allow_unreviewed_dispatch:
+                db.rollback()
+                nums_text = "、".join(str(n) for n in unreviewed_nums[:12]) + (" 等" if len(unreviewed_nums) > 12 else "")
+                raise HTTPException(
+                    409,
+                    f"待派发试卷包含 {len(unreviewed_nums)} 道未经教师核对的外部/AI 题目（第 {nums_text} 题）；"
+                    "请先保存为草稿逐题核准，或在确认风险后勾选「带着待复核标记派发」（将记录审计日志，学生答卷仍强制进入待复核）。",
+                )
+            from app.services.audit import record_audit
+
+            record_audit(
+                db,
+                st.tenant_id,
+                user.id,
+                "paper.dispatch_with_unreviewed_items",
+                "exam",
+                exam.id,
+                {
+                    "unreviewed_count": len(unreviewed_nums),
+                    "unreviewed_question_numbers": unreviewed_nums,
+                    "paper_count": len(papers),
+                    "subject": b.subject,
+                },
+            )
     db.commit()
-    return [summary(p, role) for p in papers]
+    out_list = [summary(p, role) for p in papers]
+    if role == "teacher" and b.use_ai_variants and exam_tenant is not None and papers:
+        from app.services.agent_bridge import (
+            enqueue_batch_variant_jobs_for_doc,
+            has_active_agent_route,
+            serialize_job,
+        )
+
+        queued_total = 0
+        for p_item, out_item in zip(papers, out_list):
+            if has_active_agent_route(
+                db,
+                exam_tenant,
+                job_type="ai_variant",
+                subject=b.subject,
+                student_id=p_item.student_id,
+            ):
+                q_jobs = enqueue_batch_variant_jobs_for_doc(
+                    db, exam_tenant, p_item, created_by=user.id, max_jobs=3
+                )
+                queued_total += len(q_jobs)
+                out_item["queued_agent_jobs"] = [serialize_job(j) for j in q_jobs]
+                if q_jobs:
+                    out_item["ai_variant_notice"] = (
+                        f"已为前 {len(q_jobs)} 题自动派发 Agent 变式任务（经教师核准后才会更新卷面）。"
+                    )
+        if queued_total == 0 and exam_tenant.ai_execution_mode == "agent_only":
+            out_list[0]["ai_variant_notice"] = (
+                "当前为「仅用 Agent」模式，但暂无可认领本卷学生的在线可写 Agent 令牌；"
+                "已先生成本地原题（未调用云端 API）。"
+            )
+    return out_list
 
 
 @router.get("/papers")
@@ -2019,6 +2093,64 @@ def apply_paper_candidate(
     )
 
 
+def approve_item_review(
+    db: Session,
+    p: Paper | PaperDraft,
+    tenant_id: int,
+    actor_id: int,
+    item_ref: str | int,
+    expected_revision: int | None = None,
+) -> dict:
+    """Explicit teacher sign-off for an external/unreviewed item on an open draft or paper."""
+    from app.services.audit import record_audit
+    from app.services.paper_snapshot import ensure_item_identities
+    from app.services.replacements import resolve_item_index
+
+    if isinstance(p, Paper) and p.submission_id:
+        raise HTTPException(409, "这份练习已提交，禁止修改")
+    items = ensure_item_identities(list(p.items or []))
+    idx = resolve_item_index(items, item_ref)
+    target = dict(items[idx])
+    target["needs_teacher_review"] = False
+    target["teacher_approved"] = True
+    target["verified"] = True
+    target["approved_by"] = actor_id
+    items[idx] = target
+    _commit_with_revision(db, p, items, expected_revision, commit=False)
+    record_audit(
+        db,
+        tenant_id,
+        actor_id,
+        "paper.item_teacher_approve",
+        "draft" if isinstance(p, PaperDraft) else "paper",
+        p.exam_id if isinstance(p, PaperDraft) else p.id,
+        {
+            "slot_index": idx,
+            "slot_id": target.get("slot_id"),
+            "provider": target.get("provider"),
+            "revision": int(getattr(p, "revision", 1) or 1),
+        },
+    )
+    db.commit()
+    db.refresh(p)
+    return summary(p, "teacher")
+
+
+@router.post("/papers/{pid}/items/{item_ref}/approve-review")
+def approve_paper_item_review(
+    pid: int,
+    item_ref: str,
+    expected_revision: int | None = None,
+    user=Depends(get_current_user),
+    tid: int | None = tenant_header,
+    db: Session = Depends(get_db),
+):
+    p, role = access(db, user, tid, pid, write=True)
+    if role != "teacher":
+        raise HTTPException(403, "仅老师可核准题目")
+    return approve_item_review(db, p, p.exam.tenant_id, user.id, item_ref, expected_revision)
+
+
 @router.post("/papers/{pid}/items/{index}/replace")
 def replace_item(
     pid: int,
@@ -2505,11 +2637,17 @@ def grade(
     commit=True,
     hints_used=None,
     force_review_reason: str | None = None,
+    expected_revision: int | None = None,
+    expected_manifest_version: str | None = None,
 ):
     if len(answers) != len(p.items):
         raise HTTPException(422, "答案数量不符")
     manual = any(i.get("kind") == "manual" for i in p.items)
-    unreviewed_external = any(bool(i.get("needs_teacher_review")) for i in p.items)
+    unreviewed_external = any(
+        bool(i.get("needs_teacher_review"))
+        or (str(i.get("provider") or "").startswith("agent:") and not bool(i.get("teacher_approved")))
+        for i in p.items
+    )
     if p.submission_id:
         raise HTTPException(409, "这份练习已提交")
     if any(
@@ -2521,12 +2659,14 @@ def grade(
     scores = [round(total * i / len(answers), 2) for i in range(len(answers) + 1)]
     review_reasons: list[str] = []
     if unreviewed_external:
-        review_reasons.append("本卷含未经教师核对的外部题库题目，已转入待复核队列，确认后才计入正式掌握度。")
+        review_reasons.append("本卷含未经教师核准的外部/Agent 题目，已转入待复核队列，确认后才计入正式掌握度。")
     if force_review_reason:
         review_reasons.append(force_review_reason)
     needs_review_overall = bool(
         manual or unreviewed_external or force_review_reason or (confidence and min(confidence) < 0.8)
     )
+    lock_rev = expected_revision if expected_revision is not None else int(getattr(p, "revision", 1) or 1)
+    lock_mv = expected_manifest_version if expected_manifest_version is not None else getattr(p, "manifest_version", None)
     sub = ExamSubmission(
         tenant_id=p.exam.tenant_id,
         exam_id=p.exam_id,
@@ -2542,9 +2682,22 @@ def grade(
     )
     db.add(sub)
     db.flush()
-    if not db.query(Paper).filter_by(id=p.id, submission_id=None).update({"submission_id": sub.id}):
+    where_lock = [
+        Paper.id == p.id,
+        Paper.submission_id.is_(None),
+        Paper.revision == lock_rev,
+    ]
+    if lock_mv:
+        where_lock.append(Paper.manifest_version == lock_mv)
+    if not db.query(Paper).filter(*where_lock).update({"submission_id": sub.id}, synchronize_session=False):
         db.rollback()
-        raise HTTPException(409, "这份练习已提交")
+        fresh = db.get(Paper, p.id)
+        if fresh is not None and fresh.submission_id is not None:
+            raise HTTPException(409, "这份练习已提交")
+        raise HTTPException(
+            409,
+            "交卷过程中试卷已被教师修订，已保留你的作答，请刷新试卷核对题序后再提交",
+        )
     if image:
         path = get_settings().upload_path / f"tenant_{sub.tenant_id}" / "omr" / (p.token + ".jpg")
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -2661,7 +2814,6 @@ def validate_submission_version(p: Paper, payload: Answers) -> str | None:
     has_version_meta = (
         payload.expected_revision is not None
         or bool(payload.manifest_version)
-        or payload.slot_ids is not None
     )
     if payload.expected_revision is not None and payload.expected_revision != cur_rev:
         raise HTTPException(
@@ -2704,6 +2856,8 @@ def submit(
         payload.answers,
         hints_used=payload.hints_used,
         force_review_reason=force_review,
+        expected_revision=payload.expected_revision if payload.expected_revision is not None else int(getattr(p, "revision", 1) or 1),
+        expected_manifest_version=payload.manifest_version or getattr(p, "manifest_version", None),
     )
 
 
@@ -2751,7 +2905,17 @@ def batch(
                         if it.get("question_kind") == "multi_choice" or len(str(it.get("key") or "").strip()) > 1
                     }
                     answers, conf = omr.read_bubbles(aligned, total=n, multi_choice_indices=multi_indices)
-                    sub = grade(db, p, user, answers[:n], conf[:n], img, force_review_reason=omr_force_review)
+                    sub = grade(
+                        db,
+                        p,
+                        user,
+                        answers[:n],
+                        conf[:n],
+                        img,
+                        force_review_reason=omr_force_review,
+                        expected_revision=int(getattr(p, "revision", 1) or 1),
+                        expected_manifest_version=card_mv or getattr(p, "manifest_version", None),
+                    )
                     msg = f"{sub.student_name} · {sub.total_obtained}/{sub.total_max} · " + (
                         "待复核" if sub.status == "review_needed" else "已批改"
                     )

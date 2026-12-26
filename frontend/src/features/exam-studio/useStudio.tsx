@@ -538,7 +538,7 @@ export function useStudio({
   const planMatches = Boolean(planData && planData.slots.length === effectiveCount &&
     (!weakPractice || selectedNodeIds.every((nid) => planData.slots.some((s) => s.node_id === nid))))
   const canCreate = !teacher || (planMatches && !planLoading && !planError && !practiceIssue)
-  async function create() {
+  async function create(opts?: { allowUnreviewedDispatch?: boolean }) {
     if (busy || !canCreate) return
     wait(true)
     setCreateError('')
@@ -564,6 +564,9 @@ export function useStudio({
         payload.use_ai_variants = useAiVariants
         payload.use_teacher_bank = useTeacherBank
         payload.use_open_bank = useOpenBank
+        if (opts?.allowUnreviewedDispatch) {
+          payload.allow_unreviewed_dispatch = true
+        }
         payload.include_innovation = includeInnovation
         payload.innovation_ratio = includeInnovation ? Number((innovationRatio / 100).toFixed(2)) : 0
         if (paperFormat === 'exam_mix' || paperFormat === 'custom_mix') {
@@ -609,9 +612,17 @@ export function useStudio({
         if (tbCount > 0) parts.push(`校本题库 ${tbCount} 题`)
         if (obCount > 0) parts.push(`本地 10.7 万题包 ${obCount} 题（带解析，建议核对）`)
         if (payload.use_ai_variants) {
-          parts.push(aiCount ? `AI 验算变式 ${aiCount} 题` : 'AI 变式未触发/已保留原题')
+          const agentNotice = list[0]?.ai_variant_notice
+          if (agentNotice) {
+            parts.push(agentNotice)
+          } else {
+            parts.push(aiCount ? `AI 验算变式 ${aiCount} 题` : 'AI 变式未触发/已保留原题')
+          }
         }
         if (parts.length > 0) notify(`本次组卷已自动检索联动：${parts.join(' · ')}。`)
+        if (list[0]?.queued_agent_jobs && list[0].queued_agent_jobs.length > 0) {
+          window.dispatchEvent(new CustomEvent('lixi:agent-job-created'))
+        }
       }
       if (!teacher && !student) notify('已派发 ' + list.length + ' 份练习，学生登录后可在任务中查看。')
     } catch (e) {
@@ -765,20 +776,27 @@ export function useStudio({
         mine.filter((j) => j.status === 'pending' || j.status === 'claimed').map((j) => j.id),
       )
       if (justCompleted) {
-        const latest =
-          opened.mode === 'draft' ? await api.getPaperDraft(opened.id) : await api.getPaper(opened.id)
-        open(latest)
-        onPaperOpened?.(latest)
-        reload((n) => n + 1)
+        const resObj = (justCompleted.result || {}) as Record<string, unknown>
         const slotLabel =
           justCompleted.slot_index != null ? `第 ${justCompleted.slot_index + 1} 题` : '当前试卷'
-        setSaveStatus({
-          state: 'saved',
-          detail: `Agent 已验算回写 · v${latest.revision || 1}`,
-        })
-        notify(
-          `${justCompleted.claimed_by_agent || justCompleted.target_agent_name} 提交的${slotLabel}新变式已通过本地验算并自动同步到工作台。`,
-        )
+        if (resObj.applied_directly === false && resObj.candidate_item) {
+          notify(
+            `${justCompleted.claimed_by_agent || justCompleted.target_agent_name} 已提交${slotLabel}变式候选，请在上方候选栏核对题干建模与答案后点击「核准并应用」。`,
+          )
+        } else {
+          const latest =
+            opened.mode === 'draft' ? await api.getPaperDraft(opened.id) : await api.getPaper(opened.id)
+          open(latest)
+          onPaperOpened?.(latest)
+          reload((n) => n + 1)
+          setSaveStatus({
+            state: 'saved',
+            detail: `Agent 已回写 · v${latest.revision || 1}`,
+          })
+          notify(
+            `${justCompleted.claimed_by_agent || justCompleted.target_agent_name} 提交的${slotLabel}新变式已同步到工作台。`,
+          )
+        }
       }
     } catch {
       // ignore transient polling errors
@@ -875,6 +893,48 @@ export function useStudio({
       }
     },
     [refreshPaperAgentJobs],
+  )
+
+  const approveAgentJob = useCallback(
+    async (jobId: number) => {
+      if (!opened) return
+      wait(true)
+      try {
+        const res = await api.approveAgentJob(jobId, opened.revision)
+        open(res.paper)
+        onPaperOpened?.(res.paper)
+        reload((n) => n + 1)
+        await refreshPaperAgentJobs()
+        setSaveStatus({ state: 'saved', detail: `教师已核准应用 · v${res.paper.revision || 1}` })
+        notify(`已核准并将 Agent 变式候选 #${jobId} 应用到试卷。`)
+      } catch (e) {
+        notify((e as Error).message || '核准应用候选失败')
+      } finally {
+        wait(false)
+      }
+    },
+    [opened, onPaperOpened, refreshPaperAgentJobs],
+  )
+
+  const approveItemReview = useCallback(
+    async (idx: number) => {
+      if (!opened) return
+      wait(true)
+      try {
+        const itemRef = opened.items[idx]?.slot_id || String(idx)
+        const updated = await api.approvePaperItemReview(paperPath(opened), itemRef, opened.revision)
+        open(updated)
+        onPaperOpened?.(updated)
+        reload((n) => n + 1)
+        setSaveStatus({ state: 'saved', detail: `已核准第 ${idx + 1} 题 · v${updated.revision || 1}` })
+        notify(`已核准第 ${idx + 1} 题，可用于自动判分。`)
+      } catch (e) {
+        notify((e as Error).message || '核准题目失败')
+      } finally {
+        wait(false)
+      }
+    },
+    [opened, onPaperOpened],
   )
 
   const reloadLatest = useCallback(async () => {
@@ -980,7 +1040,7 @@ export function useStudio({
         limit: opts?.limit ?? 3,
         allow_seen: Boolean(opts?.allow_seen),
         allow_cross_tier: Boolean(opts?.allow_cross_tier),
-        include_open_bank: opts?.include_open_bank ?? true,
+        include_open_bank: opts?.include_open_bank ?? false,
         ...(opts?.tier ? { tier: opts.tier } : {}),
         ...(opened.revision != null ? { expected_revision: opened.revision } : {}),
       },
@@ -1204,6 +1264,8 @@ export function useStudio({
     agentBridge,
     paperAgentJobs,
     requestAgentVariant,
+    approveAgentJob,
+    approveItemReview,
     cancelAgentJob,
     switchPreferredAgent,
     refreshPaperAgentJobs,

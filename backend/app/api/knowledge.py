@@ -20,6 +20,7 @@ from app.models.learning import Closure, KnowledgeCard, TenantKnowledgeCard
 from app.services.agent_bridge import (
     build_agent_prompt_for_job,
     enqueue_agent_job,
+    ensure_agent_route_claimable,
     has_active_agent_route,
     resolve_agent_for_job_type,
     serialize_job,
@@ -66,8 +67,8 @@ def distill_knowledge(
     if not node:
         raise HTTPException(404, "知识点不存在")
     check_subject(db, member, node.subject)
-    if not body.offline_only and has_active_agent_route(
-        db, tenant, job_type="distill_card", subject=node.subject
+    if not body.offline_only and ensure_agent_route_claimable(
+        db, tenant, job_type="distill_card", subject=node.subject, require_owner=True
     ):
         pref_agent, _ = resolve_agent_for_job_type(tenant, "distill_card")
         job = enqueue_agent_job(
@@ -119,13 +120,19 @@ def _resolve_optional_tenant_id(
     db: Session,
     credentials: HTTPAuthorizationCredentials | None,
     x_tenant_id: int | None,
+    *,
+    subject: str | None = None,
 ) -> int | None:
-    """Resolve authenticated teacher/agent tenant ID without requiring auth on public baseline reads."""
+    """Resolve authenticated teacher/agent tenant ID without requiring auth on public baseline reads.
+
+    Enforces live ``TenantMembership`` (owner/teacher), token ``subjects`` scope, and teacher ``Assignment``
+    so removed members or out-of-subject tokens automatically fall back to the public baseline card ONLY.
+    """
     if not credentials or not credentials.credentials:
         return None
     raw = credentials.credentials.strip()
     if raw.startswith("lxag_"):
-        from app.models.learning import AgentToken
+        from app.models.learning import AgentToken, Assignment
         from app.services.agent_bridge import hash_agent_token
 
         tok = (
@@ -133,7 +140,28 @@ def _resolve_optional_tenant_id(
             .filter(AgentToken.token_hash == hash_agent_token(raw), AgentToken.revoked.is_(False))
             .first()
         )
-        return tok.tenant_id if tok else None
+        if not tok:
+            return None
+        mem = (
+            db.query(TenantMembership)
+            .filter_by(tenant_id=tok.tenant_id, user_id=tok.user_id)
+            .first()
+        )
+        if not mem or mem.role not in ("owner", "teacher"):
+            return None
+        if subject:
+            if tok.subjects and subject not in tok.subjects:
+                return None
+            if mem.role != "owner":
+                has_subj = (
+                    db.query(Assignment.id)
+                    .filter_by(teacher_id=mem.user_id, tenant_id=mem.tenant_id, subject=subject)
+                    .first()
+                    is not None
+                )
+                if not has_subj:
+                    return None
+        return tok.tenant_id
     payload = decode_access_token(raw)
     if not payload or "sub" not in payload:
         return None
@@ -152,7 +180,20 @@ def _resolve_optional_tenant_id(
     if x_tenant_id is not None:
         q = q.filter(TenantMembership.tenant_id == x_tenant_id)
     mem = q.order_by(TenantMembership.id).first()
-    return mem.tenant_id if mem else None
+    if not mem:
+        return None
+    if subject and mem.role != "owner":
+        from app.models.learning import Assignment
+
+        has_subj = (
+            db.query(Assignment.id)
+            .filter_by(teacher_id=mem.user_id, tenant_id=mem.tenant_id, subject=subject)
+            .first()
+            is not None
+        )
+        if not has_subj:
+            return None
+    return mem.tenant_id
 
 
 @router.get("/knowledge/cards/{node_id}")
@@ -167,7 +208,7 @@ def get_knowledge_card(
         raise HTTPException(404, "知识点不存在")
     from app.services.knowledge_extras import serialize_effective_card
 
-    tenant_id = _resolve_optional_tenant_id(db, credentials, x_tenant_id)
+    tenant_id = _resolve_optional_tenant_id(db, credentials, x_tenant_id, subject=node.subject)
     card_payload = serialize_effective_card(db, node, tenant_id=tenant_id)
     return {
         "node_id": node.id,

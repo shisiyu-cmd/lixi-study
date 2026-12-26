@@ -585,13 +585,25 @@ export function useGrading({
     })
   }
 
-  const handleConfirmReview = async () => {
+  const submitReview = async (opts: {
+    confirm: boolean
+    confirmTotalMaxAdjustment?: boolean
+    adjustedTotalMax?: number
+    adjustmentReason?: string
+  }) => {
     if (!selectedSub) return
     setSaving(true)
     setSaveMessage(null)
     try {
       const updated = await api.reviewSubmission(selectedSub.id, {
-        confirm: true,
+        confirm: opts.confirm,
+        ...(opts.confirmTotalMaxAdjustment
+          ? {
+              confirm_total_max_adjustment: true,
+              adjusted_total_max: opts.adjustedTotalMax,
+              adjustment_reason: opts.adjustmentReason || '教师在复核台确认按当前已核对题目调整原卷满分',
+            }
+          : {}),
         questions: selectedSub.questions.map((q) => ({
           id: q.id,
           marks: marks(q, selectedSub),
@@ -601,11 +613,13 @@ export function useGrading({
           error_type: q.obtained_score >= q.max_score * 0.99 ? null : q.error_type || null,
           ai_analysis: q.ai_analysis,
           knowledge_node_ids: q.knowledge_node_ids,
-          teacher_verified: true,
+          teacher_verified: opts.confirm,
         })),
       })
       setSelectedSub(updated)
-      setSaveMessage('已保存复核结果，学情已刷新。')
+      setSaveMessage(
+        opts.confirm ? '已保存复核结果并确认入库，学情已刷新。' : '已暂存复核修改（保留原卷满分与待复核状态）。',
+      )
       await loadList()
       onDataChanged()
     } catch (err) {
@@ -614,6 +628,14 @@ export function useGrading({
       setSaving(false)
     }
   }
+
+  const handleConfirmReview = async (opts?: {
+    confirmTotalMaxAdjustment?: boolean
+    adjustedTotalMax?: number
+    adjustmentReason?: string
+  }) => submitReview({ confirm: true, ...opts })
+
+  const handleSaveReviewDraft = async () => submitReview({ confirm: false })
 
   return {
     historyLoading,
@@ -674,6 +696,7 @@ export function useGrading({
     updateQuestionField,
     toggleKnowledgeNode,
     handleConfirmReview,
+    handleSaveReviewDraft,
     pendingReviewRestore,
     clearPendingReviewRestore,
     retryTaskCtx,

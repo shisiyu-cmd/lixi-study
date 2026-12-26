@@ -100,6 +100,7 @@ export type PaperItem = {
   source_note?: string
   kind?: Kind
   tier?: string
+  template_tier?: string
   section?: string
   section_note?: string
   points?: number
@@ -131,6 +132,9 @@ export type PaperItem = {
   difficulty_p?: number
   p?: number
   verified?: boolean
+  arithmetic_verified?: boolean
+  teacher_approved?: boolean
+  verify_expr?: string
   needs_teacher_review?: boolean
   is_innovation?: boolean
   innovation_type?: string
@@ -232,6 +236,9 @@ export type CandidatePreviewResponse = {
     family_id: string
     focus: string
     tier: string
+    template_tier?: string
+    effective_tier?: string
+    tier_mismatch_note?: string | null
     points: number
     question_kind: string
   }
@@ -248,6 +255,8 @@ export type Paper = {
   subject?: SubjectType
   stage?: StageType
   status: string
+  ai_variant_notice?: string
+  queued_agent_jobs?: Record<string, unknown>[]
   due: string | null
   total: number
   revision?: number

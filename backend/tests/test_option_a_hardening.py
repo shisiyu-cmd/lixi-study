@@ -589,11 +589,16 @@ def test_preflight_draft_and_confirmed_dedup_and_knowledge_hygiene(client):
     )
     assert r_deny.status_code == 403, r_deny.text
 
-    # Owner with agent_only queues distill_card cleanly
+    # Owner with agent_only + claimable Antigravity token queues distill_card cleanly
     client.put(
         f"{API}/agent-bridge/config",
         headers=hdr_owner,
         json={"ai_execution_mode": "agent_only", "preferred_agent": "antigravity"},
+    )
+    client.post(
+        f"{API}/agent-bridge/tokens",
+        headers=hdr_owner,
+        json={"agent_kind": "antigravity", "subjects": ["physics"], "can_write": True},
     )
     r_allow = client.post(
         f"{API}/knowledge/distill",
@@ -752,6 +757,19 @@ def test_vision_vs_reasoning_task_split_agent_routing(client):
     assert matrix["review_hints"]["target_agent"] == "deepseek_harness"
     assert matrix["test_connection"]["target_agent"] == "antigravity"
 
+    # Issue ONLY Vision (gemini) token first -> /system/test-vision reports missing Reasoning channel
+    tok_v = client.post(
+        f"{API}/agent-bridge/tokens",
+        headers=hdr,
+        json={"agent_kind": "gemini", "label": "识图令牌", "subjects": ["physics"], "can_write": True},
+    )
+    assert tok_v.status_code == 200, tok_v.text
+    t_partial = client.post(f"{API}/system/test-vision", headers=hdr)
+    assert t_partial.status_code == 200, t_partial.text
+    assert t_partial.json()["ok"] is False
+    assert "双路分流检测" in t_partial.json()["message"]
+    assert "DeepSeek Harness" in t_partial.json()["message"]
+
     # Enqueue a Vision job via /submissions/upload -> lands on gemini
     up = client.post(
         f"{API}/submissions/upload",
@@ -777,10 +795,33 @@ def test_vision_vs_reasoning_task_split_agent_routing(client):
         assert vis_job is not None
         assert vis_job.target_agent == "gemini"
 
-    # Enqueue a Reasoning job via /my-bank/ai-innovate -> lands on deepseek_harness
+    # Without reasoning token in agent_only mode, /my-bank/ai-innovate returns 409 blocker
     with _db_session() as db:
         node = db.query(KnowledgeNode).filter(KnowledgeNode.code == "SP-01").first()
         node_id = node.id
+    inn_blocked = client.post(
+        f"{API}/my-bank/ai-innovate",
+        headers=hdr,
+        json={
+            "node_id": node_id,
+            "background_material": "磁悬浮列车加速启动过程的速度位移分析背景材料。",
+            "innovation_type": "tech_context",
+        },
+    )
+    assert inn_blocked.status_code == 409
+
+    # Issue Reasoning (deepseek_harness) token -> both channels ready & /my-bank/ai-innovate lands on deepseek_harness
+    tok_r = client.post(
+        f"{API}/agent-bridge/tokens",
+        headers=hdr,
+        json={"agent_kind": "deepseek_harness", "label": "推理令牌", "subjects": ["physics"], "can_write": True},
+    )
+    assert tok_r.status_code == 200, tok_r.text
+    t_both = client.post(f"{API}/system/test-vision", headers=hdr)
+    assert t_both.status_code == 200, t_both.text
+    assert t_both.json()["ok"] is True
+    assert "识图与推理双路 Agent 均已就绪" in t_both.json()["message"]
+
     inn = client.post(
         f"{API}/my-bank/ai-innovate",
         headers=hdr,
@@ -820,20 +861,6 @@ def test_vision_vs_reasoning_task_split_agent_routing(client):
     assert ai_cfg["reasoning_agent"] == "deepseek_harness"
     assert ai_cfg["vision_agent_effective"] == "gemini"
     assert ai_cfg["reasoning_agent_effective"] == "deepseek_harness"
-
-    # /system/test-vision checks BOTH split channels independently
-    client.post(f"{API}/agent-bridge/tokens", headers=hdr, json={"agent_kind": "gemini", "label": "识图令牌"})
-    t_partial = client.post(f"{API}/system/test-vision", headers=hdr)
-    assert t_partial.status_code == 200, t_partial.text
-    assert t_partial.json()["ok"] is False
-    assert "双路分流检测" in t_partial.json()["message"]
-    assert "DeepSeek Harness" in t_partial.json()["message"]
-
-    client.post(f"{API}/agent-bridge/tokens", headers=hdr, json={"agent_kind": "deepseek_harness", "label": "推理令牌"})
-    t_both = client.post(f"{API}/system/test-vision", headers=hdr)
-    assert t_both.status_code == 200, t_both.text
-    assert t_both.json()["ok"] is True
-    assert "识图与推理双路 Agent 均已就绪" in t_both.json()["message"]
 
     # Clearing vision_agent="" and reasoning_agent="" restores fallback to preferred_agent ("antigravity")
     cleared = client.put(

@@ -92,6 +92,8 @@ export function StudentTaskCenter(
           agentCatalog={model.agentBridge.agent_catalog}
           paperAgentJobs={model.paperAgentJobs}
           onRequestAgentVariant={model.requestAgentVariant}
+          onApproveAgentJob={model.approveAgentJob}
+          onApproveItemReview={model.approveItemReview}
           onCancelAgentJob={model.cancelAgentJob}
           onSwitchPreferredAgent={model.switchPreferredAgent}
           onRefreshAgentJobs={model.refreshPaperAgentJobs}

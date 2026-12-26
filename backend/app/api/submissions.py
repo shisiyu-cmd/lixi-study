@@ -27,9 +27,15 @@ from app.models.entities import (
     User,
 )
 from app.models.learning import Evidence, Event, Share
-from app.schemas.schemas import SubmissionListItem, SubmissionOut, SubmissionReviewRequest
+from app.schemas.schemas import (
+    AddMissingQuestionRequest,
+    SubmissionListItem,
+    SubmissionOut,
+    SubmissionReviewRequest,
+)
 from app.services.agent_bridge import (
     enqueue_agent_job,
+    ensure_agent_route_claimable,
     has_active_agent_route,
     resolve_agent_for_job_type,
 )
@@ -57,8 +63,8 @@ def upload_and_parse_exam(
 ):
     student, role_used = assert_student_access(db, user, student_id, x_tenant_id, subject, write=True)
     tenant = db.query(Tenant).filter(Tenant.id == student.tenant_id).first()
-    use_agent = (not demo_mode) and has_active_agent_route(
-        db, tenant, job_type="grade_submission", subject=subject
+    use_agent = (not demo_mode) and ensure_agent_route_claimable(
+        db, tenant, job_type="grade_submission", subject=subject, student_id=student.id
     )
     _, _, resolved_api_key, _ = resolve_provider_runtime(
         base_url_override=tenant.vision_base_url if tenant else None,
@@ -357,6 +363,8 @@ def list_submissions(
             status=s.status,
             total_obtained=earned,
             total_max=maximum,
+            parsed_max=parsed_max,
+            has_score_gap=bool(s.questions) and maximum > 0 and abs(maximum - parsed_max) > 0.01,
             question_count=len(s.questions),
             low_confidence_count=sum(
                 1 for q_item in s.questions if q_item.confidence < 0.8 and not q_item.teacher_verified
@@ -365,6 +373,7 @@ def list_submissions(
         )
         for s in subs
         for earned, maximum in [question_totals(s)]
+        for parsed_max in [round(sum(q_item.max_score for q_item in s.questions), 2) if s.questions else 0.0]
     ]
 
 
@@ -484,17 +493,80 @@ def review_submission(
         for nid, lw in zip(ordered_nids, rev_weights):
             db.add(QuestionKnowledgeLink(question_record_id=qr.id, knowledge_node_id=nid, weight=lw))
 
+    parsed_max = round(sum(q.max_score for q in sub.questions), 2)
+    expected_full = round(float(sub.total_max or sub.exam.total_score or parsed_max), 2)
+    has_gap = bool(sub.questions) and expected_full > 0 and abs(parsed_max - expected_full) > 0.01
+
     sub.total_obtained = round(sum(q.obtained_score for q in sub.questions), 2)
-    sub.total_max = round(sum(q.max_score for q in sub.questions), 2)
-    if payload.confirm and all(
-        q.teacher_verified
-        or (
-            not (sub.parser_provider or "").startswith(("vlm:", "vlm-two-stage:"))
-            and (confirm_scope is None or sub.parser_provider in ("rubric", "OMR", "local"))
-            and q.confidence >= 0.8
-            and not any(not a.resolved for a in q.appeals)
+
+    if payload.confirm_total_max_adjustment:
+        target_max = round(
+            float(payload.adjusted_total_max if payload.adjusted_total_max is not None else parsed_max),
+            2,
         )
-        for q in sub.questions
+        if abs(target_max - parsed_max) > 0.01:
+            db.rollback()
+            raise HTTPException(
+                422,
+                f"调整后的原卷满分（{target_max} 分）必须与当前已识别题目满分合计（{parsed_max} 分）一致",
+            )
+        prev_total_max = expected_full
+        sub.total_max = target_max
+        has_gap = False
+        record_audit(
+            db,
+            student.tenant_id,
+            user.id,
+            "submission.total_max_adjusted",
+            "submission",
+            sub.id,
+            {
+                "total_max_before": prev_total_max,
+                "total_max_after": target_max,
+                "exam_total_score": float(sub.exam.total_score or 0.0),
+                "parsed_max": parsed_max,
+                "reason": (payload.adjustment_reason or "").strip(),
+            },
+        )
+    elif has_gap:
+        # Preserve original declared full score — NEVER silently shrink 100 pts to 5 pts!
+        sub.total_max = expected_full
+        all_would_verify = all(
+            q.teacher_verified
+            or (
+                not (sub.parser_provider or "").startswith(("vlm:", "vlm-two-stage:"))
+                and (confirm_scope is None or sub.parser_provider in ("rubric", "OMR", "local"))
+                and q.confidence >= 0.8
+                and not any(not a.resolved for a in q.appeals)
+            )
+            for q in sub.questions
+        )
+        if payload.confirm and (confirm_scope is None or all_would_verify):
+            db.rollback()
+            gap_val = round(expected_full - parsed_max, 2)
+            raise HTTPException(
+                409,
+                f"当前已识别题目满分合计 {parsed_max} 分，与原卷满分 {expected_full} 分相差 {gap_val} 分；"
+                "请先补齐漏识别题目，或显式勾选「确认调整原卷满分」后再确认入库",
+            )
+        if sub.status != "confirmed":
+            sub.status = "review_needed"
+    else:
+        sub.total_max = parsed_max
+
+    if (
+        payload.confirm
+        and not has_gap
+        and all(
+            q.teacher_verified
+            or (
+                not (sub.parser_provider or "").startswith(("vlm:", "vlm-two-stage:"))
+                and (confirm_scope is None or sub.parser_provider in ("rubric", "OMR", "local"))
+                and q.confidence >= 0.8
+                and not any(not a.resolved for a in q.appeals)
+            )
+            for q in sub.questions
+        )
     ):
         sub.status = "confirmed"
 
@@ -516,6 +588,8 @@ def review_submission(
                 "verified_question_count": sum(1 for q in sub.questions if q.teacher_verified),
                 "total_obtained": sub.total_obtained,
                 "total_max": sub.total_max,
+                "parsed_max": parsed_max,
+                "has_score_gap": has_gap,
             },
         )
     db.flush()
@@ -524,6 +598,108 @@ def review_submission(
         db.expire(record, ["knowledge_links"])
     recompute_student_mastery(db, student, sub.exam.subject)
 
+    reloaded = (
+        db.query(ExamSubmission)
+        .options(
+            joinedload(ExamSubmission.exam),
+            joinedload(ExamSubmission.student),
+            joinedload(ExamSubmission.questions)
+            .joinedload(QuestionRecord.knowledge_links)
+            .joinedload(QuestionKnowledgeLink.knowledge_node),
+        )
+        .filter(ExamSubmission.id == sub.id)
+        .first()
+    )
+    return _serialize_submission(reloaded)
+
+
+@router.post("/submissions/{submission_id}/questions", response_model=SubmissionOut)
+def add_missing_question(
+    submission_id: int,
+    payload: AddMissingQuestionRequest,
+    x_tenant_id: int | None = Header(default=None, alias="X-Tenant-Id"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Allow teachers to manually supplement missed questions during review so partial scans can reach full score."""
+    sub = (
+        db.query(ExamSubmission)
+        .options(
+            joinedload(ExamSubmission.exam),
+            joinedload(ExamSubmission.student),
+            joinedload(ExamSubmission.questions).joinedload(QuestionRecord.knowledge_links),
+        )
+        .filter(ExamSubmission.id == submission_id)
+        .first()
+    )
+    if not sub:
+        raise HTTPException(status_code=404, detail="试卷记录不存在")
+    student, role = assert_student_access(db, user, sub.student_id, x_tenant_id, sub.exam.subject, write=True)
+    if role != "teacher":
+        raise HTTPException(403, "仅任课老师可补充漏识别题目")
+    if sub.parser_provider in ("local", "rubric", "OMR"):
+        raise HTTPException(422, "在线派发试卷不支持手动增题")
+    if payload.obtained_score > payload.max_score:
+        raise HTTPException(422, "得分不能超过该题满分")
+    qno = payload.question_no.strip()
+    if any((q.question_no or "").strip() == qno for q in sub.questions):
+        raise HTTPException(409, f"题号 {qno} 已存在，请使用不重复的题号")
+
+    valid_nodes = {
+        i for (i,) in db.query(KnowledgeNode.id).filter_by(subject=sub.exam.subject, stage=sub.exam.stage)
+    }
+    ordered_nids = list(dict.fromkeys(payload.knowledge_node_ids))
+    if not set(ordered_nids) <= valid_nodes:
+        raise HTTPException(422, "知识点不属于该学科或学段")
+
+    next_order = max((q.order_index for q in sub.questions), default=0) + 1
+    is_correct = payload.obtained_score >= payload.max_score - 1e-6
+    qr = QuestionRecord(
+        submission_id=sub.id,
+        order_index=next_order,
+        question_no=qno,
+        question_type=payload.question_type.strip() or "calculation",
+        stem_latex=payload.stem_latex.strip(),
+        student_answer_summary=payload.student_answer_summary.strip() or "见原卷",
+        max_score=round(float(payload.max_score), 2),
+        obtained_score=round(float(payload.obtained_score), 2),
+        is_correct=is_correct,
+        error_type=None if is_correct else (payload.error_type or None),
+        ai_analysis=(payload.ai_analysis or "").strip() or None,
+        confidence=1.0,
+        teacher_verified=True,
+    )
+    rev_weights = (
+        [1.0] if len(ordered_nids) == 1
+        else [0.7, 0.3] if len(ordered_nids) == 2
+        else [0.6] + [round(0.4 / max(1, len(ordered_nids) - 1), 3)] * (len(ordered_nids) - 1)
+    )
+    for nid, lw in zip(ordered_nids, rev_weights):
+        qr.knowledge_links.append(QuestionKnowledgeLink(knowledge_node_id=nid, weight=lw))
+    db.add(qr)
+    db.flush()
+
+    sub.total_obtained = round(sum(q.obtained_score for q in sub.questions) + qr.obtained_score, 2)
+    parsed_after = round(sum(q.max_score for q in sub.questions) + qr.max_score, 2)
+    if sub.total_max <= 0:
+        sub.total_max = parsed_after
+    record_audit(
+        db,
+        student.tenant_id,
+        user.id,
+        "submission.question_supplement",
+        "submission",
+        sub.id,
+        {
+            "question_no": qno,
+            "max_score": qr.max_score,
+            "obtained_score": qr.obtained_score,
+            "parsed_max_after": parsed_after,
+            "total_max": sub.total_max,
+        },
+    )
+    db.commit()
+    db.expire(sub, ["questions"])
     reloaded = (
         db.query(ExamSubmission)
         .options(

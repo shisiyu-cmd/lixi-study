@@ -335,7 +335,7 @@ def test_variant_job_verification_gates_and_revision_lock(client):
     assert bad_same.status_code == 422
     assert "同一问法模板" in bad_same.json()["detail"]
 
-    # Gate 4: Valid contextual variant passes all local checks & updates draft atomically
+    # Gate 4: Valid contextual variant passes arithmetic sandbox & lands in teacher-approval queue (NEVER silently overwrites draft)
     good = client.post(
         f"{API}/agent-bridge/jobs/{job['id']}/submit",
         headers=ds_hdr,
@@ -352,12 +352,26 @@ def test_variant_job_verification_gates_and_revision_lock(client):
     assert good.status_code == 200, good.text
     gdata = good.json()
     assert gdata["job"]["status"] == "completed"
-    assert gdata["paper"]["revision"] == draft["revision"] + 1
-    assert gdata["paper"]["items"][0]["provider"] == "agent:deepseek_harness"
-    assert gdata["paper"]["items"][0]["verified"] is True
-    assert "高铁制动情境" in gdata["paper"]["items"][0]["stem"]
+    assert gdata["job"]["result"]["applied_directly"] is False
+    assert gdata["job"]["result"]["arithmetic_verified"] is True
+    assert gdata["job"]["result"]["verified"] is False
+    assert gdata["paper"]["revision"] == draft["revision"]
+
+    # Teacher explicitly approves & applies the validated candidate
+    approved = client.post(
+        f"{API}/agent-bridge/jobs/{job['id']}/approve",
+        headers=hdr,
+        json={"expected_revision": draft["revision"]},
+    )
+    assert approved.status_code == 200, approved.text
+    adata = approved.json()
+    assert adata["paper"]["revision"] == draft["revision"] + 1
+    assert adata["paper"]["items"][0]["provider"] == "agent:deepseek_harness"
+    assert adata["paper"]["items"][0]["verified"] is True
+    assert adata["paper"]["items"][0]["teacher_approved"] is True
+    assert "高铁制动情境" in adata["paper"]["items"][0]["stem"]
     # Old mismatched diagram from the original problem must never bleed into a brand-new scenario variant
-    assert not gdata["paper"]["items"][0].get("figure_svg")
+    assert not adata["paper"]["items"][0].get("figure_svg")
 
     # Gate 5: Optimistic revision conflict returns 409 when expected_revision is stale
     stale_job = client.post(
@@ -921,7 +935,12 @@ def test_all_seven_ai_capabilities_route_through_selected_agent_zero_api_key(cli
     st_poll0 = client.get(f"{API}/papers/{paper['id']}/step-check-jobs/{step_job_id}", headers=stu_hdr)
     assert st_poll0.status_code == 200 and st_poll0.json()["status"] == "pending"
 
-    # Gemini submits rubric hits via MCP -> auto_graded=True & temp photo cleaned
+    # Gemini submits complete rubric hits matching server rubric via MCP -> auto_graded=True & temp photo cleaned
+    paper_rubric = paper["items"][0]["rubric"]
+    expected_earned = round(
+        sum(float(r["points"]) * (1.0 if i == 0 else 0.5) for i, r in enumerate(paper_rubric)),
+        1,
+    )
     step_sub = client.post(
         "/mcp",
         headers=g_hdr,
@@ -936,8 +955,13 @@ def test_all_seven_ai_capabilities_route_through_selected_agent_zero_api_key(cli
                     "student_steps_summary": "列出了主方程并完成求解",
                     "coaching_tip": "书写规范，注意补充单位。",
                     "hits": [
-                        {"name": "关键公式与思路列写", "points": 5, "status": "hit", "evidence": "第一行方程正确"},
-                        {"name": "最终计算结果正确", "points": 5, "status": "partial", "evidence": "数值正确但缺单位"},
+                        {
+                            "name": r["name"],
+                            "points": r["points"],
+                            "status": "hit" if i == 0 else "partial",
+                            "evidence": "第一行方程正确" if i == 0 else "数值正确但缺单位",
+                        }
+                        for i, r in enumerate(paper_rubric)
                     ],
                 },
             },
@@ -946,6 +970,6 @@ def test_all_seven_ai_capabilities_route_through_selected_agent_zero_api_key(cli
     assert not step_sub["result"].get("isError")
     st_poll1 = client.get(f"{API}/papers/{paper['id']}/step-check-jobs/{step_job_id}", headers=stu_hdr).json()
     assert st_poll1["status"] == "completed"
-    assert st_poll1["result"]["earned_score"] == 7.5
+    assert st_poll1["result"]["earned_score"] == expected_earned
     assert st_poll1["result"]["provider"] == "agent:gemini"
 

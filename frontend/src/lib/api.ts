@@ -396,6 +396,9 @@ export const api = {
       }[]
       confirm: boolean
       confirm_question_ids?: number[]
+      confirm_total_max_adjustment?: boolean
+      adjusted_total_max?: number
+      adjustment_reason?: string
     },
   ) =>
     request<SubmissionDetail>(`/api/v1/submissions/${id}/review`, {
@@ -965,4 +968,21 @@ export const api = {
     request<{ id: number; status: string }>(`/api/v1/agent-bridge/jobs/${jobId}/cancel`, {
       method: 'POST',
     }),
+
+  approveAgentJob: (jobId: number, expectedRevision?: number) =>
+    request<{ job: Record<string, unknown>; paper: import('../features/exam-studio/models').Paper }>(
+      `/api/v1/agent-bridge/jobs/${jobId}/approve`,
+      {
+        method: 'POST',
+        body: JSON.stringify(expectedRevision != null ? { expected_revision: expectedRevision } : {}),
+      },
+    ),
+
+  approvePaperItemReview: (paperPath: string, itemRef: string, expectedRevision?: number) => {
+    const qs = expectedRevision != null ? `?expected_revision=${expectedRevision}` : ''
+    return request<import('../features/exam-studio/models').Paper>(
+      `/api/v1${paperPath}/items/${encodeURIComponent(itemRef)}/approve-review${qs}`,
+      { method: 'POST' },
+    )
+  },
 }

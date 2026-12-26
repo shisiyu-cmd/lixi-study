@@ -37,6 +37,7 @@ from app.models.learning import AuditLog
 from app.services.agent_bridge import (
     build_agent_prompt_for_job,
     enqueue_agent_job,
+    ensure_agent_route_claimable,
     has_active_agent_route,
     resolve_agent_for_job_type,
     serialize_job,
@@ -442,7 +443,7 @@ def synthesize_innovative_question(
     if not node:
         raise HTTPException(404, "知识点不存在")
     _check_subject(db, ctx, node.subject)
-    if has_active_agent_route(db, tenant, job_type="innovate_question", subject=node.subject):
+    if ensure_agent_route_claimable(db, tenant, job_type="innovate_question", subject=node.subject):
         pref_agent, _ = resolve_agent_for_job_type(tenant, "innovate_question")
         job = enqueue_agent_job(
             db,
@@ -752,8 +753,8 @@ def ai_pregrade_subjective_submission(
     if sub.status != "review_needed":
         raise HTTPException(409, "仅待复核试卷可以生成核验建议")
     detail = _serialize_submission(sub)
-    if mode == "model" and has_active_agent_route(
-        db, tenant, job_type="review_hints", subject=sub.exam.subject
+    if mode == "model" and ensure_agent_route_claimable(
+        db, tenant, job_type="review_hints", subject=sub.exam.subject, student_id=sub.student_id
     ):
         if (sub.parser_provider or "").lower().startswith(("demo", "seed-demo")):
             raise HTTPException(422, "演示答卷仅提供本地核验清单")

@@ -20,6 +20,7 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
   const [pendingHintsJob, setPendingHintsJob] = useState<{ id: number; target_agent_name: string; prompt: string; status: string } | null>(null)
   const [copiedPrompt, setCopiedPrompt] = useState('')
   const [savingBankQid, setSavingBankQid] = useState<number | null>(null)
+  const [confirmMaxAdjust, setConfirmMaxAdjust] = useState(false)
   const toast = useToast()
   const {
     onOpenStudentReport,
@@ -38,9 +39,14 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
     updateQuestionField,
     toggleKnowledgeNode,
     handleConfirmReview,
+    handleSaveReviewDraft,
     pendingReviewRestore,
     clearPendingReviewRestore,
   } = model
+
+  useEffect(() => {
+    setConfirmMaxAdjust(false)
+  }, [selectedSub?.id])
 
   useEffect(() => {
     if (pendingReviewRestore && selectedSub && selectedSub.exam_id === pendingReviewRestore.examId) {
@@ -184,7 +190,13 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
           <div className="review-tools ui-glass-bar">
             {totals && selectedSub.questions.length > 0 && (
               <p className="text-sm font-semibold tabular-nums text-teal-800">
-                当前逐题合计 {Number(totals.earned.toFixed(2))} / {Number(totals.possible.toFixed(2))} 分
+                得分 {Number(totals.earned.toFixed(2))} / 原卷满分 {Number(selectedSub.total_max.toFixed(2))} 分
+                {Math.abs(selectedSub.total_max - totals.possible) > 0.01 && (
+                  <span className="ml-2 text-xs font-medium text-amber-800">
+                    （已识别题合计 {Number(totals.possible.toFixed(2))} 分，差额{' '}
+                    {Number((selectedSub.total_max - totals.possible).toFixed(2))} 分）
+                  </span>
+                )}
               </p>
             )}
             {selectedSub.status === 'pending_agent' ? (
@@ -206,11 +218,56 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
                 )}
               </>
             ) : <span className="text-xs text-slate-600">已确认入库</span>}
-            <Button variant="primary" size="sm" loading={saving} disabled={selectedSub.status === 'pending_agent'} onClick={handleConfirmReview}>
+            {selectedSub.status === 'review_needed' && (
+              <Button variant="secondary" size="sm" disabled={saving} onClick={() => void handleSaveReviewDraft()}>
+                暂存复核
+              </Button>
+            )}
+            <Button
+              variant="primary"
+              size="sm"
+              loading={saving}
+              disabled={selectedSub.status === 'pending_agent'}
+              onClick={() =>
+                void handleConfirmReview(
+                  confirmMaxAdjust && totals
+                    ? { confirmTotalMaxAdjustment: true, adjustedTotalMax: Number(totals.possible.toFixed(2)) }
+                    : undefined,
+                )
+              }
+            >
               <Save className="w-3.5 h-3.5" />
               {saving ? '保存中...' : '保存并确认入库'}
             </Button>
           </div>
+          {totals && selectedSub.questions.length > 0 && Math.abs(selectedSub.total_max - totals.possible) > 0.01 && (
+            <div
+              role="alert"
+              className="rounded-xl border border-amber-300 bg-amber-50/90 p-3.5 text-xs text-amber-950 space-y-2"
+            >
+              <div className="flex items-start gap-2 font-semibold">
+                <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <span>
+                  原卷满分为 {Number(selectedSub.total_max.toFixed(2))} 分，当前已识别题目满分合计仅{' '}
+                  {Number(totals.possible.toFixed(2))} 分（相差{' '}
+                  {Number((selectedSub.total_max - totals.possible).toFixed(2))} 分）。
+                  未补齐漏识别题前，点「暂存复核」会保留原卷满分，禁止直接确认入库。
+                </span>
+              </div>
+              <label className="inline-flex items-center gap-2 cursor-pointer text-amber-900">
+                <input
+                  type="checkbox"
+                  checked={confirmMaxAdjust}
+                  onChange={(e) => setConfirmMaxAdjust(e.target.checked)}
+                  className="rounded border-amber-400"
+                />
+                <span>
+                  我已核对原卷，显式确认将本次答卷原卷满分调整为当前已识别合计{' '}
+                  {Number(totals.possible.toFixed(2))} 分（将写入审计日志）
+                </span>
+              </label>
+            </div>
+          )}
           {selectedSub.status === 'pending_agent' && (
             <div role="status" className="rounded-xl border border-teal-200 bg-teal-50/85 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-teal-950">
               <div className="flex items-center gap-2">

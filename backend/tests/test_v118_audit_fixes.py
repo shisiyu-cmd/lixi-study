@@ -597,7 +597,20 @@ def test_p1_2_unreviewed_open_bank_paper_forces_review_needed(client):
     ).json()[0]
     assert not any(it.get("needs_teacher_review") for it in stu_paper["items"])
 
-    # Teacher explicitly generating an assigned paper with use_open_bank=True
+    # Teacher explicitly generating an assigned paper with use_open_bank=True requires explicit risk override (409 otherwise)
+    blocked_p = client.post(
+        f"{API}/papers",
+        headers=hdr,
+        json={
+            "mode": "single",
+            "student_id": stu["id"],
+            "subject": "physics",
+            "paper_format": "all_choice",
+            "count": 6,
+            "use_open_bank": True,
+        },
+    )
+    assert blocked_p.status_code == 409
     t_paper = client.post(
         f"{API}/papers",
         headers=hdr,
@@ -608,6 +621,7 @@ def test_p1_2_unreviewed_open_bank_paper_forces_review_needed(client):
             "paper_format": "all_choice",
             "count": 6,
             "use_open_bank": True,
+            "allow_unreviewed_dispatch": True,
         },
     ).json()[0]
     assert any(it.get("needs_teacher_review") for it in t_paper["items"])
@@ -623,7 +637,7 @@ def test_p1_2_unreviewed_open_bank_paper_forces_review_needed(client):
     )
     assert sub.status_code == 200, sub.text
     assert sub.json()["status"] == "review_needed"
-    assert "外部题库" in (sub.json().get("ai_summary") or "")
+    assert "外部/Agent" in (sub.json().get("ai_summary") or "")
 
 
 # ==================== P1-3: Independent SymPy verification for Agent variants ====================
@@ -756,11 +770,25 @@ def test_p1_4_and_p1_5_routing_capability_cancel_pending_agent_and_agent_only_gu
         t = db.get(Tenant, reg["tenant_id"])
         assert has_active_agent_route(db, t, job_type="grade_submission", subject="physics") is False
 
-    # Switch to agent_only -> upload creates pending_agent, cancelling job transitions submission to cancelled_agent!
+    # Switch to agent_only with NO claimable gemini physics token -> upload returns 409 blocker (never strands orphan job)
     client.put(
         f"{API}/agent-bridge/config",
         headers=hdr,
         json={"ai_execution_mode": "agent_only", "preferred_agent": "gemini"},
+    )
+    blocked_up = client.post(
+        f"{API}/submissions/upload",
+        headers=hdr,
+        data={"student_id": str(stu["id"]), "subject": "physics", "title": "无权拦截测试", "total_score": "100"},
+        files=[("files", ("p.png", _png_bytes(), "image/png"))],
+    )
+    assert blocked_up.status_code == 409
+
+    # Issue claimable gemini physics write token -> upload creates pending_agent, cancelling transitions to cancelled_agent!
+    client.post(
+        f"{API}/agent-bridge/tokens",
+        headers=hdr,
+        json={"agent_kind": "gemini", "subjects": ["physics"], "can_write": True},
     )
     up = client.post(
         f"{API}/submissions/upload",

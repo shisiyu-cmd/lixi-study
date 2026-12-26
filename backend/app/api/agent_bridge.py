@@ -19,6 +19,7 @@ from app.services.agent_bridge import (
     AGENT_NAMES,
     EXECUTION_MODES,
     _check_submission_safe_for_agent_grading,
+    approve_and_apply_variant_job,
     assert_agent_scope,
     assert_job_access,
     authenticate_agent_token,
@@ -407,6 +408,29 @@ def get_workbench_job(
     item = serialize_job(job)
     item["prompt"] = build_agent_prompt_for_job(job)
     return item
+
+
+class ApproveJobBody(BaseModel):
+    expected_revision: int | None = None
+
+
+@router.post("/api/v1/agent-bridge/jobs/{job_id}/approve")
+def teacher_approve_variant_job(
+    job_id: int,
+    body: ApproveJobBody | None = None,
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    """Explicit teacher-only gate to approve an Agent variant candidate and apply it to the draft/paper."""
+    tenant, member = ctx
+    job = assert_job_access(db, db.get(AgentJob, job_id), tenant, member, None, write=True)
+    return approve_and_apply_variant_job(
+        db,
+        job,
+        tenant=tenant,
+        member=member,
+        expected_revision=body.expected_revision if body else None,
+    )
 
 
 @router.post("/api/v1/agent-bridge/jobs/{job_id}/cancel")

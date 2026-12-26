@@ -1,7 +1,7 @@
 {
   "name": "lixi-studio",
   "displayName": "理析学情工作台",
-  "version": "1.1.8",
+  "version": "1.1.9",
   "description": "将本地「理析学情」理科智能出卷、拍卷复核与学情诊断系统以 Agent-First 方式接入 Antigravity，免第三方 API Key 完成变式出题、拍卷批改与侧栏工作台联动。",
   "suggestedPrompts": [
     "查看理析学情当前待处理的变式出题和拍卷批改任务并逐一完成",

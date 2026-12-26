@@ -294,25 +294,47 @@ def targets(db, ctx, exam_id):
     return {p.id: (p, sid) for p, sid in rows}
 
 
-def header(p):
+def _legacy_header(p):
     return ["卷号", "SID", "姓名"] + [f"第{i}题" for i in range(1, len(p.items) + 1)]
+
+
+def header(p):
+    """Per-row version-bound sheet header (keeps D2=第1题 for teacher ergonomics, appends 版本 & 试卷指纹)."""
+    return _legacy_header(p) + ["版本", "试卷指纹"]
+
+
+def _paper_version_stamp(p: Paper) -> tuple[int, str]:
+    from app.services.paper_snapshot import compute_manifest_version, ensure_item_identities
+
+    rev = int(getattr(p, "revision", 1) or 1)
+    mv = getattr(p, "manifest_version", None) or compute_manifest_version(
+        ensure_item_identities(list(p.items or [])),
+        title=p.exam.title,
+        stage=p.exam.stage,
+        subject=p.exam.subject,
+    )
+    return rev, mv
 
 
 @router.get("/assignments/{exam_id}/sheet")
 def sheet(exam_id: int, ctx=Depends(get_active_teacher_tenant), db: Session = Depends(get_db)):
     roster = targets(db, ctx, exam_id)
+    sample_p = next(iter(roster.values()))[0]
     book = Workbook()
     ws = book.active
     ws.title = "答卷录入"
-    ws.append(header(next(iter(roster.values()))[0]))
+    ws.append(header(sample_p))
     ws.freeze_panes = "D2"
+    n_items = len(sample_p.items)
     for p, sid in roster.values():
         if p.submission_id:
             continue
-        ws.append([p.id, sid, p.student.name] + [""] * len(p.items))
+        cur_rev, cur_mv = _paper_version_stamp(p)
+        ws.append([p.id, sid, p.student.name] + [""] * n_items + [cur_rev, cur_mv])
         ws.cell(ws.max_row, 3).data_type = "s"
-        for cell in ws[ws.max_row][3:]:
+        for cell in ws[ws.max_row][3 : 3 + n_items]:
             cell.number_format = "@"
+        ws.cell(ws.max_row, 3 + n_items + 2).number_format = "@"
     ws.column_dimensions["B"].width = 16
     ws.column_dimensions["C"].width = 18
     buf = io.BytesIO()
@@ -331,7 +353,10 @@ def import_sheet(
     db: Session = Depends(get_db),
 ):
     roster = targets(db, ctx, exam_id)
-    expected = header(next(iter(roster.values()))[0])
+    sample_p = next(iter(roster.values()))[0]
+    n_items = len(sample_p.items)
+    expected = header(sample_p)
+    legacy_expected = _legacy_header(sample_p)
     if (file.size or 0) > 5_000_000:
         raise HTTPException(413, "文件超过 5 MB")
     try:
@@ -351,11 +376,19 @@ def import_sheet(
         book.close()
     except Exception:
         raise HTTPException(422, "请使用下载的 xlsx 模板，最多 1000 行")
-    if len(rows) > 1001 or not rows or list(rows[0]) != expected:
+    if len(rows) > 1001 or not rows:
+        raise HTTPException(422, "表头不匹配，请重新下载")
+    head_row = [c for c in rows[0] if c is not None]
+    if head_row == expected:
+        has_version_cols = True
+    elif head_row == legacy_expected:
+        has_version_cols = False
+    else:
         raise HTTPException(422, "表头不匹配，请重新下载")
     pending = {}
     for i, row in enumerate(rows[1:], 2):
-        if not any(x is not None for x in row[3:]):
+        ans_slice = row[3 : 3 + n_items]
+        if not any(x is not None and str(x).strip() != "" for x in ans_slice):
             continue
         pair = roster.get(row[0])
         if not pair or pair[1] != row[1] or pair[0].student.name != row[2]:
@@ -363,15 +396,43 @@ def import_sheet(
         p = pair[0]
         if p.submission_id or p.id in pending:
             raise HTTPException(409, f"第 {i} 行试卷已提交或重复")
-        answers = [str(x).strip() if x is not None else "" for x in row[3:]]
+        cur_rev, cur_mv = _paper_version_stamp(p)
+        if has_version_cols:
+            raw_rev = row[3 + n_items] if len(row) > 3 + n_items else None
+            raw_mv = row[3 + n_items + 1] if len(row) > 3 + n_items + 1 else None
+            try:
+                sheet_rev = int(str(raw_rev).strip()) if raw_rev is not None and str(raw_rev).strip() != "" else None
+            except (TypeError, ValueError):
+                sheet_rev = -1
+            sheet_mv = str(raw_mv).strip() if raw_mv is not None else ""
+            if sheet_rev != cur_rev or not sheet_mv or sheet_mv != cur_mv:
+                raise HTTPException(
+                    409,
+                    f"第 {i} 行试卷已修订（当前第 {cur_rev} 版），Excel 模板版本已过期，请重新下载最新答案表核对题序后再导入",
+                )
+        elif cur_rev > 1:
+            raise HTTPException(
+                409,
+                f"第 {i} 行使用不含版本号的旧版 Excel 模板，且该试卷已修订至第 {cur_rev} 版，请重新下载最新答案表核对题序后再导入",
+            )
+        answers = [str(x).strip() if x is not None else "" for x in ans_slice]
         if any(a.startswith("=") for a in answers):
             raise HTTPException(422, f"第 {i} 行不支持 Excel 公式，请填写答案文本")
-        pending[p.id] = (p, answers)
+        pending[p.id] = (p, answers, cur_rev, cur_mv)
     if not pending:
         raise HTTPException(422, "表格中没有可录入的答案")
     reviews = 0
-    for p, answers in pending.values():
-        sub = grade(db, p, user, answers, role="teacher", commit=False)
+    for p, answers, lock_rev, lock_mv in pending.values():
+        sub = grade(
+            db,
+            p,
+            user,
+            answers,
+            role="teacher",
+            commit=False,
+            expected_revision=lock_rev,
+            expected_manifest_version=lock_mv,
+        )
         reviews += int(sub.status == "review_needed")
     db.commit()
     return dict(count=len(pending), reviews=reviews)
@@ -447,6 +508,8 @@ def entry(
             commit=False,
             hints_used=parsed_body.hints_used,
             force_review_reason=force_review,
+            expected_revision=parsed_body.expected_revision if parsed_body.expected_revision is not None else int(getattr(p, "revision", 1) or 1),
+            expected_manifest_version=parsed_body.manifest_version or getattr(p, "manifest_version", None),
         )
         db.commit()
         return result
