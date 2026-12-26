@@ -395,7 +395,7 @@ def test_v119_p0_3_excel_version_lock_slot_ids_and_concurrent_submit_race(client
     buf_leg = io.BytesIO()
     wb_leg.save(buf_leg)
 
-    swap_idx = next(i for i in range(1, 5) if keys1[i] != keys1[0])
+    swap_idx = next((i for i in range(1, 5) if keys1[i] != keys1[0]), 1)
     order = list(range(5))
     order[0], order[swap_idx] = order[swap_idx], order[0]
     assert client.put(
@@ -460,7 +460,7 @@ def test_v119_p0_3_excel_version_lock_slot_ids_and_concurrent_submit_race(client
     # 3) Concurrent teacher edit between validate_submission_version and grade() commit -> 409 rollback!
     p3 = _make_paper()
     keys3 = [q["key"] for q in p3["items"]]
-    swap3 = next(i for i in range(1, 5) if keys3[i] != keys3[0])
+    swap3 = next((i for i in range(1, 5) if keys3[i] != keys3[0]), 1)
     ord3 = list(range(5))
     ord3[0], ord3[swap3] = ord3[swap3], ord3[0]
     real_grade = papers_api.grade

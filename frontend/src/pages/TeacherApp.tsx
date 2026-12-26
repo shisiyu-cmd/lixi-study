@@ -71,6 +71,7 @@ import { RosterTools } from '../features/classroom/RosterTools'
 import { ExamStudioPage } from '../features/exam-studio/ExamStudioPage'
 import type { Paper, PaperViewportState } from '../features/exam-studio/models'
 import { UploadHub } from '../features/grading/UploadHub'
+import { TeacherMobileShell } from '../features/mobile/TeacherMobileShell'
 import { MistakeBook } from '../features/review/MistakeBook'
 import { Subjects } from '../features/shared/Subjects'
 import { Builder } from '../features/workbench/Builder'
@@ -106,6 +107,24 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
   const [examId, chooseExam] = useState<number>(),
     [reviewId, chooseReview] = useState<number>()
   const [menuOpen, showMenu] = useState(false)
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 767px)').matches : false,
+  )
+  const [forceDesktopOnMobile, setForceDesktopOnMobile] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('lixi_force_desktop_mobile') === '1'
+    } catch {
+      return false
+    }
+  })
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const mq = window.matchMedia('(max-width: 767px)')
+    const onChange = (e: MediaQueryListEvent) => setIsMobileViewport(e.matches)
+    setIsMobileViewport(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('lixi_sidebar_collapsed') === '1'
@@ -702,6 +721,37 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
 
   const sm = SUBJECT_META[subject]
 
+  if (isMobileViewport && !hasNativeWebView() && !forceDesktopOnMobile) {
+    return (
+      <TeacherMobileShell
+        user={user}
+        spaces={spaces}
+        space={space}
+        subject={subject}
+        options={options}
+        setSubject={setSubject}
+        students={students}
+        classrooms={classrooms}
+        dashboard={dashboard}
+        loadingDash={loadingDash}
+        onRefreshAll={() => {
+          void loadBaseData()
+          void loadDashboard()
+        }}
+        onSwitchToParentPreview={onSwitchToParentPreview}
+        onSwitchToFullDesktop={() => {
+          try {
+            sessionStorage.setItem('lixi_force_desktop_mobile', '1')
+          } catch {
+            // ignore
+          }
+          setForceDesktopOnMobile(true)
+        }}
+        onLogout={handleLogoutSafe}
+      />
+    )
+  }
+
   return (
     <div className="min-h-screen flex bg-[var(--bg-canvas)]">
       {/* Collapsible Sidebar */}
@@ -848,6 +898,25 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
               <Menu size={17} />
               {selectedStudentId ? '学生诊断' : navItems.find((n) => n.id === tab)?.label}
             </Button>
+            {isMobileViewport && forceDesktopOnMobile && (
+              <Button
+                variant="secondary"
+                size="sm"
+                type="button"
+                className="md:hidden shrink-0"
+                onClick={() => {
+                  try {
+                    sessionStorage.removeItem('lixi_force_desktop_mobile')
+                  } catch {
+                    // ignore
+                  }
+                  setForceDesktopOnMobile(false)
+                }}
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                返回移动伴侣
+              </Button>
+            )}
             <h1 className="hidden md:block text-[15px] font-semibold tracking-tight text-slate-900 truncate">
               {selectedStudentId ? '学生学情诊断' : navItems.find((n) => n.id === tab)?.label}
             </h1>
