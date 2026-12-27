@@ -300,7 +300,8 @@ export function ExamStudioPage(props: StudioProps) {
           {teacher && opened?.mode === 'draft' && (
             <DraftDispatch key={opened.id + '-' + opened.revision} paper={opened}
               students={model.students} classes={model.classes}
-              disabled={model.busy || model.saveStatus.state !== 'saved'} />
+              disabled={model.busy || model.saveStatus.state !== 'saved'}
+              onDelete={() => model.deleteDraft(opened)} />
           )}
           <StudentTaskCenter
             {...model}

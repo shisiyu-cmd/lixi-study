@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import io
 import re
 import tempfile
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
+import pypdfium2 as pdfium
 import typst
+
+_TYPS_PDFIUM_LOCK = Lock()
+
+
+def _pdf_page_count(pdf_bytes: bytes) -> int:
+    with _TYPS_PDFIUM_LOCK, closing(pdfium.PdfDocument(pdf_bytes)) as doc:
+        return len(doc)
 
 from app.services.diagrams import classify_figure_tier, figure_width_mm, figure_width_pct
 from app.services.print_layout import page_setup
@@ -434,105 +444,161 @@ def compile_exam_typst_pdf(
     score_hdr = ", ".join([f"[*题号*]"] + [f"[*{c}*]" for c in sec_nums] + ["[*总分*]"])
     score_empty = ", ".join(["[得分]"] + ["[]"] * (len(sec_nums) + 1))
 
-    notice_block = (
-        '#rect(width: 100%, stroke: 0.6pt + luma(150), inset: (x: 8pt, y: 6pt), radius: 2pt)[\n'
-        '  #text(size: 8.8pt, fill: luma(55))[\n'
-        '    *注意事项：* 1. 答题前，考生务必将姓名、班级及学生 ID 填写在左侧密封线内及答题卡指定位置；'
-        '2. 选择题请用 2B 铅笔规范填涂答题卡（或填写选项字母），非选择题请用黑色签字笔在指定区域规范书写推导过程；'
-        '3. 严禁在密封线内作答，保持卷面整洁，字迹清晰。\n'
-        '  ]\n'
-        ']\n'
-        f'#align(center, table(columns: ({score_cols}), inset: (x: 10pt, y: 4pt), align: center, stroke: 0.5pt + luma(140), {score_hdr}, {score_empty}))\n'
-        '#v(4pt)\n'
-        if not is_key
-        else '#line(length: 100%, stroke: 0.8pt + luma(150))\n#v(4pt)\n'
-    )
-
-    setup = page_setup(layout, key=is_key) + """
-#set par(leading: 0.74em, spacing: 0.55em)
-#let question(body) = layout(size => {
-  let h = measure(body, width: size.width).height
-  block(width: 100%, breakable: h > 221mm, above: 4pt, below: 6pt, body)
-})
-"""
-    header_typst = (
-        ('#align(left, text(size: 9pt, weight: "bold", fill: luma(70))[绝密 ★ 启用前])\n' if not is_key else "")
-        + f'#align(center, text(size: 11pt, fill: luma(60))[{_line_to_typst(exam_tag)}])\n'
-        + f'#align(center, text(size: 16pt, weight: "bold")[{_line_to_typst(title)}])\n'
-        + f'#align(center, text(size: 9.5pt, fill: luma(70))[{_line_to_typst(subtitle)}])\n'
-        + '#v(2pt)\n'
-        + notice_block
-    )
-
-    svg_assets: dict[str, str] = {}
-    body_lines: list[str] = []
-    question: list[str] = []
-
-    def flush_question():
-        if question:
-            body_lines.append("#question[\n" + "\n".join(question) + "\n]")
-            question.clear()
-    fig_counter = 0
-    for sec in sections:
-        flush_question()
-        if sec.get("heading"):
-            body_lines.append(f'#v(6pt)\n#text(size: 11.5pt, weight: "bold")[{_line_to_typst(sec["heading"])}]\n#v(2pt)')
-        for line in sec.get("lines", []):
-            if line.get("spacer"):
-                flush_question()
-            elif line.get("section_header"):
-                flush_question()
-                hdr = _line_to_typst(line["section_header"])
-                note = _line_to_typst(line.get("section_note", ""))
-                body_lines.append(
-                    f'#block(sticky: true, breakable: false, above: 6pt, below: 3pt)[#text(size: 11.5pt, weight: "bold")[{hdr}]　#text(size: 9.2pt, fill: luma(75))[{note}]]'
-                )
-            elif line.get("choices"):
-                ch_list = line["choices"]
-                max_len = max(len(str(c)) for c in ch_list) if ch_list else 10
-                limit = 7 if layout == "a4_double" else 14
-                cols = "1fr, " * (4 if max_len <= limit else 2 if max_len <= limit * 2 else 1)
-                cells = ", ".join(f"[{_line_to_typst(c)}]" for c in ch_list)
-                question.append(f'#pad(left: 1.2em, grid(columns: ({cols}), row-gutter: 5pt, column-gutter: 10pt, {cells}))')
-            elif line.get("answer_box"):
-                h_pt = int(line.get("height_pt", 76))
-                question.append(
-                    f'#rect(width: 100%, height: {h_pt}pt, stroke: 0.45pt + luma(195), radius: 2pt, inset: 6pt)[#text(size: 9.5pt, fill: luma(110))[解：]]'
-                )
-            elif line.get("svg"):
-                fig_counter += 1
-                fname = f"fig_{fig_counter}.svg"
-                svg_assets[fname] = line["svg"]
-                fig_tier = line.get("figure_tier") or classify_figure_tier(
-                    line.get("figure_spec"),
-                    line["svg"],
-                    line.get("caption", ""),
-                )
-                width_pct = figure_width_pct(fig_tier, layout, line["svg"])
-                question.append(f'#align(center)[#image("{fname}", width: {width_pct}%, height: auto)]')
-                if line.get("caption"):
-                    question.append(
-                        f'#align(center, text(size: 8.5pt, fill: luma(95))[{_line_to_typst(line["caption"])}]) #parbreak()'
-                    )
-            elif line.get("muted"):
-                question.append(f'#text(size: 9.5pt, fill: luma(75))[{_line_to_typst(line["text"])}] #parbreak()')
-            elif line.get("bold"):
-                question.append(f'#text(weight: "bold")[{_line_to_typst(line["text"])}] #parbreak()')
-            else:
-                question.append(f'{_line_to_typst(line["text"])} #parbreak()')
-
-    flush_question()
-    body_flow = "\n".join(body_lines)
+    # A3 exams are printed on a single A3 sheet (front 1-2 + back 3-4 = 2 pages max).
+    # Start with comfortable Chinese exam proportions and progressively tighten only if
+    # the compiled paper overflows onto a second A3 sheet.
     if is_a3:
-        source = setup + "#columns(2, gutter: 18mm)[\n" + header_typst + body_flow + "\n]"
-    elif is_double:
-        source = setup + header_typst + "#columns(2, gutter: 9mm)[\n" + body_flow + "\n]"
+        profiles = [
+            dict(text_pt=9.8, leading=0.62, spacing=0.42, q_above=3.0, q_below=4.5,
+                 margins=(12, 13, 14 if is_key else 23, 12), gutter=15, fig_scale=0.94,
+                 box_scale=0.60, compact_cover=False, choice_rg=4, sec_above=5, sec_below=2.5),
+            dict(text_pt=9.2, leading=0.54, spacing=0.32, q_above=2.2, q_below=3.2,
+                 margins=(11, 12, 12 if is_key else 22, 11), gutter=13, fig_scale=0.80,
+                 box_scale=0.35, compact_cover=True, choice_rg=3.5, sec_above=4, sec_below=2),
+            dict(text_pt=8.7, leading=0.47, spacing=0.24, q_above=1.6, q_below=2.4,
+                 margins=(10, 11, 11 if is_key else 21, 10), gutter=11, fig_scale=0.68,
+                 box_scale=0.18, compact_cover=True, choice_rg=3, sec_above=3.2, sec_below=1.6),
+            dict(text_pt=8.2, leading=0.42, spacing=0.18, q_above=1.2, q_below=1.8,
+                 margins=(9, 10, 10 if is_key else 20, 9), gutter=9, fig_scale=0.58,
+                 box_scale=0.0, compact_cover=True, choice_rg=2.5, sec_above=2.5, sec_below=1.2),
+        ]
     else:
-        source = setup + header_typst + body_flow
-    with tempfile.TemporaryDirectory() as td:
-        root = Path(td)
+        profiles = [
+            dict(text_pt=10.5, leading=0.74, spacing=0.55, q_above=4.0, q_below=6.0,
+                 margins=None, gutter=9, fig_scale=1.0,
+                 box_scale=1.0, compact_cover=False, choice_rg=5, sec_above=6, sec_below=3),
+        ]
+
+    def _build_source(prof: dict[str, Any]) -> tuple[str, dict[str, str]]:
+        compact = bool(prof["compact_cover"])
+        notice_sz = 7.8 if compact else 8.8
+        notice_pad = "(x: 6pt, y: 4pt)" if compact else "(x: 8pt, y: 6pt)"
+        tbl_pad = "(x: 8pt, y: 2.5pt)" if compact else "(x: 10pt, y: 4pt)"
+        notice_block = (
+            f'#rect(width: 100%, stroke: 0.6pt + luma(150), inset: {notice_pad}, radius: 2pt)[\n'
+            f'  #text(size: {notice_sz}pt, fill: luma(55))[\n'
+            '    *注意事项：* 1. 答题前，考生务必将姓名、班级及学生 ID 填写在左侧密封线内及答题卡指定位置；'
+            '2. 选择题请用 2B 铅笔规范填涂答题卡（或填写选项字母），非选择题请用黑色签字笔在指定区域规范书写推导过程；'
+            '3. 严禁在密封线内作答，保持卷面整洁，字迹清晰。\n'
+            '  ]\n'
+            ']\n'
+            f'#align(center, table(columns: ({score_cols}), inset: {tbl_pad}, align: center, stroke: 0.5pt + luma(140), {score_hdr}, {score_empty}))\n'
+            f'#v({2 if compact else 4}pt)\n'
+            if not is_key
+            else '#line(length: 100%, stroke: 0.8pt + luma(150))\n#v(3pt)\n'
+        )
+
+        setup = page_setup(
+            layout,
+            key=is_key,
+            text_pt=float(prof["text_pt"]),
+            margins_override=prof["margins"],
+        ) + f"""
+#set par(leading: {prof["leading"]}em, spacing: {prof["spacing"]}em)
+#let question(body) = layout(size => {{
+  let h = measure(body, width: size.width).height
+  block(width: 100%, breakable: h > 221mm, above: {prof["q_above"]}pt, below: {prof["q_below"]}pt, body)
+}})
+"""
+        title_pt = 13.5 if compact else (15 if is_a3 else 16)
+        tag_pt = 9.5 if compact else 11
+        sub_pt = 8.5 if compact else 9.5
+        header_typst = (
+            (f'#align(left, text(size: {8 if compact else 9}pt, weight: "bold", fill: luma(70))[绝密 ★ 启用前])\n' if not is_key else "")
+            + f'#align(center, text(size: {tag_pt}pt, fill: luma(60))[{_line_to_typst(exam_tag)}])\n'
+            + f'#align(center, text(size: {title_pt}pt, weight: "bold")[{_line_to_typst(title)}])\n'
+            + f'#align(center, text(size: {sub_pt}pt, fill: luma(70))[{_line_to_typst(subtitle)}])\n'
+            + f'#v({1 if compact else 2}pt)\n'
+            + notice_block
+        )
+
+        svg_assets: dict[str, str] = {}
+        body_lines: list[str] = []
+        question: list[str] = []
+
+        def flush_question():
+            if question:
+                body_lines.append("#question[\n" + "\n".join(question) + "\n]")
+                question.clear()
+
+        fig_counter = 0
+        sec_title_pt = round(float(prof["text_pt"]) + 0.9, 1)
+        sec_note_pt = round(max(7.6, float(prof["text_pt"]) - 1.1), 1)
+        muted_pt = round(max(7.6, float(prof["text_pt"]) - 0.9), 1)
+        cap_pt = round(max(7.2, float(prof["text_pt"]) - 1.7), 1)
+
+        for sec in sections:
+            flush_question()
+            if sec.get("heading"):
+                body_lines.append(
+                    f'#v({prof["sec_above"]}pt)\n#text(size: {sec_title_pt}pt, weight: "bold")[{_line_to_typst(sec["heading"])}]\n#v({prof["sec_below"]}pt)'
+                )
+            for line in sec.get("lines", []):
+                if line.get("spacer"):
+                    flush_question()
+                elif line.get("section_header"):
+                    flush_question()
+                    hdr = _line_to_typst(line["section_header"])
+                    note = _line_to_typst(line.get("section_note", ""))
+                    body_lines.append(
+                        f'#block(sticky: true, breakable: false, above: {prof["sec_above"]}pt, below: {prof["sec_below"]}pt)[#text(size: {sec_title_pt}pt, weight: "bold")[{hdr}]　#text(size: {sec_note_pt}pt, fill: luma(75))[{note}]]'
+                    )
+                elif line.get("choices"):
+                    ch_list = line["choices"]
+                    max_len = max(len(str(c)) for c in ch_list) if ch_list else 10
+                    limit = 7 if layout == "a4_double" else 14
+                    cols = "1fr, " * (4 if max_len <= limit else 2 if max_len <= limit * 2 else 1)
+                    cells = ", ".join(f"[{_line_to_typst(c)}]" for c in ch_list)
+                    question.append(
+                        f'#pad(left: 1.2em, grid(columns: ({cols}), row-gutter: {prof["choice_rg"]}pt, column-gutter: 8pt, {cells}))'
+                    )
+                elif line.get("answer_box"):
+                    box_scale = float(prof["box_scale"])
+                    if box_scale <= 0:
+                        question.append(f'#text(size: {muted_pt}pt, fill: luma(110))[解：] #parbreak()')
+                    else:
+                        h_pt = max(18, int(round(int(line.get("height_pt", 76)) * box_scale)))
+                        question.append(
+                            f'#rect(width: 100%, height: {h_pt}pt, stroke: 0.45pt + luma(195), radius: 2pt, inset: 4pt)[#text(size: {muted_pt}pt, fill: luma(110))[解：]]'
+                        )
+                elif line.get("svg"):
+                    fig_counter += 1
+                    fname = f"fig_{fig_counter}.svg"
+                    svg_assets[fname] = line["svg"]
+                    fig_tier = line.get("figure_tier") or classify_figure_tier(
+                        line.get("figure_spec"),
+                        line["svg"],
+                        line.get("caption", ""),
+                    )
+                    base_pct = figure_width_pct(fig_tier, layout, line["svg"])
+                    width_pct = max(14, int(round(base_pct * float(prof["fig_scale"]))))
+                    question.append(f'#align(center)[#image("{fname}", width: {width_pct}%, height: auto)]')
+                    if line.get("caption"):
+                        question.append(
+                            f'#align(center, text(size: {cap_pt}pt, fill: luma(95))[{_line_to_typst(line["caption"])}]) #parbreak()'
+                        )
+                elif line.get("muted"):
+                    question.append(f'#text(size: {muted_pt}pt, fill: luma(75))[{_line_to_typst(line["text"])}] #parbreak()')
+                elif line.get("bold"):
+                    question.append(f'#text(weight: "bold")[{_line_to_typst(line["text"])}] #parbreak()')
+                else:
+                    question.append(f'{_line_to_typst(line["text"])} #parbreak()')
+
+        flush_question()
+        body_flow = "\n".join(body_lines)
+        if is_a3:
+            source = setup + f"#columns(2, gutter: {prof['gutter']}mm)[\n" + header_typst + body_flow + "\n]"
+        elif is_double:
+            source = setup + header_typst + f"#columns(2, gutter: {prof['gutter']}mm)[\n" + body_flow + "\n]"
+        else:
+            source = setup + header_typst + body_flow
+        return source, svg_assets
+
+    def _compile_source(root: Path, source: str, svg_assets: dict[str, str]) -> bytes:
         for fname, content in svg_assets.items():
-            (root / fname).write_text(content, encoding="utf-8")
+            target = root / fname
+            if not target.exists():
+                target.write_text(content, encoding="utf-8")
         main_typ = root / "exam.typ"
         main_typ.write_text(source, encoding="utf-8")
         try:
@@ -550,6 +616,18 @@ def compile_exam_typst_pdf(
                 raise
             main_typ.write_text(plain, encoding="utf-8")
             return typst.compile(str(main_typ))
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        last_pdf = b""
+        for idx, prof in enumerate(profiles):
+            source, svg_assets = _build_source(prof)
+            last_pdf = _compile_source(root, source, svg_assets)
+            if not is_a3 or idx == len(profiles) - 1:
+                return last_pdf
+            if _pdf_page_count(last_pdf) <= 2:
+                return last_pdf
+        return last_pdf
 
 
 # ==================== Word (.docx) Native OMML Math Renderer ====================

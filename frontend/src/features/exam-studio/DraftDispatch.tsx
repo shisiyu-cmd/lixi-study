@@ -1,14 +1,23 @@
+import { Trash2 } from 'lucide-react'
 import { useRef, useState } from 'react'
-import { Button, Select } from '../../components/ui'
+import { Button, Modal, Select } from '../../components/ui'
 import { action } from '../../lib/api'
 import type { Classroom, Student } from '../../types'
 import type { Paper } from './models'
 
-type Props = { paper: Paper; students: Student[]; classes: Classroom[]; disabled: boolean }
+type Props = {
+  paper: Paper
+  students: Student[]
+  classes: Classroom[]
+  disabled: boolean
+  onDelete?: () => Promise<void> | void
+}
 
-export function DraftDispatch({ paper, students, classes, disabled }: Props) {
+export function DraftDispatch({ paper, students, classes, disabled, onDelete }: Props) {
   const [target, select] = useState('')
   const [sending, setSending] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [confirmOpen, setConfirmOpen] = useState(false)
   const [receipt, setReceipt] = useState('')
   const [error, setError] = useState('')
   const requests = useRef(new Map<string, string>())
@@ -41,6 +50,17 @@ export function DraftDispatch({ paper, students, classes, disabled }: Props) {
     }
   }
 
+  async function confirmDelete() {
+    if (!onDelete || deleting) return
+    setDeleting(true)
+    try {
+      await onDelete()
+      setConfirmOpen(false)
+    } finally {
+      setDeleting(false)
+    }
+  }
+
   return (
     <section aria-label="派发已保存的试卷" className="rounded-xl border border-teal-200 bg-teal-50/60 px-4 py-3 space-y-2">
       <div className="flex flex-wrap items-center gap-3">
@@ -51,17 +71,44 @@ export function DraftDispatch({ paper, students, classes, disabled }: Props) {
           </p>
         </div>
         <div className="min-w-0 w-full sm:w-52">
-          <Select aria-label="派发对象" value={target} disabled={sending || !choices.length}
+          <Select aria-label="派发对象" value={target} disabled={sending || deleting || !choices.length}
             onChange={e => { select(e.target.value); setReceipt(''); setError('') }}>
             <option value="">{choices.length ? '选择学生或班级' : '本学段暂无在读学生'}</option>
             {choices.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}
           </Select>
         </div>
-        <Button disabled={disabled || !!pending || !recipient || !!receipt || !paper.revision}
+        <Button disabled={disabled || deleting || !!pending || !recipient || !!receipt || !paper.revision}
           loading={sending} onClick={() => void send()}>派发当前版本</Button>
+        {onDelete && (
+          <Button
+            variant="ghost"
+            size="sm"
+            type="button"
+            disabled={sending || deleting}
+            className="text-rose-700 hover:bg-rose-50"
+            onClick={() => setConfirmOpen(true)}
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            删除草稿
+          </Button>
+        )}
       </div>
       {receipt && <p role="status" className="text-xs text-teal-900">{receipt}</p>}
       {error && <p role="alert" className="text-xs text-red-800">{error}</p>}
+
+      <Modal open={confirmOpen} onClose={() => !deleting && setConfirmOpen(false)} title="删除试卷草稿？" width="max-w-md">
+        <p className="text-sm text-slate-600 leading-relaxed mb-4">
+          确定永久删除私有草稿「<strong>{paper.title}</strong>」（#{paper.id}）吗？已派发给学生的独立试卷副本不受影响，草稿本身删除后无法恢复。
+        </p>
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" size="sm" type="button" disabled={deleting} onClick={() => setConfirmOpen(false)}>
+            取消
+          </Button>
+          <Button variant="danger" size="sm" type="button" loading={deleting} onClick={() => void confirmDelete()}>
+            确认删除
+          </Button>
+        </div>
+      </Modal>
     </section>
   )
 }

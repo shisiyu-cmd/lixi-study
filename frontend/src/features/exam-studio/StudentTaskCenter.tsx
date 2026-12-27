@@ -1,4 +1,4 @@
-import { Camera, ChevronRight, Lightbulb, Printer, Sparkles } from 'lucide-react'
+import { Camera, ChevronRight, Lightbulb, Printer, Sparkles, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Attach, ResponseField } from '../../components/Answers'
 import { ExamPaperPreview } from '../../components/ExamPaperPreview'
@@ -11,6 +11,7 @@ import {
   EmptyState,
   Hint,
   Input,
+  Modal,
   Pressable,
   Skeleton,
   TierBadge,
@@ -58,6 +59,7 @@ export function StudentTaskCenter(
     addItem,
   } = model
   const [hintStep, setHintStep] = useState<Record<number, number>>({})
+  const [deletingDraft, setDeletingDraft] = useState<import('./models').Paper | null>(null)
   useEffect(() => {
     setHintStep({})
   }, [opened?.id])
@@ -488,24 +490,78 @@ export function StudentTaskCenter(
             />
           )}
           {tasks.data?.map((p) => (
-            <Pressable
-              disabled={busy}
-              className="flex flex-wrap items-center gap-2.5 border-t border-slate-100 pt-4 justify-between text-left"
+            <div
               key={p.id}
-              onClick={() => task(p)}
+              className="flex items-center gap-2 border-t border-slate-100 pt-4"
             >
-              <span>
-                {p.name} · {p.title} #{p.id}
-              </span>
-              <span className="flex flex-wrap items-center gap-2.5 text-xs text-slate-500">
-                {p.count ?? p.items.length} 题 · {p.total} 分 {p.due && ' · 截止 ' + p.due}　
-                {p.mode === 'draft' ? '草稿' : p.status === 'review_needed' ? '待复核' : p.submission ? '已完成' : '待完成'}
-                <ChevronRight size={16} />
-              </span>
-            </Pressable>
+              <Pressable
+                disabled={busy}
+                className="flex flex-1 min-w-0 flex-wrap items-center gap-2.5 justify-between text-left"
+                onClick={() => task(p)}
+              >
+                <span className="truncate">
+                  {p.name} · {p.title} #{p.id}
+                </span>
+                <span className="flex flex-wrap items-center gap-2.5 text-xs text-slate-500">
+                  {p.count ?? p.items.length} 题 · {p.total} 分 {p.due && ' · 截止 ' + p.due}　
+                  {p.mode === 'draft' ? '草稿' : p.status === 'review_needed' ? '待复核' : p.submission ? '已完成' : '待完成'}
+                  <ChevronRight size={16} />
+                </span>
+              </Pressable>
+              {teacher && p.mode === 'draft' && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-label={`删除草稿 ${p.title} #${p.id}`}
+                  title="删除草稿"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setDeletingDraft(p)
+                  }}
+                  className="shrink-0 p-2 rounded-full text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors disabled:opacity-40"
+                >
+                  <Trash2 size={15} />
+                </button>
+              )}
+            </div>
           ))}
         </Card>
       )}
+      <Modal
+        open={Boolean(deletingDraft)}
+        onClose={() => !busy && setDeletingDraft(null)}
+        title="删除试卷草稿？"
+        width="max-w-md"
+      >
+        <p className="text-sm text-slate-600 leading-relaxed mb-4">
+          确定永久删除私有草稿「<strong>{deletingDraft?.title}</strong>」（#{deletingDraft?.id}）吗？已派发给学生的独立试卷副本不受影响，草稿本身删除后无法恢复。
+        </p>
+        <div className="flex justify-end gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            type="button"
+            disabled={busy}
+            onClick={() => setDeletingDraft(null)}
+          >
+            取消
+          </Button>
+          <Button
+            variant="danger"
+            size="sm"
+            type="button"
+            loading={busy}
+            onClick={async () => {
+              const target = deletingDraft
+              if (!target) return
+              await model.deleteDraft(target)
+              setDeletingDraft(null)
+            }}
+          >
+            确认删除
+          </Button>
+        </div>
+      </Modal>
     </>
   )
 }

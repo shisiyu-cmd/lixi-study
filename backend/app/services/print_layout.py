@@ -10,9 +10,18 @@ def resolve_sheet_size(layout: str | None) -> str:
     return "a3" if layout == "a3_double" else "a4"
 
 
-def page_setup(layout: str, *, key: bool = False, sheet: bool = False) -> str:
+def page_setup(
+    layout: str,
+    *,
+    key: bool = False,
+    sheet: bool = False,
+    text_pt: float = 10.5,
+    margins_override: tuple[float, float, float, float] | None = None,
+) -> str:
     a3 = resolve_sheet_size(layout) == "a3"
-    if sheet:
+    if margins_override is not None:
+        margins = margins_override
+    elif sheet:
         margins = (12, 13, 14, 14) if a3 else (12, 13, 13, 13)
     elif a3:
         margins = (14, 16, 16 if key else 26, 14)
@@ -66,7 +75,7 @@ def page_setup(layout: str, *, key: bool = False, sheet: bool = False) -> str:
             + "（第 #p 页 / 共 #counter(page).final().first() 页）])"
         )
     return f"""
-#set text(font: ("SimSun", "Songti SC", "STSong", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"), size: 10.5pt, fill: luma(20))
+#set text(font: ("SimSun", "Songti SC", "STSong", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"), size: {text_pt}pt, fill: luma(20))
 #set page({paper}, margin: (top: {top}mm, bottom: {bottom}mm, left: {left}mm, right: {right}mm),
   background: context {{
     let p = counter(page).get().first()

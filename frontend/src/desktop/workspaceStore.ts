@@ -212,6 +212,23 @@ export function useWorkspaceStore(tenantId: number, userId: number, allowedSubje
     return nextActive
   }, [activeKey])
 
+  const removeResource = useCallback(
+    (kind: WorkspaceTabKind, resourceId: number | string) => {
+      const targetId = String(resourceId)
+      setTabs((prev) => {
+        const rest = prev.filter((t) => !(t.kind === kind && String(t.resourceId) === targetId))
+        if (rest.length !== prev.length) {
+          setActiveKey((cur) => (rest.some((t) => t.key === cur) ? cur : ''))
+        }
+        return rest
+      })
+      setRecentDocs((prev) =>
+        prev.filter((t) => !(t.kind === kind && String(t.resourceId) === targetId)),
+      )
+    },
+    [],
+  )
+
   const cycleTab = useCallback(
     (delta: 1 | -1): WorkspaceTab | null => {
       if (tabs.length <= 1) return null
@@ -247,6 +264,7 @@ export function useWorkspaceStore(tenantId: number, userId: number, allowedSubje
     openOrActivateTab,
     updateTabMeta,
     closeTab,
+    removeResource,
     cycleTab,
     resolveOverflow,
     dismissOverflow: () => setOverflowCandidate(null),

@@ -370,7 +370,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
         } catch (e) {
           if (ticket !== openRequest.current) return
           toast(e instanceof Error ? e.message : '该文档已失效或无访问权限，已移除标签', 'error')
-          workspace.closeTab(target.key)
+          workspace.removeResource(target.kind, target.resourceId)
         }
         return
       }
@@ -387,7 +387,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
         setTab('builder')
       }
     },
-    [tab, options, workspace.openOrActivateTab, workspace.closeTab, toast],
+    [tab, options, workspace.openOrActivateTab, workspace.removeResource, toast],
   )
 
   const handleStudioActionRegister = useCallback(
@@ -1356,6 +1356,10 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
                   setActivePaperDoc(undefined)
                   workspace.setActiveKey('')
                 }}
+                onDraftDeleted={(draftId) => {
+                  workspace.removeResource('paper_draft', draftId)
+                  setActivePaperDoc((cur) => (cur?.mode === 'draft' && cur.id === draftId ? undefined : cur))
+                }}
                 onStartPresentation={(p, idx) => openPresentationForCurrent(p, idx ?? 0, false)}
                 onStudioActionRegister={handleStudioActionRegister}
                 role="teacher"
@@ -1451,6 +1455,18 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
         onClose={() => setRecentOpen(false)}
         recentDocs={workspace.recentDocs}
         onOpenRecent={(doc) => void activateWorkspaceTab(doc)}
+        onDeleteDraft={async (doc) => {
+          const draftId = Number(doc.resourceId)
+          try {
+            await api.deletePaperDraft(draftId)
+            workspace.removeResource('paper_draft', draftId)
+            setActivePaperDoc((cur) => (cur?.mode === 'draft' && cur.id === draftId ? undefined : cur))
+            setStudioEntry((v) => v + 1)
+            toast(`已删除草稿「${doc.title}」`, 'success')
+          } catch (e) {
+            toast(e instanceof Error ? e.message : '删除草稿失败', 'error')
+          }
+        }}
         onResumeCheckpoint={(cp) => {
           if (cp.subject && !options.includes(cp.subject as SubjectType)) {
             toast('当前账号未获授权访问该学科的暂存记录，已取消恢复。', 'error')

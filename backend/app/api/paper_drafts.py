@@ -29,8 +29,8 @@ from app.api.papers import (
     summary,
 )
 from app.core.database import get_db
-from app.models.entities import Exam
-from app.models.learning import PaperDraft
+from app.models.entities import Exam, ExamSubmission
+from app.models.learning import AgentJob, Paper, PaperDraft, WorkspaceCheckpoint
 from app.schemas.paper_requests import DraftRequest
 from app.schemas.schemas import StageType, SubjectType
 from app.services import omr, preview_render
@@ -79,6 +79,50 @@ def recent_drafts(
 def get_draft(draft=Depends(draft_by_id)):
     """Recover any owned draft by ID (even older than the 20 most recent drafts), enforcing tenant & subject."""
     return summary(draft, "teacher")
+
+
+@router.delete("/{pid}")
+def delete_draft(
+    draft=Depends(draft_by_id),
+    ctx=Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    """Delete an owned private paper draft without affecting any independently dispatched student copies."""
+    tenant, member = ctx
+    exam = draft.exam
+    if exam.source_mode != "draft":
+        raise HTTPException(409, "仅允许删除私有试卷草稿")
+    has_assigned = (
+        db.query(Paper.id).filter(Paper.exam_id == exam.id).first() is not None
+        or db.query(ExamSubmission.id).filter(ExamSubmission.exam_id == exam.id).first() is not None
+    )
+    if has_assigned:
+        raise HTTPException(409, "该记录已关联学生试卷或答卷，禁止作为草稿删除")
+
+    draft_id = draft.id
+    # Cancel any in-flight agent jobs targeting this draft so external agents cannot write back to a deleted draft.
+    db.query(AgentJob).filter(
+        AgentJob.tenant_id == tenant.id,
+        AgentJob.resource_kind == "draft",
+        AgentJob.resource_id == draft_id,
+        AgentJob.status.in_(("pending", "claimed")),
+    ).update(
+        {"status": "cancelled", "validation_error": "所属试卷草稿已被教师删除"},
+        synchronize_session=False,
+    )
+    # Remove any private edit recovery checkpoints belonging to this draft.
+    db.query(WorkspaceCheckpoint).filter(
+        WorkspaceCheckpoint.tenant_id == tenant.id,
+        WorkspaceCheckpoint.user_id == member.user_id,
+        WorkspaceCheckpoint.doc_type == "paper_edit",
+        WorkspaceCheckpoint.resource_key.in_((f"draft:{draft_id}", str(draft_id))),
+    ).delete(synchronize_session=False)
+
+    db.delete(draft)
+    db.flush()
+    db.delete(exam)
+    db.commit()
+    return {"deleted": True, "id": draft_id}
 
 
 class DraftSend(BaseModel):

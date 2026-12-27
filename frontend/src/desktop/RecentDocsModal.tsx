@@ -22,6 +22,7 @@ interface Props {
   onClose: () => void
   recentDocs: WorkspaceTab[]
   onOpenRecent: (doc: WorkspaceTab) => void
+  onDeleteDraft?: (doc: WorkspaceTab) => Promise<void>
   onResumeCheckpoint: (cp: CheckpointRow) => void
   onNewPaper: () => void
 }
@@ -31,12 +32,15 @@ export function RecentDocsModal({
   onClose,
   recentDocs,
   onOpenRecent,
+  onDeleteDraft,
   onResumeCheckpoint,
   onNewPaper,
 }: Props) {
   const [tab, setTab] = useState<'recent' | 'recovery'>('recent')
   const [checkpoints, setCheckpoints] = useState<CheckpointRow[]>([])
   const [loading, setLoading] = useState(false)
+  const [confirmDoc, setConfirmDoc] = useState<WorkspaceTab | null>(null)
+  const [deleting, setDeleting] = useState(false)
 
   useEffect(() => {
     if (!open) return
@@ -89,37 +93,52 @@ export function RecentDocsModal({
                 const Icon = doc.kind === 'review' ? FileScan : doc.kind === 'template' ? FilePenLine : ClipboardList
                 const sm = SUBJECT_META[doc.subject as SubjectType]
                 return (
-                  <button
+                  <div
                     key={doc.key}
-                    type="button"
-                    onClick={() => {
-                      onClose()
-                      onOpenRecent(doc)
-                    }}
-                    className="w-full flex items-center justify-between gap-3 px-4 py-3 hover:bg-teal-50/50 text-left transition-colors"
+                    className="flex items-center justify-between gap-2 px-4 py-3 hover:bg-teal-50/50 transition-colors"
                   >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <Icon className="w-4 h-4 text-teal-700 shrink-0" />
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium text-slate-900 truncate">{doc.title}</div>
-                        <div className="text-xs text-slate-500 flex items-center gap-2 mt-0.5">
-                          <span>{sm?.label || doc.subject}</span>
-                          <span>·</span>
-                          <span>
-                            {doc.kind === 'paper_draft'
-                              ? '私有草稿'
-                              : doc.kind === 'paper'
-                                ? '已派发试卷'
-                                : doc.kind === 'template'
-                                  ? '工坊模板'
-                                  : '阅卷复核'}
-                          </span>
-                          {doc.revision ? <span>· v{doc.revision}</span> : null}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose()
+                        onOpenRecent(doc)
+                      }}
+                      className="flex flex-1 min-w-0 items-center justify-between gap-3 text-left"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Icon className="w-4 h-4 text-teal-700 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-slate-900 truncate">{doc.title}</div>
+                          <div className="text-xs text-slate-500 flex items-center gap-2 mt-0.5">
+                            <span>{sm?.label || doc.subject}</span>
+                            <span>·</span>
+                            <span>
+                              {doc.kind === 'paper_draft'
+                                ? '私有草稿'
+                                : doc.kind === 'paper'
+                                  ? '已派发试卷'
+                                  : doc.kind === 'template'
+                                    ? '工坊模板'
+                                    : '阅卷复核'}
+                            </span>
+                            {doc.revision ? <span>· v{doc.revision}</span> : null}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                    <span className="text-xs text-teal-700 font-medium shrink-0">打开 →</span>
-                  </button>
+                      <span className="text-xs text-teal-700 font-medium shrink-0">打开 →</span>
+                    </button>
+                    {doc.kind === 'paper_draft' && onDeleteDraft && (
+                      <button
+                        type="button"
+                        aria-label={`删除草稿 ${doc.title}`}
+                        title="永久删除此草稿"
+                        onClick={() => setConfirmDoc(doc)}
+                        className="p-2 rounded-full text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 )
               })}
             </div>
@@ -176,6 +195,39 @@ export function RecentDocsModal({
           </div>
         )}
       </div>
+      <Modal
+        open={Boolean(confirmDoc)}
+        onClose={() => !deleting && setConfirmDoc(null)}
+        title="删除试卷草稿？"
+        width="max-w-md"
+      >
+        <p className="text-sm text-slate-600 leading-relaxed mb-4">
+          确定永久删除私有草稿「<strong>{confirmDoc?.title}</strong>」吗？已派发给学生的独立试卷副本不受影响。
+        </p>
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" size="sm" type="button" disabled={deleting} onClick={() => setConfirmDoc(null)}>
+            取消
+          </Button>
+          <Button
+            variant="danger"
+            size="sm"
+            type="button"
+            loading={deleting}
+            onClick={async () => {
+              if (!confirmDoc || !onDeleteDraft) return
+              setDeleting(true)
+              try {
+                await onDeleteDraft(confirmDoc)
+                setConfirmDoc(null)
+              } finally {
+                setDeleting(false)
+              }
+            }}
+          >
+            确认删除
+          </Button>
+        </div>
+      </Modal>
     </Modal>
   )
 }

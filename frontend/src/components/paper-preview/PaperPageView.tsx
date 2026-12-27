@@ -47,6 +47,11 @@ export function PaperPageView(props: PageProps) {
   const close = useCallback(() => pick(undefined), [])
   const ruler = useRef<HTMLDivElement>(null)
   const [sizes, measure] = useState<number[]>([])
+  const [a3Density, setA3Density] = useState<0 | 1 | 2 | 3>(0)
+  const effectiveDensity: 0 | 1 | 2 | 3 = wide ? a3Density : 0
+  useLayoutEffect(() => {
+    setA3Density(0)
+  }, [paper.id, paper.revision, paper.items.length, layout, viewMode])
   const blocks = useMemo(
     () =>
       paper.items.map((item, i) => (
@@ -57,11 +62,19 @@ export function PaperPageView(props: PageProps) {
           secInfo={sectionSummary.find((s) => s.start === i)}
           isStudentSheet={student}
           layout={layout}
+          density={effectiveDensity}
         />
       )),
-    [paper.items, sectionSummary, student, layout],
+    [paper.items, sectionSummary, student, layout, effectiveDensity],
   )
-  const cover = <PaperCover paper={paper} sections={sectionSummary.length} isStudentSheet={student} />
+  const cover = (
+    <PaperCover
+      paper={paper}
+      sections={sectionSummary.length}
+      isStudentSheet={student}
+      compact={wide && effectiveDensity >= 1}
+    />
+  )
   useLayoutEffect(() => {
     let mounted = true
     const children = Array.from(ruler.current!.children)
@@ -78,14 +91,20 @@ export function PaperPageView(props: PageProps) {
       mounted = false
       ro.disconnect()
     }
-  }, [blocks, paper])
+  }, [blocks, paper, effectiveDensity])
   const pages = useMemo(() => paginatePaper(layout, sizes[0] || 0, sizes.slice(1)), [layout, sizes])
+  useLayoutEffect(() => {
+    if (wide && sizes.length === paper.items.length + 1 && pages.length > 2 && a3Density < 3) {
+      setA3Density((d) => (d < 3 ? ((d + 1) as 0 | 1 | 2 | 3) : d))
+    }
+  }, [wide, sizes.length, paper.items.length, pages.length, a3Density])
   useLayoutEffect(close, [paper, close])
 
   return (
     <>
       <div
         className="stage-ruler physical-page"
+        data-a3-density={wide ? effectiveDensity : undefined}
         aria-hidden="true"
         inert
         ref={ruler}
@@ -106,7 +125,11 @@ export function PaperPageView(props: PageProps) {
         renderPage={(n, mini) => {
           const label = face(n, wide)
           return (
-            <div className="physical-page stage-face" style={{ width, height }}>
+            <div
+              className="physical-page stage-face"
+              data-a3-density={wide ? effectiveDensity : undefined}
+              style={{ width, height }}
+            >
               {student && n % 2 === 0 && (
                 <div className="stage-seal">
                   <span>姓名 ____________　　 班级 ____________　　 准考证号 ___________________</span>

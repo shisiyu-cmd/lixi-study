@@ -518,6 +518,11 @@ export const api = {
 
   getPaperDraft: (pid: number) => request<Paper>(`/api/v1/paper-drafts/${pid}`),
 
+  deletePaperDraft: (pid: number) =>
+    request<{ deleted: boolean; id: number }>(`/api/v1/paper-drafts/${pid}`, {
+      method: 'DELETE',
+    }),
+
   clonePaperToDraft: (pid: number, isDraft: boolean) =>
     request<Paper>(isDraft ? `/api/v1/paper-drafts/${pid}/clone-draft` : `/api/v1/papers/${pid}/clone-draft`, {
       method: 'POST',

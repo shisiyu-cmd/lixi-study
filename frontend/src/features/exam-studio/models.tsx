@@ -300,6 +300,7 @@ export type StudioProps = {
   onViewportChange?: (vp: PaperViewportState) => void
   onPaperOpened?: (paper: Paper) => void
   onClearPreview?: () => void
+  onDraftDeleted?: (draftId: number) => void
   onStartPresentation?: (paper: Paper, startIndex?: number, externalWindow?: boolean) => void
   onStudioActionRegister?: (actions: {
     openPreflight?: () => void

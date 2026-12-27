@@ -114,7 +114,14 @@
 .stage-ruler { position: fixed; visibility: hidden; pointer-events: none; left: -99999px; top: 0; }
 .stage-face { position: relative; background: white; overflow: hidden; }
 .stage-question { padding: 7px 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+[data-a3-density="0"] .stage-question { padding: 5px 0; gap: 6px; }
+[data-a3-density="1"] .stage-question { padding: 3.5px 0; gap: 4px; }
+[data-a3-density="2"] .stage-question { padding: 2.5px 0; gap: 3px; }
+[data-a3-density="3"] .stage-question { padding: 1.5px 0; gap: 2px; }
 .stage-question svg { max-height: 225px; max-width: 100%; }
+[data-a3-density="1"] .stage-question svg { max-height: 185px; }
+[data-a3-density="2"] .stage-question svg { max-height: 155px; }
+[data-a3-density="3"] .stage-question svg { max-height: 132px; }
 .stage-question .katex { white-space: normal; }
 .stage-item { position: relative; }
 .stage-item[tabindex] { cursor: pointer; }

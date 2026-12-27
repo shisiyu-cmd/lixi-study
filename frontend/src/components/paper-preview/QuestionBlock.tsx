@@ -19,31 +19,60 @@ export function QuestionBlock({
   secInfo,
   isStudentSheet,
   layout,
+  density = 0,
 }: {
   item: PaperItem
   idx: number
   secInfo?: SectionInfo
   isStudentSheet: boolean
   layout: Layout
+  density?: 0 | 1 | 2 | 3
 }) {
   const sec = secInfo?.title
   const narrow = layout === 'a4_double'
+  const a3 = layout === 'a3_double'
   const isLongChoice = (item.choices || []).some((c) => String(c).length > (narrow ? 7 : 14))
-  const figWidth = item.figure_svg ? figureWidthPx(item, layout) : 0
+  const figWidth = item.figure_svg ? figureWidthPx(item, layout, density) : 0
+  const stemCls = a3
+    ? [
+        'text-[13.5px] leading-[1.48] text-slate-900',
+        'text-[12.6px] leading-[1.4] text-slate-900',
+        'text-[11.8px] leading-[1.34] text-slate-900',
+        'text-[11px] leading-[1.28] text-slate-900',
+      ][density]
+    : 'text-[14.5px] leading-relaxed text-slate-900'
+  const subCls = a3
+    ? [
+        'pl-4 space-y-0.5 text-[13px] leading-[1.42] text-slate-800',
+        'pl-4 space-y-0.5 text-[12.2px] leading-[1.36] text-slate-800',
+        'pl-4 space-y-0.5 text-[11.5px] leading-[1.3] text-slate-800',
+        'pl-3.5 space-y-0 text-[10.8px] leading-[1.24] text-slate-800',
+      ][density]
+    : 'pl-5 space-y-1 text-[14px] text-slate-800'
+  const choiceCls = a3
+    ? [
+        'pl-4 grid gap-x-5 gap-y-1 text-[13px]',
+        'pl-4 grid gap-x-4 gap-y-0.5 text-[12.2px]',
+        'pl-4 grid gap-x-4 gap-y-0.5 text-[11.5px]',
+        'pl-3.5 grid gap-x-3 gap-y-0 text-[10.8px]',
+      ][density]
+    : 'pl-5 grid gap-x-6 gap-y-1.5 text-[14px]'
+  const secHeadCls = a3 && density >= 1 ? 'pt-1.5 pb-0.5 border-b border-slate-200' : 'pt-2.5 pb-1 border-b border-slate-200'
+  const secTitleCls = a3 && density >= 2 ? 'text-[13px] font-bold text-slate-950' : a3 ? 'text-[14px] font-bold text-slate-950' : 'text-[15px] font-bold text-slate-950'
   return (
     <div className="stage-question">
       {secInfo && sec && (
-        <div className="pt-3 pb-1 border-b border-slate-200">
-          <span className="text-[15px] font-bold text-slate-950">{sec}</span>
-          <span className="ml-2 text-xs text-slate-600 font-sans">
+        <div className={secHeadCls}>
+          <span className={secTitleCls}>{sec}</span>
+          <span className={`ml-2 ${a3 && density >= 2 ? 'text-[11px]' : 'text-xs'} text-slate-600 font-sans`}>
             本题共 {secInfo.count} 小题
             {secInfo.per !== null && <>，每小题 {secInfo.per} 分</>}，共 {secInfo.points} 分。{secInfo.note}
           </span>
         </div>
       )}
 
-      <div className="space-y-2">
-        <div className="text-[14.5px] leading-relaxed text-slate-900">
+      <div className={a3 && density >= 2 ? 'space-y-1' : a3 ? 'space-y-1.5' : 'space-y-2'}>
+        <div className={stemCls}>
           <span className="font-bold mr-1">{idx + 1}.</span>
           {!isStudentSheet && item.is_innovation && (
             <span className="no-print inline-flex items-center mr-1.5 px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 border border-sky-200 font-sans text-[11px] font-semibold align-middle">
@@ -102,7 +131,7 @@ export function QuestionBlock({
           ))}
 
         {item.sub_questions && item.sub_questions.length > 0 && (
-          <div className="pl-5 space-y-1 text-[14px] text-slate-800">
+          <div className={subCls}>
             {item.sub_questions.map((sub, k) => (
               <div key={k} className="flex gap-1.5 items-start">
                 <span className="font-semibold shrink-0">{sub.label || `(${k + 1})`}</span>
@@ -125,12 +154,12 @@ export function QuestionBlock({
 
         {item.choices && item.choices.length > 0 && (
           <div
-            className={`pl-5 grid gap-x-6 gap-y-1.5 text-[14px] ${
+            className={`${choiceCls} ${
               isLongChoice ? (narrow ? 'grid-cols-1' : 'grid-cols-2') : narrow ? 'grid-cols-2' : 'grid-cols-4'
             }`}
           >
             {item.choices.map((opt, j) => (
-              <div key={j} className="py-0.5">
+              <div key={j} className={a3 && density >= 2 ? 'py-0' : 'py-0.5'}>
                 <span className="font-semibold mr-1">{'ABCD'[j]}.</span>
                 <MathText text={opt} />
               </div>
@@ -139,9 +168,24 @@ export function QuestionBlock({
         )}
 
         {isStudentSheet && !item.choices?.length && item.kind === 'manual' && (
-          <div className="mt-2 ml-4 border border-slate-300/90 rounded p-3 min-h-[84px] text-xs text-slate-400 font-sans">
-            解：
-          </div>
+          a3 && density >= 3 ? (
+            <div className="pl-4 text-[11px] text-slate-400 font-sans">解：</div>
+          ) : (
+            <div
+              className={`ml-4 border border-slate-300/90 rounded text-xs text-slate-400 font-sans ${
+                a3
+                  ? [
+                      'mt-1 px-2.5 py-1.5 min-h-[46px]',
+                      'mt-1 px-2 py-1 min-h-[28px]',
+                      'mt-0.5 px-2 py-0.5 min-h-[18px]',
+                      'mt-0.5 px-2 py-0.5 min-h-[14px]',
+                    ][density]
+                  : 'mt-2 p-3 min-h-[84px]'
+              }`}
+            >
+              解：
+            </div>
+          )
         )}
 
         {isStudentSheet && !item.choices?.length && item.kind === 'multi_blank' && (

@@ -32,6 +32,7 @@ export function useStudio({
   initialPaper,
   onPaperOpened,
   onClearPreview,
+  onDraftDeleted,
 }: StudioProps) {
   const teacher = role === 'teacher',
     student = role === 'student'
@@ -1214,6 +1215,29 @@ export function useStudio({
     conflictMsg,
     reloadLatest,
     cloneCurrentToDraft,
+    deleteDraft: async (targetDraft: Paper) => {
+      if (targetDraft.mode !== 'draft') return
+      setBusySync(true)
+      notify('')
+      try {
+        await api.deletePaperDraft(targetDraft.id)
+        if (opened?.mode === 'draft' && opened.id === targetDraft.id) {
+          current.current++
+          open(undefined)
+          setUndoStack([])
+          setRedoStack([])
+          setConflictMsg('')
+          onClearPreview?.()
+        }
+        onDraftDeleted?.(targetDraft.id)
+        reload((n) => n + 1)
+        notify('已删除草稿「' + targetDraft.title + '」。已派发给学生的独立试卷不受影响。')
+      } catch (e) {
+        notify(e instanceof Error ? e.message : '删除草稿失败，请重试')
+      } finally {
+        setBusySync(false)
+      }
+    },
     canUndo,
     canRedo,
     undo,

@@ -152,9 +152,11 @@ export function classifyFigureTier(
 export function figureWidthPx(
   item: Pick<PaperItem, 'figure_spec' | 'figure_svg' | 'figure_caption'>,
   layout: Layout,
+  density: 0 | 1 | 2 | 3 = 0,
 ): number {
   const tier = classifyFigureTier(item)
   const colW = paperSpec(layout).columnWidth
+  const densityScale = layout === 'a3_double' ? [0.95, 0.82, 0.7, 0.6][density] : 1
   const pct =
     layout === 'a4_double'
       ? { compact: 0.54, standard: 0.68, detailed: 0.86 }[tier]
@@ -163,17 +165,17 @@ export function figureWidthPx(
         : { compact: 0.28, standard: 0.38, detailed: 0.54 }[tier]
   const markup = item.figure_svg || ''
   const maxHeightPx =
-    layout === 'a4_double'
+    (layout === 'a4_double'
       ? { compact: 98, standard: 132, detailed: 181 }[tier]
-      : { compact: 113, standard: 158, detailed: 212 }[tier]
+      : { compact: 113, standard: 158, detailed: 212 }[tier]) * densityScale
   const aspect = svgAspectRatio(markup)
-  const floorPx = layout === 'a4_double' ? 112 : 126
+  const floorPx = layout === 'a4_double' ? 112 : Math.round(126 * densityScale)
   const heightCapped = Math.round(maxHeightPx * aspect)
-  const target = Math.max(floorPx, Math.min(Math.round(colW * pct), heightCapped))
+  const target = Math.max(floorPx, Math.min(Math.round(colW * pct * densityScale), heightCapped))
   if (/<image\b/i.test(markup)) {
     const mw = markup.match(/\bwidth=["'](\d+(?:\.\d+)?)/i)
     const natW = mw ? Number(mw[1]) : 0
-    if (natW > 0) return Math.min(target, Math.max(150, Math.round(natW * 1.25)))
+    if (natW > 0) return Math.min(target, Math.max(120, Math.round(natW * 1.25 * densityScale)))
   }
   return target
 }
@@ -187,10 +189,10 @@ export function paperSpec(layout: Layout) {
   const columns = layout === 'a4_single' ? 1 : 2
   const width = wide ? 1587 : 794
   const height = 1123
-  const top = wide ? 54 : 68
-  const left = wide ? 98 : 100
-  const gap = wide ? 68 : 34
-  const bodyWidth = width - left - (wide ? 54 : 68)
+  const top = wide ? 44 : 68
+  const left = wide ? 88 : 100
+  const gap = wide ? 50 : 34
+  const bodyWidth = width - left - (wide ? 44 : 68)
   return {
     name: wide ? 'A3' : 'A4',
     wide,
@@ -202,7 +204,7 @@ export function paperSpec(layout: Layout) {
     gap,
     bodyWidth,
     columnWidth: (bodyWidth - (columns - 1) * gap) / columns,
-    columnHeight: height - top - (wide ? 60 : 72),
+    columnHeight: height - top - (wide ? 50 : 72),
     dimensions: wide ? '420×297mm' : '210×297mm',
   }
 }
