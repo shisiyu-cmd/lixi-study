@@ -31,6 +31,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
 
+      - name: Provide the same Chinese print fonts as the server image
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fontconfig fonts-noto-cjk
+          fc-match "Noto Sans CJK SC" | grep -i 'Noto'
+
       - name: Run full isolated pytest suite
         run: pytest backend/tests -q
 

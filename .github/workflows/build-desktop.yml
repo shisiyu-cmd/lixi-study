@@ -2,6 +2,14 @@ name: Build macOS Desktop App
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Apple Silicon runner
+        type: choice
+        options:
+          - macos-15
+          - macos-latest
+        default: macos-15
   push:
     branches:
       - main
@@ -22,7 +30,7 @@ permissions:
 jobs:
   build-macos-arm64:
     name: Build & Verify macOS arm64 (.app + .dmg)
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner == 'macos-latest' && 'macos-latest' || 'macos-15' }}
     timeout-minutes: 35
 
     steps:
