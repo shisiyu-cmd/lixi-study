@@ -84,7 +84,9 @@ def _check_ext(filename: str | None) -> str:
 
 def _store_submission(db, sub, parsed, node_code_to_id, task_id=None):
     sub.total_obtained = round(sum(q.obtained_score for q in parsed.questions), 2)
-    sub.total_max = round(sum(q.max_score for q in parsed.questions), 2)
+    # The caller supplies the declared full score, including for cached batch results.
+    if not sub.total_max:
+        sub.total_max = parsed.total_max
     db.add(sub)
     db.flush()
     for q in parsed.questions:
@@ -503,6 +505,7 @@ def batch_free_photo_upload(
                                 tenant_id=tenant_id, exam_id=exam_id or exam.id, student_id=st_id,
                                 uploaded_by=uploader_id, uploader_role="teacher", status="review_needed",
                                 raw_images=rel_urls, ai_summary=parsed.summary,
+                                total_max=parsed.total_max if demo_mode else total_score,
                                 parser_provider=parsed.parser_provider + ("+cached-master" if used else ""),
                             )
                             _store_submission(sdb, sub, parsed, node_code_to_id, task_id)
@@ -1018,7 +1021,7 @@ async def upload_submission_stream(
                 subject=subject,
                 source_mode="free_photo",
                 exam_date=parsed_date,
-                total_score=parsed.total_max,
+                total_score=parsed.total_max if demo_mode else total_score,
                 created_by=user.id,
             )
             db.add(exam)
@@ -1032,7 +1035,7 @@ async def upload_submission_stream(
                 status="review_needed",
                 raw_images=rel_urls,
                 total_obtained=round(sum(q.obtained_score for q in parsed.questions), 2),
-                total_max=round(sum(q.max_score for q in parsed.questions), 2),
+                total_max=parsed.total_max if demo_mode else total_score,
                 ai_summary=parsed.summary,
                 parser_provider=parsed.parser_provider,
             )

@@ -53,6 +53,7 @@ AI_FIELDS = {
 
 _EXPECTED_TABLES = {
     "teacher_paper_drafts",
+    "draft_dispatches",
     "audit_logs",
     "workspace_states",
     "workspace_checkpoints",

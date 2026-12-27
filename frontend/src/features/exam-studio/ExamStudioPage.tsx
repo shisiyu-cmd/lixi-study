@@ -7,6 +7,7 @@ import { BlueprintPicker } from './BlueprintPicker'
 import { InnovationAndBankModal } from './InnovationAndBankModal'
 import { OpenBank } from './OpenBank'
 import { PracticeSettings } from './PracticeSettings'
+import { DraftDispatch } from './DraftDispatch'
 import { StudentTaskCenter } from './StudentTaskCenter'
 import { useStudio } from './useStudio'
 export function ExamStudioPage(props: StudioProps) {
@@ -295,6 +296,11 @@ export function ExamStudioPage(props: StudioProps) {
                 </span>
               )}
             </div>
+          )}
+          {teacher && opened?.mode === 'draft' && (
+            <DraftDispatch key={opened.id + '-' + opened.revision} paper={opened}
+              students={model.students} classes={model.classes}
+              disabled={model.busy || model.saveStatus.state !== 'saved'} />
           )}
           <StudentTaskCenter
             {...model}

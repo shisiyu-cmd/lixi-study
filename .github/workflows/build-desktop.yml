@@ -103,7 +103,14 @@ jobs:
           DMG="$(ls output/desktop-macos/*.dmg | head -n 1)"
           SHA="$(ls output/desktop-macos/*.dmg.sha256 | head -n 1)"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$DMG" "$SHA" --clobber
+            # A verified main build may already have been published with Windows.
+            # Do not invalidate hashes of files that people have downloaded.
+            files="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+            if grep -Fxq "$(basename "$DMG")" <<<"$files" && grep -Fxq "$(basename "$SHA")" <<<"$files"; then
+              echo "macOS image and checksum already present"
+            else
+              gh release upload "$TAG" "$DMG" "$SHA"
+            fi
           else
             gh release create "$TAG" "$DMG" "$SHA" \
               --title "理析学情 ${TAG}（macOS 桌面版）" \

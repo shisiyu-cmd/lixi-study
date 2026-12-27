@@ -17,6 +17,7 @@ import {
 } from '../exam-studio/models'
 import { useData } from '../shared/useData'
 import type { PracticePoint } from './WeakPointPicker'
+import { createRequest, planRequest } from './paperRequests'
 import { paperPath } from './paperSpecs'
 
 export function useStudio({
@@ -306,10 +307,10 @@ export function useStudio({
   const showTaskList = !student || onlyTasks
   const taskPath = draft
     ? '/paper-drafts?subject=' + subject + '&stage=' + stage
-    : '/papers?subject=' + subject + (teacher ? '' : '&student_id=' + id)
+    : '/papers?brief=true&subject=' + subject + (teacher ? '' : '&student_id=' + id)
   const tasks = useData<Paper[]>(
     showTaskList ? taskPath : null,
-    v,
+    v, false, true,
   )
   useEffect(() => {
     if (!teacher || !opened?.id) {
@@ -339,8 +340,20 @@ export function useStudio({
       pick(0)
     }
   }
-  const task = (p: Paper) => {
+  const task = async (p: Paper) => {
     const ticket = ++current.current
+    if (!p.items.length && p.count) {
+      wait(true)
+      try {
+        p = await api.getPaper(p.id)
+        if (ticket !== current.current) return
+      } catch (e) {
+        notify(e instanceof Error ? e.message : '读取试卷失败，请重试')
+        return
+      } finally {
+        wait(false)
+      }
+    }
     syncRecipient(p)
     open(p)
     setUndoStack([])
@@ -381,6 +394,11 @@ export function useStudio({
     : selectedNodeIds.some((nid) => !pointQuery.data?.some((p) => p.knowledge_node_id === nid))
       ? '已选薄弱点发生变化，请重新选择'
       : ''
+  const paperOptions = {
+    subject, stage, teacher, draft, mode, id, cid, target, bookFrom, book,
+    effectiveCount, selectedNodeIds, weakPractice, practicePurpose, paperFormat, total,
+    blueprint, includeInnovation, innovationRatio, choiceCount, blankCount, essayCount,
+  }
   const planTicketRef = useRef(0)
   const selectedIdsKey = selectedNodeIds.join(',')
   useLayoutEffect(() => {
@@ -396,30 +414,7 @@ export function useStudio({
     if (!draft && (single ? !id : !cid)) return
     setPlanLoading(true)
     const timer = window.setTimeout(() => {
-      const payload: Record<string, unknown> = {
-        stage,
-        ...(draft ? { mode: 'single' } : { student_id: id, classroom_id: cid, mode }),
-        subject,
-        count: effectiveCount,
-        target,
-        book_from: bookFrom,
-        book,
-        node_id: selectedNodeIds.length === 1 ? selectedNodeIds[0] : null,
-        node_ids: selectedNodeIds.length ? selectedNodeIds : null,
-        choice: paperFormat === 'all_choice',
-        total: total || null,
-        blueprint: blueprint || null,
-        paper_format: paperFormat,
-        include_innovation: includeInnovation,
-        innovation_ratio: includeInnovation ? Number((innovationRatio / 100).toFixed(2)) : 0,
-        plan_seed: planSeed,
-        weak_practice: weakPractice,
-      }
-      if (paperFormat === 'exam_mix' || paperFormat === 'custom_mix') {
-        payload.choice_count = choiceCount
-        payload.blank_count = blankCount
-        payload.essay_count = essayCount
-      }
+      const payload = planRequest(paperOptions, planSeed)
       action<PaperPlanResponse>('/papers/plan', payload)
         .then((res) => {
           if (ticket !== planTicketRef.current) return
@@ -544,56 +539,10 @@ export function useStudio({
     setCreateError('')
     notify('')
     try {
-      const payload: Record<string, unknown> = {
-        ...(draft ? { stage } : { student_id: id, classroom_id: cid, mode }),
-        subject,
-        count: effectiveCount,
-        target,
-        book_from: bookFrom,
-        book,
-        node_id: selectedNodeIds.length === 1 ? selectedNodeIds[0] : node || null,
-        node_ids: selectedNodeIds.length ? selectedNodeIds : null,
-      }
-      if (teacher) {
-        payload.weak_practice = weakPractice
-        payload.practice_purpose = practicePurpose
-        payload.choice = paperFormat === 'all_choice'
-        payload.total = total || null
-        payload.blueprint = blueprint || null
-        payload.paper_format = paperFormat
-        payload.use_ai_variants = useAiVariants
-        payload.use_teacher_bank = useTeacherBank
-        payload.use_open_bank = useOpenBank
-        if (opts?.allowUnreviewedDispatch) {
-          payload.allow_unreviewed_dispatch = true
-        }
-        payload.include_innovation = includeInnovation
-        payload.innovation_ratio = includeInnovation ? Number((innovationRatio / 100).toFixed(2)) : 0
-        if (paperFormat === 'exam_mix' || paperFormat === 'custom_mix') {
-          payload.choice_count = choiceCount
-          payload.blank_count = blankCount
-          payload.essay_count = essayCount
-        }
-        // In class 'personal' mode, keep per-student weak-point auto-planning UNLESS teacher explicitly locked nodes or edited slots.
-        const useFixedSlots = mode !== 'personal' || planDirty || selectedNodeIds.length > 0
-        if (useFixedSlots && planData?.slots?.length) {
-          payload.planned_slots = planData.slots.map((sl) => ({
-            slot_id: sl.slot_id || null,
-            node_id: sl.node_id,
-            slot_kind: sl.slot_kind,
-            question_kind: sl.question_kind || null,
-            min_parts: sl.min_parts ?? null,
-            tier: sl.tier,
-            band: sl.band,
-            points: sl.points,
-            section: sl.section || null,
-            section_note: sl.section_note || null,
-            is_innovation: sl.is_innovation,
-            locked: Boolean(sl.locked),
-            locked_fields: sl.locked_fields || [],
-          }))
-        }
-      }
+      const payload = createRequest(paperOptions, {
+        useAiVariants, useTeacherBank, useOpenBank,
+        allowUnreviewedDispatch: opts?.allowUnreviewedDispatch,
+      }, planDirty, planData?.slots)
       const list = draft
         ? [await action<Paper>('/paper-drafts', payload)]
         : await action<Paper[]>('/papers', payload)
@@ -616,7 +565,7 @@ export function useStudio({
           if (agentNotice) {
             parts.push(agentNotice)
           } else {
-            parts.push(aiCount ? `AI 验算变式 ${aiCount} 题` : 'AI 变式未触发/已保留原题')
+            parts.push(aiCount ? `待核准 AI 变式 ${aiCount} 题` : 'AI 变式未触发/已保留原题')
           }
         }
         if (parts.length > 0) notify(`本次组卷已自动检索联动：${parts.join(' · ')}。`)
@@ -694,7 +643,13 @@ export function useStudio({
       setConflictMsg('')
       updateSaveStatus({ state: 'saving', detail: '正在保存修改…' })
       try {
-        const res = await action<Paper>(path, payload, method)
+        const res = await action<Paper & { pending_variant_id?: number }>(path, payload, method)
+        if (res.pending_variant_id) {
+          await refreshPaperAgentJobs()
+          updateSaveStatus({ state: 'saved', detail: '原卷未改变，变式待核准' })
+          notify('已收到直连 AI 候选，请核对题意、建模与答案后核准。')
+          return
+        }
         if (options?.recordUndo !== false && opened.mode === 'draft') {
           setUndoStack((prev) => [...prev.slice(-29), prevItemsSnapshot])
           setRedoStack([])
@@ -708,6 +663,11 @@ export function useStudio({
         notify(okMsg)
       } catch (e) {
         const errMsg = (e as Error).message || '保存失败'
+        if (path.endsWith('/apply-candidate') && e instanceof ApiError && e.status === 410) {
+          lastEditRef.current = null
+          updateSaveStatus({ state: 'saved', detail: '候选已过期，原题未改动' })
+          throw e
+        }
         if (path.endsWith('/replace') && e instanceof ApiError && e.status === 422) {
           // The server rejected the candidate without editing the paper. Never retry an AI request on exit.
           lastEditRef.current = null
@@ -715,7 +675,7 @@ export function useStudio({
           notify(errMsg)
           return
         }
-        if (errMsg.includes('版本已更新') || errMsg.includes('409')) {
+        if ((e instanceof ApiError && e.status === 409) || errMsg.includes('版本已更新')) {
           setConflictMsg(errMsg)
           setUndoStack([])
           setRedoStack([])
@@ -765,7 +725,7 @@ export function useStudio({
     }
     const rKind = opened.mode === 'draft' ? 'draft' : 'paper'
     try {
-      const list = await api.listAgentJobs('all', 25)
+      const list = await api.listAgentJobs('all', 100, {kind: rKind, id: opened.id})
       const mine = list.filter((j) => j.resource_kind === rKind && j.resource_id === opened.id)
       setPaperAgentJobs(mine)
       // Detect any previously active job that just completed and auto-sync the paper
@@ -906,7 +866,7 @@ export function useStudio({
         reload((n) => n + 1)
         await refreshPaperAgentJobs()
         setSaveStatus({ state: 'saved', detail: `教师已核准应用 · v${res.paper.revision || 1}` })
-        notify(`已核准并将 Agent 变式候选 #${jobId} 应用到试卷。`)
+        notify(`已核准并将变式候选 #${jobId} 应用到试卷。`)
       } catch (e) {
         notify((e as Error).message || '核准应用候选失败')
       } finally {
@@ -1021,7 +981,7 @@ export function useStudio({
       {
         same_node: '已换成同一考点的另一道题。',
         renumber: '已保留问法并更换数据，答案和解析已同步更新。',
-        ai_variant: 'AI 已生成新题并通过验算，请核对题意和解析。',
+        ai_variant: '已加入草稿，请核对题意、建模与答案后核准。',
         same_module: '已换成同一模块的另一道题。',
       }[mode],
     )
@@ -1050,7 +1010,7 @@ export function useStudio({
   async function applyCandidate(idx: number, candidateId: string, expectedRevision: number) {
     if (!opened) return
     const itemRef = opened.items[idx]?.slot_id || String(idx)
-    const operationId = `op_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+    const operationId = 'apply-' + candidateId
     return editPaper(
       paperPath(opened) + '/items/' + encodeURIComponent(itemRef) + '/apply-candidate',
       {

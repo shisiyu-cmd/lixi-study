@@ -146,6 +146,7 @@ class QuestionOut(BaseModel):
     confidence: float
     teacher_verified: bool
     appeal: str | None = None
+    appeal_id: int | None = None
     rubric: list[dict] = []
     crop: bool = False
     page: int | None = None
@@ -158,11 +159,12 @@ class QuestionOut(BaseModel):
 
 
 class RubricMark(BaseModel):
-    status: Literal["hit", "partial", "miss"]
+    status: Literal["hit", "partial", "miss", "pending"]
     evidence: str = Field(default="", max_length=300)
 
 
 class QuestionUpdateItem(BaseModel):
+    appeal_id: int | None = None
     marks: list[RubricMark] | None = None
     id: int
     obtained_score: float
@@ -174,7 +176,13 @@ class QuestionUpdateItem(BaseModel):
     teacher_verified: bool = True
 
 
+class SubmissionTransition(BaseModel):
+    expected_review_version: str = Field(min_length=1, max_length=64)
+    reason: str = Field(min_length=1, max_length=300)
+
+
 class SubmissionReviewRequest(BaseModel):
+    expected_review_version: str | None = None
     questions: list[QuestionUpdateItem]
     confirm: bool = True
     # Optional partial-confirm scope used by the cross-student question review desk:
@@ -187,6 +195,7 @@ class SubmissionReviewRequest(BaseModel):
 
 
 class AddMissingQuestionRequest(BaseModel):
+    expected_review_version: str | None = None
     question_no: str = Field(min_length=1, max_length=30)
     question_type: str = Field(default="calculation", max_length=30)
     stem_latex: str = Field(min_length=2, max_length=3000)
@@ -199,6 +208,8 @@ class AddMissingQuestionRequest(BaseModel):
 
 
 class SubmissionOut(BaseModel):
+    can_withdraw: bool = False
+    review_version: str
     id: int
     exam_id: int
     exam_title: str
@@ -224,6 +235,7 @@ class SubmissionOut(BaseModel):
 
 
 class SubmissionListItem(BaseModel):
+    rubric_mismatch: bool = False
     id: int
     exam_id: int
     exam_title: str

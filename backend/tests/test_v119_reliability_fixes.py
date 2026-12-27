@@ -801,7 +801,7 @@ def test_v119_p1_7_and_8_resource_routing_batch_variants_and_card_revocation(cli
     owner_gem = _issue_agent_token(client, owner_hdr, agent_kind="gemini", subjects=["physics"])
     math_ro = _issue_agent_token(client, owner_hdr, agent_kind="codex", subjects=["math"], can_write=False)
 
-    with patch("app.api.papers.generate_verified_ai_variant", side_effect=AssertionError("Must never call cloud API in agent_only!")):
+    with patch("app.services.paper_assembly.generate_verified_ai_variant", side_effect=AssertionError("Must never call cloud API in agent_only!")):
         with _db_session() as db:
             before_jobs = db.query(AgentJob).count()
         batch_draft = client.post(

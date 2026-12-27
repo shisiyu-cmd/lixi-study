@@ -1,7 +1,7 @@
-import { Bot, Check, Copy, RefreshCw, Settings2, X } from 'lucide-react'
+import { Bot, Check, ChevronDown, Copy, RefreshCw, Settings2, X } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../lib/api'
-import { Button, Modal } from './ui'
+import { Button, Modal, Select } from './ui'
 
 type BridgeConfig = Awaited<ReturnType<typeof api.getAgentBridgeConfig>>
 type BridgeJob = Awaited<ReturnType<typeof api.listAgentJobs>>[number]
@@ -123,13 +123,14 @@ export function GlobalAgentBar({ onOpenSettings }: { onOpenSettings: () => void 
             {activeJobs.length}
           </span>
         )}
+        <ChevronDown className="w-3 h-3 opacity-60 shrink-0 hidden sm:block" />
       </button>
 
-      <Modal open={open} title="全局 AI Agent 路由与协作队列" onClose={() => setOpen(false)}>
+      <Modal open={open} title="全局 AI Agent 路由与协作队列" width="max-w-xl" onClose={() => setOpen(false)}>
         <div className="space-y-4 text-xs">
           <div className="rounded-xl border border-teal-200 bg-teal-50/60 p-3.5 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex-1 min-w-[240px]">
                 <div className="font-bold text-slate-900">
                   当前全局通道：
                   {cfg.global_routing_active
@@ -150,7 +151,7 @@ export function GlobalAgentBar({ onOpenSettings }: { onOpenSettings: () => void 
                     </span>
                   </div>
                 )}
-                <div className="text-[11px] text-slate-600 mt-0.5">
+                <div className="text-[11px] text-slate-600 mt-1 leading-relaxed">
                   在此切换 Agent 后，全站 7 项 AI 调用（拍卷、复核、出卷变式、创新题、知识蒸馏、步骤核对）统一生效
                 </div>
               </div>
@@ -158,6 +159,7 @@ export function GlobalAgentBar({ onOpenSettings }: { onOpenSettings: () => void 
                 variant="glass"
                 size="sm"
                 type="button"
+                className="shrink-0"
                 onClick={() => {
                   setOpen(false)
                   onOpenSettings()
@@ -167,14 +169,14 @@ export function GlobalAgentBar({ onOpenSettings }: { onOpenSettings: () => void 
                 完整设置与令牌
               </Button>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="text-[11px] font-medium text-slate-700 shrink-0">快速切换默认 Agent：</label>
-              <select
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <label className="text-xs font-medium text-slate-700 shrink-0">快速切换默认 Agent：</label>
+              <Select
                 aria-label="全局快速切换 Agent"
                 disabled={switching}
                 value={cfg.preferred_agent}
                 onChange={(e) => void handleQuickSwitch(e.target.value)}
-                className="flex-1 min-w-[160px] h-8 rounded-lg border border-teal-300 bg-white px-2.5 text-xs text-slate-800"
+                className="flex-1 min-w-[200px] text-xs"
               >
                 {cfg.agent_catalog.map((ag) => (
                   <option key={ag.id} value={ag.id}>
@@ -182,8 +184,15 @@ export function GlobalAgentBar({ onOpenSettings }: { onOpenSettings: () => void 
                   </option>
                 ))}
                 <option value="any">任意已接入 Agent</option>
-              </select>
-              <Button variant="ghost" size="sm" type="button" onClick={() => void loadState()}>
+              </Select>
+              <Button
+                variant="glass"
+                size="sm"
+                type="button"
+                aria-label="刷新 Agent 状态"
+                title="刷新状态"
+                onClick={() => void loadState()}
+              >
                 <RefreshCw className="w-3.5 h-3.5" />
               </Button>
             </div>

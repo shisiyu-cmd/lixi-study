@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from app.models.entities import Exam, ExamSubmission, QuestionKnowledgeLink, QuestionRecord, Student
 from app.services.diagnosis.cognitive import bayesian_effective_mastery, bkt_mastery_probability
 from app.services.diagnosis.mastery import _calculate_snapshots, confirmed_submission_clause
-from app.services.diagnosis.transfer import evaluate_transfer_evidence
+from app.services.diagnosis.transfer import evaluate_transfer_evidence, is_observing
 
 
 def practice_points(db: Session, student: Student, subject: str) -> list[dict]:
@@ -68,12 +68,7 @@ def practice_points(db: Session, student: Student, subject: str) -> list[dict]:
             choice_only=choice_only,
         )
         errors = snap.error_type_counts
-        # Family-aware: require >= 2 distinct families solved independently (never same-template renumbering or hint-assisted).
-        # Legacy records without family_id fall back only to unassisted variant streaks.
-        if ev.get("has_family_evidence"):
-            recently_ok = bool(ev.get("transfer_verified") and ev.get("last_independent_correct"))
-        else:
-            recently_ok = bool(ev.get("legacy_variant_streak"))
+        recently_ok = is_observing(ev)
         points.append({
             "knowledge_node_id": node.id,
             "code": node.code,

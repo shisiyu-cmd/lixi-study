@@ -84,6 +84,7 @@ export function SubmissionHistory(model: ReturnType<typeof useGrading>) {
                       {sub.total_obtained.toFixed(1)} / {sub.total_max.toFixed(0)}
                     </td>
                     <td data-label="状态" className="px-4 py-3 text-xs">
+                      {sub.rubric_mismatch && <span className="block text-amber-800">采分点与满分不符</span>}
                       {sub.status === 'pending_agent' ? (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 font-medium">
                           等待 Agent 识图批改

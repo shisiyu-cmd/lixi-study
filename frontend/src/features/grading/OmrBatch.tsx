@@ -114,6 +114,7 @@ export function OmrBatch({ changed }: { changed: () => void }) {
                     e.preventDefault()
                     try {
                       await api.reviewSubmission(s.id, {
+                        expected_review_version: s.review_version,
                         questions: [
                           {
                             ...q,

@@ -28,6 +28,7 @@ from app.services.diagnosis.cognitive import (
     estimate_potential_gain,
 )
 
+from .transfer import evaluate_transfer_evidence, is_observing
 from .dashboard import build_teacher_dashboard as build_teacher_dashboard
 from .mastery import (
     _calculate_snapshots,
@@ -48,12 +49,14 @@ def build_student_diagnosis_report(
         .join(Exam, ExamSubmission.exam_id == Exam.id)
         .options(
             joinedload(ExamSubmission.exam),
+            selectinload(ExamSubmission.questions).selectinload(QuestionRecord.appeals),
             selectinload(ExamSubmission.questions)
             .selectinload(QuestionRecord.knowledge_links)
             .joinedload(QuestionKnowledgeLink.knowledge_node),
         )
         .filter(
             ExamSubmission.tenant_id == student.tenant_id,
+            Exam.tenant_id == student.tenant_id,
             ExamSubmission.student_id == student.id,
             Exam.subject == subject,
             Exam.stage == student.stage,
@@ -85,15 +88,9 @@ def build_student_diagnosis_report(
     # Collect chronological observations per node for BKT & Time-Weighted IRT-3PL cognitive modeling
     today = date.today()
     node_obs: dict[int, list[tuple[bool, float, bool, int, int]]] = defaultdict(list)
-    node_attempts_seq: dict[int, list[bool]] = defaultdict(list)
-    node_variant_seq: dict[int, list[bool]] = defaultdict(list)
     irt_responses: list[tuple[float, int, bool, int]] = []
     for sub in submissions:
         days_ago = max(0, (today - sub.exam.exam_date).days)
-        is_variant_practice = (
-            sub.exam.source_mode in ("single", "class", "personal", "tiers")
-            and sub.status == "confirmed"
-        )
         for q in sub.questions:
             if q.max_score <= 0:
                 continue
@@ -104,20 +101,14 @@ def build_student_diagnosis_report(
                 if lnk.knowledge_node and lnk.knowledge_node.subject == subject and lnk.knowledge_node.stage == student.stage:
                     nid = lnk.knowledge_node_id
                     node_obs[nid].append((bool(q.is_correct), ratio, is_ch, sub.id, days_ago))
-                    node_attempts_seq[nid].append(bool(q.is_correct))
-                    if is_variant_practice:
-                        node_variant_seq[nid].append(bool(q.is_correct))
-                    elif not q.is_correct:
-                        node_variant_seq[nid].clear()
                     linked_diffs.append(lnk.knowledge_node.difficulty)
             avg_diff = round(sum(linked_diffs) / len(linked_diffs)) if linked_diffs else 3
             irt_responses.append((ratio, avg_diff, is_ch, days_ago))
 
-    recently_correct = {
-        nid
-        for nid, seq in node_variant_seq.items()
-        if seq[-2:] == [True, True] and node_attempts_seq.get(nid, [False])[-1]
-    }
+    evidence = evaluate_transfer_evidence(
+        db, student, subject, submissions=[s for s in submissions if s.status == "confirmed"], today=today
+    )
+    recently_correct = {nid for nid, ev in evidence.items() if is_observing(ev)}
 
     # Aggregate module mastery, weak/strong lists, and error distribution
     module_acc: dict[str, dict] = defaultdict(lambda: {"sum": 0.0, "count": 0, "attempts": 0, "weak": 0})

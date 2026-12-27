@@ -48,14 +48,18 @@ def test_permissions_and_review(client, school):
         assert client.put(path + "/review", headers=h, json=dict(questions=[q])).status_code == 403
         assert client.get(API + "/analytics/dashboard", headers=h).status_code == 403
     assert client.post(API + f"/questions/{q['id']}/appeal", headers=u, json=dict(reason="请检查")).is_success
-    assert client.get(path, headers=t).json()["questions"][0]["appeal"]
+    latest = client.get(path, headers=t).json()
+    assert latest["questions"][0]["appeal"]
     assert (
         client.put(
             path + "/review", headers=t, json=dict(questions=[{**q, "knowledge_node_ids": [99999]}])
         ).status_code
         == 422
     )
-    out = client.put(path + "/review", headers=t, json=dict(questions=sub["questions"])).json()
+    assert client.put(path + "/review", headers=t, json=dict(questions=sub["questions"])).status_code == 409
+    out = client.put(path + "/review", headers=t, json=dict(
+        questions=latest["questions"], expected_review_version=latest["review_version"],
+    )).json()
     assert out["status"] == "confirmed" and not out["questions"][0]["appeal"]
     other = register(client, "other")
     other["X-Tenant-Id"] = str(s["tenant_id"])

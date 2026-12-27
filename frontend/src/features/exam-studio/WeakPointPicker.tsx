@@ -1,25 +1,8 @@
 import { Check, RefreshCw, Target } from 'lucide-react'
 import { Button } from '../../components/ui'
-import type { StudentDiagnosisReport } from '../../types'
 import type { useStudio } from './useStudio'
-
-export type PracticePoint = Pick<
-  StudentDiagnosisReport['weak_points'][number],
-  'knowledge_node_id' | 'code' | 'name' | 'mastery_score' | 'attempt_count' | 'correct_count' | 'top_error_type'
-> & {
-  recently_correct?: boolean
-  distinct_families_correct?: number
-  independent_correct_count?: number
-  assisted_correct_count?: number
-  same_family_repeat_correct?: boolean
-  transfer_verified?: boolean
-  retest_due?: boolean
-  next_retest_date?: string | null
-  last_evidence_date?: string | null
-  evidence_status?: 'focus' | 'observe' | 'retest_due'
-  recommended_purpose?: 'consolidation' | 'transfer' | 'error_retest'
-  reason_text?: string
-}
+import { recommendedPoints } from './practicePoints'
+export type { PracticePoint } from './practicePoints'
 
 const PURPOSE_LABELS: Record<string, string> = {
   auto: '智能匹配',
@@ -47,7 +30,7 @@ export function WeakPointPicker({ model }: { model: ReturnType<typeof useStudio>
   if (!recipient) return null
   const { data, error } = pointQuery
   const selected = weakPractice ? selectedNodeIds : []
-  const recommended = data?.filter((p) => !p.recently_correct).slice(0, 3).map((p) => p.knowledge_node_id) ?? []
+  const recommended = recommendedPoints(data ?? [])
   return (
     <section
       aria-label="薄弱点专项"

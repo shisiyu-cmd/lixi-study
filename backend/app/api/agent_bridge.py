@@ -33,6 +33,7 @@ from app.services.agent_bridge import (
     handle_mcp_jsonrpc,
     has_active_agent_route,
     list_visible_jobs,
+    slot_snapshot,
     openai_function_tools_schema,
     openapi_plugin_spec,
     resolve_agent_for_job_type,
@@ -235,16 +236,32 @@ def revoke_agent_token(
     return {"id": row.id, "revoked": True}
 
 
+@router.get("/api/v1/agent-bridge/approvals")
+def pending_approvals(
+    offset: int = 0, limit: int = 30,
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    tenant, member = ctx
+    pending = list_visible_jobs(db, tenant, member, None, statuses=("completed",),
+                                job_type="ai_variant", approvals_only=True, asc=False, limit=None)
+    start, size = max(offset, 0), max(1, min(100, limit))
+    return {"total": len(pending), "items": [serialize_job(j) for j in pending[start:start + size]]}
+
+
 @router.get("/api/v1/agent-bridge/jobs")
 def list_workbench_jobs(
     status: Literal["pending", "claimed", "completed", "cancelled", "all"] = "all",
     limit: int = 30,
+    resource_kind: Literal["draft", "paper"] | None = None,
+    resource_id: int | None = None,
     ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
     db: Session = Depends(get_db),
 ):
     tenant, member = ctx
     statuses = None if status == "all" else (status,)
-    rows = list_visible_jobs(db, tenant, member, None, statuses=statuses, limit=limit, asc=False)
+    rows = list_visible_jobs(db, tenant, member, None, statuses=statuses, limit=limit, asc=False,
+                             resource_kind=resource_kind, resource_id=resource_id)
     out = []
     for j in rows:
         item = serialize_job(j)
@@ -298,6 +315,7 @@ def create_workbench_job(
             "stage": doc.exam.stage,
             "subject": subject,
             "slot_index": idx,
+            "slot_snapshot": slot_snapshot(it),
             "slot_id": it.get("slot_id") or f"s{idx + 1}",
             "node_id": it.get("node"),
             "node_code": it.get("code") or "",
@@ -462,6 +480,8 @@ def cancel_workbench_job(
                 )
                 q_cnt = db.query(QuestionRecord.id).filter(QuestionRecord.submission_id == sub.id).count()
                 if other_active is None and q_cnt == 0:
+                    from app.api.common import lock_submission
+                    lock_submission(db, sub)
                     sub.status = "cancelled_agent"
                     sub.ai_summary = "已取消外部 Agent 批改任务，原卷图片已保留，可重新派发或切换视觉 API 识别。"
         db.commit()

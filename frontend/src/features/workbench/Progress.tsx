@@ -13,29 +13,12 @@ import {
   type ConfirmState,
 } from '../../components/ui'
 import { action, download } from '../../lib/api'
-import { STAGE_LABELS, type StageType, type SubjectType } from '../../types'
+import { STAGE_LABELS, type SubjectType } from '../../types'
 
 import { ExamStats } from '../exam-studio/ExamStats'
 import { useData } from '../shared/useData'
 import { Entry } from './Entry'
-type Assignment = {
-  id: number
-  title: string
-  date: string
-  due: string | null
-  mode: string
-  stage: StageType
-  total: number
-  count: number
-  students: {
-    id: number
-    name: string
-    sid: string
-    score: number | null
-    submission: number | null
-    status: string
-  }[]
-}
+import { assignmentSize, type Assignment } from './assignment'
 export function Progress({
   onCreate,
   subject,
@@ -55,7 +38,7 @@ export function Progress({
     [busy, wait] = useState(false),
     [entry, open] = useState<number>(),
     [confirmDlg, setConfirmDlg] = useState<ConfirmState>(null)
-  const { data, error } = useData<Assignment[]>('/assignments/progress?subject=' + subject, rev)
+  const { data, error } = useData<Assignment[]>('/assignments/progress?subject=' + subject, rev, false, true)
   const exam = data?.find((e) => e.id === id) || data?.[0]
   function done(message: string) {
     open(undefined)
@@ -140,7 +123,7 @@ export function Progress({
           <div className="flex flex-wrap items-center gap-2.5 justify-between">
             <h2>{exam.title}</h2>
             <Hint>
-              {exam.count} 题 · {exam.total} 分　{exam.due ? '截止 ' + exam.due : '不限时'}
+              {assignmentSize(exam)}　{exam.due ? '截止 ' + exam.due : '不限时'}
             </Hint>
           </div>
           <div className="rounded-lg bg-slate-50 text-sm text-slate-700 p-3.5 space-y-2">
@@ -207,7 +190,7 @@ export function Progress({
                 <div className="inline-flex flex-wrap items-baseline gap-2">
                   <b>{s.name}</b>
                   <Hint>
-                    {s.sid} · 卷号 {s.id}
+                    {s.sid} · 卷号 {s.id} · 第 {s.revision} 版 · {s.count} 题 · {s.total} 分
                   </Hint>
                 </div>
                 <div className="flex flex-wrap items-center gap-2.5">
@@ -235,7 +218,7 @@ export function Progress({
                   </Button>
                   {s.submission ? (
                     <Button variant="secondary" onClick={() => review(s.submission!)}>
-                      {s.status === 'confirmed' ? s.score + ' 分 · 查看' : '待复核'}
+                      {s.status === 'confirmed' ? s.score + '/' + s.total + ' 分 · 查看' : '待复核'}
                       <ChevronRight size={15} />
                     </Button>
                   ) : (

@@ -3,13 +3,13 @@
 from .common import mp, sq
 
 
-def problem(stem, *parts):
+def problem(stem, *parts, fig=None):
     subs, solutions = [], []
     for i, (prompt, answer, reason, method) in enumerate(parts, 1):
         points = i + 2
         subs.append(sq(prompt, answer, points, rubric=[(method, points - 1), ("推出结论并核对条件", 1)]))
         solutions.append(f"({i}) {reason}，得 {answer}。")
-    return mp(stem, subs, "\n".join(solutions))
+    return mp(stem, subs, "\n".join(solutions), fig=fig)
 
 
 def sequence(rng):
@@ -81,6 +81,7 @@ def braking(rng):
         ("求开始刹车的速度。", f"{v} m/s", "匀加速段末速度等于加速度乘时间", "分段写出速度关系"),
         ("求全程位移。", f"{0.75*v*t:g} m", "刹车时间是加速时间的一半，两段平均速度均为峰值的一半", "计算两段速度图下的面积"),
         ("若刹车前增加一段匀速行驶，要使全程平均速度达峰值的 3/4，匀速段应持续多久？", f"{1.5*t:g} s", "匀速段速度与原全程平均速度之差为峰值一半，目标是两者的中点，故两部分用时相等", "对新增位移和总时间联立求解"),
+        fig={"type": "vt_graph", "params": {"mode": "accelerate_brake", "v0": 0, "a": a, "t": t, "brake": 2*a}},
     )
 
 

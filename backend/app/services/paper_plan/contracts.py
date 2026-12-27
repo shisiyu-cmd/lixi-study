@@ -249,6 +249,8 @@ def normalize_planned_slot(
         )
 
     raw_min_parts = raw.get("min_parts")
+    if blueprint_meta and blueprint_meta.get("question_kind") == question_kind and raw_min_parts is not None:
+        raw_min_parts = max(int(raw_min_parts), int(blueprint_meta.get("min_parts") or 0))
     if raw_min_parts is not None:
         min_parts = int(raw_min_parts)
         if min_parts < 0 or min_parts > 10:

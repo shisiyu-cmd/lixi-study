@@ -1,5 +1,8 @@
 import { AlertCircle, ArrowLeft, Check, CheckCircle2, Save } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { marks, RubricEditor } from '../../components/Answers'
+import { PageImage } from '../grading/Evidence'
+import { ReviewActions } from '../grading/ReviewActions'
 import { MathText } from '../../components/MathText'
 import { Button, Card, Input, Select, Skeleton, useToast } from '../../components/ui'
 import { api } from '../../lib/api'
@@ -13,6 +16,7 @@ interface Props {
 
 export function MobileLightReview({ submissionId, onBack, onChanged }: Props) {
   const toast = useToast()
+  const [refresh, setRefresh] = useState(0)
   const [sub, setSub] = useState<SubmissionDetail | null>(null)
   const [kg, setKg] = useState<KnowledgeGraph | null>(null)
   const [loading, setLoading] = useState(true)
@@ -46,7 +50,7 @@ export function MobileLightReview({ submissionId, onBack, onChanged }: Props) {
     return () => {
       alive = false
     }
-  }, [submissionId])
+  }, [submissionId, refresh])
 
   const updateQuestion = (qId: number, patch: Record<string, unknown>) => {
     setSub((prev) =>
@@ -65,6 +69,7 @@ export function MobileLightReview({ submissionId, onBack, onChanged }: Props) {
     try {
       const parsedPossible = sub.questions.reduce((acc, q) => acc + Number(q.max_score || 0), 0)
       const updated = await api.reviewSubmission(sub.id, {
+        expected_review_version: sub.review_version,
         confirm,
         ...(confirm && confirmMaxAdjust
           ? {
@@ -79,6 +84,8 @@ export function MobileLightReview({ submissionId, onBack, onChanged }: Props) {
           const ok = obt >= mx * 0.99
           return {
             id: q.id,
+            appeal_id: q.appeal_id,
+            marks: marks(q, sub, !confirm),
             obtained_score: obt,
             max_score: mx,
             is_correct: ok,
@@ -92,7 +99,7 @@ export function MobileLightReview({ submissionId, onBack, onChanged }: Props) {
       setSub(updated)
       onChanged()
       toast(
-        confirm ? '已确认入库，学情已刷新。' : '已暂存复核修改（保留原卷满分与待复核状态）。',
+        updated.status === 'confirmed' ? '已确认入库，学情已刷新。' : '已暂存，答卷仍待复核。',
         'success',
       )
     } catch (e) {
@@ -133,6 +140,7 @@ export function MobileLightReview({ submissionId, onBack, onChanged }: Props) {
   const hasGap = sub.questions.length > 0 && Math.abs(sub.total_max - parsedPossible) > 0.01
   const gapVal = Number((sub.total_max - parsedPossible).toFixed(2))
   const sm = SUBJECT_META[sub.subject]
+  const editable = sub.status === 'review_needed'
 
   return (
     <div className="space-y-3 pb-4">
@@ -167,7 +175,7 @@ export function MobileLightReview({ submissionId, onBack, onChanged }: Props) {
               ? '已确认'
               : sub.status === 'pending_agent'
                 ? '等待 Agent'
-                : '待复核'}
+                : sub.status === 'cancelled_agent' ? '批改已取消' : '待复核'}
           </span>
         </div>
 
@@ -182,7 +190,7 @@ export function MobileLightReview({ submissionId, onBack, onChanged }: Props) {
           )}
         </div>
 
-        {hasGap && (
+        {hasGap && editable && (
           <div
             role="alert"
             className="rounded-xl border border-amber-300 bg-amber-50/90 p-3 text-xs text-amber-950 space-y-2"
@@ -191,7 +199,7 @@ export function MobileLightReview({ submissionId, onBack, onChanged }: Props) {
               <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
               <span>
                 已识别题目满分（{Number(parsedPossible.toFixed(2))} 分）与原卷满分（
-                {Number(sub.total_max.toFixed(2))} 分）不一致。建议先点「暂存复核」并在电脑端补录漏题，或勾选下方确认调分。
+                {Number(sub.total_max.toFixed(2))} 分）不一致。请对照原卷补录漏题。只有原卷满分有误时才勾选调分。
               </span>
             </div>
             <label className="flex items-start gap-2 cursor-pointer text-[11px] text-amber-900">
@@ -209,6 +217,17 @@ export function MobileLightReview({ submissionId, onBack, onChanged }: Props) {
         )}
       </Card>
 
+      <ReviewActions key={sub.id} sub={sub} disabled={saving}
+        onSupplement={(updated) => { setConfirmMaxAdjust(false); setSub(updated); onChanged() }}
+        onRefresh={() => { setRefresh((i) => i + 1); onChanged() }}
+        onWithdraw={() => { onChanged(); onBack() }} />
+      {sub.raw_images.length > 0 && (
+        <details className="rounded-xl bg-white border border-slate-200 p-3 text-sm">
+          <summary className="cursor-pointer font-semibold text-teal-800">查看原卷（{sub.raw_images.length} 页）</summary>
+          {sub.raw_images.map((_, i) => <PageImage key={i} id={sub.id} index={i} />)}
+        </details>
+      )}
+
       {sub.status === 'pending_agent' && sub.questions.length === 0 ? (
         <Card className="p-4 text-xs text-teal-900 bg-teal-50/60 border-teal-200">
           原卷照片已保存，正在等待所选 Agent 识图批改。完成后即可在此快速核对并确认入库。
@@ -216,6 +235,7 @@ export function MobileLightReview({ submissionId, onBack, onChanged }: Props) {
       ) : (
         <div className="space-y-2.5">
           {sub.questions.map((q) => {
+            const rubric = sub.parser_provider === 'rubric' && Boolean(q.rubric?.length)
             const full = Number(q.obtained_score) >= Number(q.max_score) * 0.99
             return (
               <Card key={q.id} className="p-3.5 space-y-2.5">
@@ -233,6 +253,9 @@ export function MobileLightReview({ submissionId, onBack, onChanged }: Props) {
                       </span>
                     )}
                   </div>
+                  {(!editable || rubric) ? (
+                    <span className="text-xs font-semibold">{q.obtained_score} / {q.max_score} 分</span>
+                  ) : (
                   <div className="flex items-center gap-1 shrink-0">
                     <Button
                       variant="glass"
@@ -294,7 +317,7 @@ export function MobileLightReview({ submissionId, onBack, onChanged }: Props) {
                         满分
                       </Button>
                     )}
-                  </div>
+                  </div>)}
                 </div>
 
                 {q.appeal && (
@@ -313,7 +336,10 @@ export function MobileLightReview({ submissionId, onBack, onChanged }: Props) {
                   </div>
                 )}
 
-                {!full && (
+                {editable && rubric && (
+                  <RubricEditor q={q} change={(patch) => updateQuestion(q.id, patch)} />
+                )}
+                {editable && !full && (
                   <Select
                     aria-label={`第 ${q.question_no} 题错因`}
                     value={q.error_type || ''}
@@ -334,7 +360,7 @@ export function MobileLightReview({ submissionId, onBack, onChanged }: Props) {
         </div>
       )}
 
-      {sub.status !== 'pending_agent' && (
+      {editable && (
         <div className="grid grid-cols-2 gap-2 pt-1">
           <Button
             variant="secondary"

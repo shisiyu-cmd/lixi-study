@@ -438,7 +438,9 @@ def test_03b_ai_multipart_verification_and_edge_cases(client, school, monkeypatc
     )
     assert d7["is_fallback"] is False
     assert d7["verified"] is True
-    assert d7["needs_teacher_review"] is False
+    # Calculation checks allow saving, but only the teacher can approve the modeling.
+    assert d7["item"]["arithmetic_verified"] is True
+    assert d7["needs_teacher_review"] is True and not d7["item"]["teacher_approved"]
     assert d7["bank_item_id"] is not None
     assert [sq["answer"] for sq in d7["item"]["sub_questions"]] == ["6", "8"]
 
@@ -695,5 +697,10 @@ def test_12_same_second_backups_unique_and_desktop_upgrade_snapshot(tmp_path, mo
         c.execute("ALTER TABLE teacher_paper_drafts ADD COLUMN manifest_version TEXT")
         for tbl in ("audit_logs", "workspace_states", "workspace_checkpoints", "desktop_tasks", "agent_tokens", "agent_jobs", "tenant_knowledge_cards"):
             c.execute(f"CREATE TABLE IF NOT EXISTS {tbl} (id INTEGER PRIMARY KEY)")
+        c.commit()
+    # v1.1.11 -> v1.2 creates the snapshot dispatch table, so this still needs a backup.
+    assert mod.backup_before_upgrade(home) is not None
+    with sqlite3.connect(str(old_db)) as c:
+        c.execute("CREATE TABLE draft_dispatches (exam_id INTEGER PRIMARY KEY)")
         c.commit()
     assert mod.backup_before_upgrade(home) is None

@@ -6,6 +6,7 @@ import {
   ChevronRight,
   ClipboardList,
   Copy,
+  CupSoda,
   Inbox,
   LogOut,
   Monitor,
@@ -17,7 +18,10 @@ import {
   UserCheck,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCaptureDraft } from './useCaptureDraft'
+import { useMobileInbox } from './useMobileInbox'
+import { SponsorMilkTeaModal } from '../../components/SponsorMilkTeaModal'
 import { StudentDiagnosisView } from '../../components/StudentDiagnosisView'
 import { StudentPanoramaModal } from '../../components/StudentPanoramaModal'
 import {
@@ -39,7 +43,7 @@ import {
   type Classroom,
   type Student,
   type SubjectType,
-  type SubmissionListItem,
+
   type TeacherDashboard,
   type UserProfile,
 } from '../../types'
@@ -50,35 +54,8 @@ import { MobileLightReview } from './MobileLightReview'
 
 type MobileTab = 'overview' | 'capture' | 'tasks' | 'inbox'
 
-type AssignmentRow = {
-  id: number
-  title: string
-  date: string
-  due: string | null
-  mode: string
-  stage: string
-  total: number
-  count: number
-  students: {
-    id: number
-    name: string
-    sid: string
-    score: number | null
-    submission: number | null
-    status: string
-  }[]
-}
-
-type AgentJobLite = {
-  id: number
-  job_type: string
-  target_agent_name: string
-  status: string
-  slot_index: number | null
-  resource_kind: string
-  resource_id: number | null
-  result: Record<string, unknown> | null
-}
+import { assignmentSize, type Assignment as AssignmentRow } from '../workbench/assignment'
+import { recommendedPoints, type PracticePoint } from '../exam-studio/practicePoints'
 
 interface Props {
   user: UserProfile
@@ -91,6 +68,7 @@ interface Props {
   classrooms: Classroom[]
   dashboard: TeacherDashboard | null
   loadingDash: boolean
+  onKeepMobile: (hold: boolean) => void
   onRefreshAll: () => void
   onSwitchToParentPreview: () => void
   onSwitchToFullDesktop: () => void
@@ -110,6 +88,7 @@ export function TeacherMobileShell({
   classrooms,
   dashboard,
   loadingDash,
+  onKeepMobile,
   onRefreshAll,
   onSwitchToParentPreview,
   onSwitchToFullDesktop,
@@ -119,6 +98,7 @@ export function TeacherMobileShell({
   const [tab, selectTab] = useState<MobileTab>('overview')
   const [backward, setBackward] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
+  const [sponsorOpen, setSponsorOpen] = useState(false)
 
   // Overview tab state
   const [query, setQuery] = useState('')
@@ -129,9 +109,10 @@ export function TeacherMobileShell({
   // Capture tab state
   const [captureStudentId, setCaptureStudentId] = useState<number>(() => students[0]?.id || 0)
   const [captureSubject, setCaptureSubject] = useState<SubjectType>(subject)
-  const [captureTitle, setCaptureTitle] = useState('')
-  const [captureTotal, setCaptureTotal] = useState('100')
-  const [captureFiles, setCaptureFiles] = useState<File[]>([])
+  const draft = useCaptureDraft(space.id, captureStudentId, captureSubject)
+  const { files: captureFiles, title: captureTitle, total: captureTotal } = draft.current
+  const captureStudent = students.find((student) => student.id === captureStudentId)
+  const [confirmUpload, setConfirmUpload] = useState<string | null>(null)
   const [uploading, setUploading] = useState(false)
 
   // Assignments tab state
@@ -140,9 +121,11 @@ export function TeacherMobileShell({
   const [expandedExamId, setExpandedExamId] = useState<number | null>(null)
 
   // Inbox + submissions state
-  const [submissions, setSubmissions] = useState<SubmissionListItem[]>([])
-  const [agentJobs, setAgentJobs] = useState<AgentJobLite[]>([])
-  const [loadingInbox, setLoadingInbox] = useState(false)
+  const { submissions, pendingSubmissions, pendingApprovalJobs, approvalTotal, offset, inboxCount,
+    loadingInbox, inboxError, loadInboxAndSubs } = useMobileInbox(tab)
+  const taskSeq = useRef(0)
+  const [tasksError, setTasksError] = useState(false)
+  const [tasksSubject, setTasksSubject] = useState(subject)
   const [reviewingSubId, setReviewingSubId] = useState<number | null>(null)
   const [approvingJobId, setApprovingJobId] = useState<number | null>(null)
   const [copiedCode, setCopiedCode] = useState('')
@@ -163,62 +146,41 @@ export function TeacherMobileShell({
   }
 
   const swipe = useSwipe((delta) => {
-    if (moreOpen || reviewingSubId || panoramaStudentId || uploading || captureFiles.length > 0) return
+    if (moreOpen || confirmUpload || reviewingSubId || panoramaStudentId || uploading || captureFiles.length > 0) return
     const next = TABS[TABS.indexOf(tab) + delta]
     if (next) setTab(next)
   })
 
-  const loadInboxAndSubs = useCallback(async () => {
-    setLoadingInbox(true)
-    try {
-      const [subList, jobList] = await Promise.all([
-        api.listSubmissions().catch(() => [] as SubmissionListItem[]),
-        api.listAgentJobs('all', 30).catch(() => []),
-      ])
-      setSubmissions(subList)
-      setAgentJobs(jobList as AgentJobLite[])
-    } finally {
-      setLoadingInbox(false)
-    }
-  }, [])
+  useEffect(() => {
+    onKeepMobile(Boolean(draft.count || reviewingSubId || uploading))
+    return () => onKeepMobile(false)
+  }, [draft.count, reviewingSubId, uploading, onKeepMobile])
 
   const loadAssignments = useCallback(async () => {
+    const ticket = ++taskSeq.current
     setLoadingTasks(true)
     try {
-      const rows = await request<AssignmentRow[]>(`/api/v1/assignments/progress?subject=${subject}`)
-      setAssignments(Array.isArray(rows) ? rows : [])
+      const rows = await request<AssignmentRow[]>('/api/v1/assignments/progress?subject=' + subject)
+      if (ticket !== taskSeq.current) return
+      setAssignments(rows)
+      setTasksSubject(subject)
+      setTasksError(false)
     } catch {
-      setAssignments([])
+      if (ticket === taskSeq.current) setTasksError(true)
     } finally {
-      setLoadingTasks(false)
+      if (ticket === taskSeq.current) setLoadingTasks(false)
     }
   }, [subject])
-
   useEffect(() => {
-    void loadInboxAndSubs()
-  }, [loadInboxAndSubs])
-
-  useEffect(() => {
-    if (tab === 'tasks') void loadAssignments()
-    if (tab === 'inbox' || tab === 'capture') void loadInboxAndSubs()
-  }, [tab, subject, loadAssignments, loadInboxAndSubs])
-
-  const pendingApprovalJobs = useMemo(
-    () =>
-      agentJobs.filter((j) => {
-        if (j.status !== 'completed' || j.job_type !== 'ai_variant') return false
-        const res = j.result as Record<string, unknown> | null | undefined
-        return Boolean(res && res.applied_directly === false && res.candidate_item)
-      }),
-    [agentJobs],
-  )
-
-  const pendingSubmissions = useMemo(
-    () => submissions.filter((s) => s.status === 'review_needed' || s.status === 'pending_agent'),
-    [submissions],
-  )
-
-  const inboxCount = pendingApprovalJobs.length + pendingSubmissions.length
+    if (tab !== 'tasks') return
+    const refresh = () => void loadAssignments()
+    refresh()
+    window.addEventListener('focus', refresh)
+    return () => {
+      taskSeq.current++
+      window.removeEventListener('focus', refresh)
+    }
+  }, [tab, loadAssignments])
 
   const filteredStudents = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -248,16 +210,10 @@ export function TeacherMobileShell({
   async function quickDispatchWeakPractice(st: Student) {
     setDispatchingWeak(true)
     try {
-      const diag = await api.getStudentDiagnosis(st.id, subject)
-      const weakIds = (diag.weak_points || [])
-        .filter((w) => (w.effective_mastery ?? w.mastery_score) < 75)
-        .slice(0, 3)
-        .map((w) => w.knowledge_node_id)
-      const targetIds = weakIds.length
-        ? weakIds
-        : (diag.weak_points || []).slice(0, 3).map((w) => w.knowledge_node_id)
+      const points = await request<PracticePoint[]>('/api/v1/students/' + st.id + '/practice-points?subject=' + subject)
+      const targetIds = recommendedPoints(points)
       if (!targetIds.length) {
-        toast(`${st.name} 当前在${SUBJECT_META[subject].label}暂无可派发的薄弱考点，请先拍卷积累学情。`, 'info')
+        toast(`${st.name} 当前在${SUBJECT_META[subject].label}暂无需要巩固或复测的知识点。`, 'info')
         return
       }
       await action('/papers', {
@@ -271,7 +227,7 @@ export function TeacherMobileShell({
         node_ids: targetIds,
         use_open_bank: false,
       })
-      toast(`已为 ${st.name} 一键派发最薄弱 ${targetIds.length} 点巩固小测，学生端立即可做。`, 'success')
+      toast(`已为 ${st.name} 派发 ${targetIds.length} 个知识点的专项小测，学生端立即可做。`, 'success')
       onRefreshAll()
     } catch (e) {
       toast(e instanceof Error ? e.message : '派发薄弱点小测失败', 'error')
@@ -281,7 +237,7 @@ export function TeacherMobileShell({
   }
 
   async function handleMobileUpload() {
-    if (!captureStudentId) {
+    if (uploading || confirmUpload !== draft.key || !captureStudent || !options.includes(captureSubject)) {
       toast('请先选择学生', 'error')
       return
     }
@@ -289,6 +245,11 @@ export function TeacherMobileShell({
       toast('请先拍照或选择试卷图片', 'error')
       return
     }
+    if (!(Number(captureTotal) > 0 && Number(captureTotal) <= 10000)) {
+      toast('请核对原卷满分', 'error')
+      return
+    }
+    setConfirmUpload(null)
     setUploading(true)
     try {
       const today = new Date()
@@ -297,11 +258,10 @@ export function TeacherMobileShell({
       fd.append('student_id', String(captureStudentId))
       fd.append('subject', captureSubject)
       fd.append('title', captureTitle.trim() || defaultTitle)
-      fd.append('total_score', String(Math.max(1, Number(captureTotal) || 100)))
+      fd.append('total_score', captureTotal)
       for (const f of captureFiles) fd.append('files', f)
       const created = await api.uploadSubmission(fd)
-      setCaptureTitle('')
-      setCaptureFiles([])
+      draft.clear()
       await loadInboxAndSubs()
       onRefreshAll()
       if (created.status === 'pending_agent') {
@@ -445,7 +405,7 @@ export function TeacherMobileShell({
                           inboxCount > 0 ? 'text-rose-600' : 'text-teal-700'
                         }`}
                       >
-                        {inboxCount}
+                          {inboxError ? '加载失败' : loadingInbox ? '…' : inboxCount}
                       </div>
                     </Card>
                     <Card className="p-3 text-center">
@@ -543,6 +503,7 @@ export function TeacherMobileShell({
                   <div>
                     <label className="block text-[11px] text-slate-500 mb-1">选择学生</label>
                     <Select
+                      disabled={uploading}
                       aria-label="拍卷学生"
                       value={captureStudentId || ''}
                       onChange={(e) => setCaptureStudentId(Number(e.target.value))}
@@ -559,6 +520,7 @@ export function TeacherMobileShell({
                   <div>
                     <label className="block text-[11px] text-slate-500 mb-1">学科</label>
                     <Select
+                      disabled={uploading}
                       aria-label="拍卷学科"
                       value={captureSubject}
                       onChange={(e) => setCaptureSubject(e.target.value as SubjectType)}
@@ -577,22 +539,24 @@ export function TeacherMobileShell({
                   <div className="col-span-2">
                     <label className="block text-[11px] text-slate-500 mb-1">试卷名称（可留空自动命名）</label>
                     <Input
+                      disabled={uploading}
                       aria-label="试卷名称"
                       placeholder="如：周测物理力学卷"
                       value={captureTitle}
-                      onChange={(e) => setCaptureTitle(e.target.value)}
+                      onChange={(e) => draft.patch({ title: e.target.value })}
                       className="w-full text-xs"
                     />
                   </div>
                   <div>
                     <label className="block text-[11px] text-slate-500 mb-1">原卷满分</label>
                     <Input
+                      disabled={uploading}
                       aria-label="原卷满分"
                       type="number"
                       min={1}
-                      max={300}
+                      max={10000}
                       value={captureTotal}
-                      onChange={(e) => setCaptureTotal(e.target.value)}
+                      onChange={(e) => draft.patch({ total: e.target.value })}
                       className="w-full text-xs font-mono"
                     />
                   </div>
@@ -603,20 +567,31 @@ export function TeacherMobileShell({
                   <span className="text-xs font-semibold text-teal-950">
                     点击拍照或从相册选取试卷照片 / PDF
                   </span>
-                  <span className="text-[11px] text-slate-500">支持多页连选，单次最多 20 页</span>
+                  <span className="text-[11px] text-slate-500">最多 20 个文件，合计不超过 50 MB</span>
                   <input
+                    key={draft.key}
+                    disabled={!captureStudent || uploading}
                     type="file"
                     accept="image/*,.pdf"
                     multiple
                     className="sr-only"
                     onChange={(e) => {
                       const picked = Array.from(e.target.files || [])
-                      if (picked.length) setCaptureFiles((prev) => [...prev, ...picked].slice(0, 20))
+                      draft.addFiles(picked)
                       e.target.value = ''
                     }}
                   />
                 </label>
 
+                {draft.current.warning && <p role="alert" className="text-xs text-rose-700 break-all">{draft.current.warning}</p>}
+                {draft.count > 0 && (
+                  <div className="text-xs text-slate-600">
+                    {draft.count} 份未上传草稿，按学生和学科分别保留。切回原学生与学科可继续。
+                    {captureFiles.length > 0 && (
+                      <button className="text-rose-700 ml-2" disabled={uploading} onClick={draft.clear}>清空本份</button>
+                    )}
+                  </div>
+                )}
                 {captureFiles.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
                     {captureFiles.map((f, idx) => (
@@ -628,7 +603,8 @@ export function TeacherMobileShell({
                         <button
                           type="button"
                           aria-label={`移除 ${f.name}`}
-                          onClick={() => setCaptureFiles((prev) => prev.filter((_, i) => i !== idx))}
+                          disabled={uploading}
+                          onClick={() => draft.patch({ files: captureFiles.filter((_, i) => i !== idx), warning: '' })}
                         >
                           <X className="w-3 h-3 text-slate-500" />
                         </button>
@@ -641,11 +617,11 @@ export function TeacherMobileShell({
                   variant="primary"
                   className="w-full"
                   loading={uploading}
-                  disabled={!captureStudentId || !captureFiles.length}
-                  onClick={() => void handleMobileUpload()}
+                  disabled={!captureStudent || !captureFiles.length || Boolean(draft.current.warning)}
+                  onClick={() => setConfirmUpload(draft.key)}
                 >
                   <Camera className="w-4 h-4" />
-                  {uploading ? '上传识别中…' : `上传并识别（${captureFiles.length} 页）`}
+                  {uploading ? '上传识别中…' : '上传并识别（' + captureFiles.length + ' 个文件）'}
                 </Button>
 
                 <p className="text-[11px] text-slate-400 text-center">
@@ -665,6 +641,7 @@ export function TeacherMobileShell({
                     刷新
                   </button>
                 </div>
+                {inboxError && <p role="alert" className="text-xs text-rose-700">记录更新失败，请刷新重试。</p>}
                 {submissions.slice(0, 6).map((s) => (
                   <Pressable
                     key={s.id}
@@ -707,14 +684,20 @@ export function TeacherMobileShell({
             <div className="space-y-3">
               <Subjects value={subject} options={options} change={setSubject} />
 
+              {tasksError && (
+                <Card className="text-sm text-rose-700" role="alert">
+                  作业加载失败，已保留上次读取的结果。
+                  <Button variant="glass" onClick={() => void loadAssignments()}>重试</Button>
+                </Card>
+              )}
               {loadingTasks ? (
                 <Card>
                   <Skeleton rows={4} />
                 </Card>
-              ) : assignments.length === 0 ? (
+              ) : tasksError && (tasksSubject !== subject || !assignments.length) ? null : assignments.length === 0 ? (
                 <EmptyState
                   title="当前学科暂无已派发作业"
-                  description="可在「学情」页对单个学生一键派发最薄弱 3 点小测，或在电脑端进行整班智能组卷与排版。"
+                  description="可在「学情」页对单个学生派发 3 点小测，或在电脑端进行整班智能组卷与排版。"
                 />
               ) : (
                 <div className="space-y-2.5">
@@ -734,7 +717,7 @@ export function TeacherMobileShell({
                             <div className="min-w-0">
                               <div className="text-sm font-bold text-slate-900 truncate">{ex.title}</div>
                               <div className="text-[11px] text-slate-500 mt-0.5">
-                                {ex.count} 题 · {ex.total} 分 · {ex.due ? `截止 ${ex.due}` : ex.date}
+                                {assignmentSize(ex)} · {ex.due ? `截止 ${ex.due}` : ex.date}
                               </div>
                             </div>
                             <span className="text-xs font-bold text-teal-800 tabular-nums shrink-0">
@@ -764,7 +747,7 @@ export function TeacherMobileShell({
                               >
                                 <div className="min-w-0">
                                   <span className="font-medium text-slate-800">{st.name}</span>
-                                  <span className="text-[11px] text-slate-400 ml-1.5">{st.sid}</span>
+                                  <span className="text-[11px] text-slate-400 ml-1.5">{st.sid} · 第 {st.revision} 版 · {st.count} 题 · {st.total} 分</span>
                                 </div>
                                 {st.submission ? (
                                   <Button
@@ -775,7 +758,7 @@ export function TeacherMobileShell({
                                       selectTab('inbox')
                                     }}
                                   >
-                                    {st.status === 'confirmed' ? `${st.score} 分 · 查看` : '去复核'}
+                                    {st.status === 'confirmed' ? `${st.score}/${st.total} 分 · 查看` : '去复核'}
                                     <ChevronRight className="w-3 h-3" />
                                   </Button>
                                 ) : (
@@ -815,7 +798,7 @@ export function TeacherMobileShell({
                 <div className="space-y-3.5">
                   <div className="flex items-center justify-between px-1">
                     <span className="text-xs font-bold text-slate-800">
-                      待处理事项（{inboxCount}）
+                      待处理事项（{inboxError ? '更新失败' : loadingInbox ? '…' : inboxCount}）
                     </span>
                     <button
                       type="button"
@@ -827,12 +810,17 @@ export function TeacherMobileShell({
                     </button>
                   </div>
 
+                  {inboxError && (
+                    <Card className="text-sm text-rose-700" role="alert">
+                      待办加载失败，请刷新重试。以下仅保留上次读取的记录。
+                    </Card>
+                  )}
                   {/* Pending Agent Variant Approvals */}
                   {pendingApprovalJobs.length > 0 && (
                     <div className="space-y-2">
                       <div className="text-xs font-semibold text-amber-900 flex items-center gap-1.5 px-1">
                         <Bot className="w-3.5 h-3.5 text-amber-700" />
-                        待教师核准的 Agent 变式（{pendingApprovalJobs.length}）
+                        待教师核准的变式（{approvalTotal}）
                       </div>
                       {pendingApprovalJobs.map((j) => {
                         const res = (j.result || {}) as Record<string, unknown>
@@ -842,6 +830,7 @@ export function TeacherMobileShell({
                         return (
                           <Card key={j.id} className="p-3.5 space-y-2 border-amber-300 bg-amber-50/40">
                             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <span className="w-full text-slate-700">{j.payload.paper_title} · {j.payload.node_code}</span>
                               <span className="font-mono font-bold text-teal-800">#{j.id}</span>
                               <span className="font-semibold text-slate-800">
                                 {j.slot_index != null ? `第 ${j.slot_index + 1} 题变式候选` : '变式候选'}
@@ -884,19 +873,24 @@ export function TeacherMobileShell({
                       })}
                     </div>
                   )}
-
+                  {approvalTotal > 30 && (
+                    <div className="flex justify-between">
+                      <Button disabled={loadingInbox || !offset} onClick={() => void loadInboxAndSubs(offset - 30)}>上一页</Button>
+                      <Button disabled={loadingInbox || offset + 30 >= approvalTotal} onClick={() => void loadInboxAndSubs(offset + 30)}>下一页</Button>
+                    </div>
+                  )}
                   {/* Pending Review Submissions */}
                   <div className="space-y-2">
                     <div className="text-xs font-semibold text-slate-700 px-1">
-                      待复核答卷与申诉（{pendingSubmissions.length}）
+                      待复核答卷与申诉（{inboxError ? '更新失败' : pendingSubmissions.length}）
                     </div>
-                    {loadingInbox && !submissions.length ? (
+                    {loadingInbox && !pendingSubmissions.length ? (
                       <Card>
                         <Skeleton rows={3} />
                       </Card>
-                    ) : pendingSubmissions.length === 0 ? (
+                    ) : inboxError && !pendingSubmissions.length ? null : pendingSubmissions.length === 0 ? (
                       <EmptyState
-                        title="全部复核已清空"
+                        title={approvalTotal ? "暂无待复核答卷" : "全部复核已清空"}
                         description="没有待复核答卷或待处理的学生申诉。"
                       />
                     ) : (
@@ -991,6 +985,20 @@ export function TeacherMobileShell({
           />
         </nav>
 
+        <Modal open={tab === 'capture' && confirmUpload === draft.key} title="核对拍卷归属" onClose={() => setConfirmUpload(null)}>
+          <div className="space-y-3 text-sm">
+            <p className="font-semibold">{captureStudent?.name} · {captureStudent?.sid} · {SUBJECT_META[captureSubject].label}</p>
+            <p>{captureTitle || '按日期自动命名'} · 满分 {captureTotal} 分 · 共 {captureFiles.length} 个文件</p>
+            <ul className="max-h-28 overflow-auto list-inside list-decimal text-xs break-all">
+              {captureFiles.map((file, index) => <li key={index}>{file.name}</li>)}
+            </ul>
+            <p className="text-xs text-slate-600">上传后该学生和绑定家长可以查看原卷，请确认姓名与文件相符。</p>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setConfirmUpload(null)}>返回检查</Button>
+              <Button variant="primary" onClick={() => void handleMobileUpload()}>确认上传</Button>
+            </div>
+          </div>
+        </Modal>
         {/* More / Desktop Switcher & Student Bind Codes Modal */}
         <Modal
           open={moreOpen}
@@ -1066,6 +1074,17 @@ export function TeacherMobileShell({
 
             <div className="space-y-2 border-t border-slate-100 pt-3">
               <Button
+                variant="glass"
+                className="w-full border-amber-300/80 bg-amber-50/70 text-amber-900 hover:bg-amber-100/80"
+                onClick={() => {
+                  setMoreOpen(false)
+                  setSponsorOpen(true)
+                }}
+              >
+                <CupSoda className="w-4 h-4 text-amber-600" />
+                请开发者喝奶茶
+              </Button>
+              <Button
                 variant="secondary"
                 className="w-full"
                 onClick={() => {
@@ -1101,6 +1120,8 @@ export function TeacherMobileShell({
             </div>
           </div>
         </Modal>
+
+        <SponsorMilkTeaModal open={sponsorOpen} onClose={() => setSponsorOpen(false)} />
 
         <StudentPanoramaModal
           studentId={panoramaStudentId}

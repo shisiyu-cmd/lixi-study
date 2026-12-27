@@ -1,6 +1,7 @@
 import {
   Activity,
   Cpu,
+  CupSoda,
   Download,
   FilePlus2,
   FileScan,
@@ -200,6 +201,12 @@ export function SettingsMenu({
           badge: `v${buildVersion}`,
           icon: Info,
           action: () => onCommand('help.about'),
+        },
+        {
+          id: 'help.sponsor',
+          label: '请开发者喝奶茶',
+          icon: CupSoda,
+          action: () => onCommand('help.sponsor'),
         },
         ...(isDesktop && onRestartService
           ? [

@@ -21,7 +21,8 @@ from app.api.papers import access, grade, summary
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.models.entities import Exam, Student, KnowledgeNode, ExamSubmission
-from app.models.learning import ExamTemplate, Paper, Publication, Assignment, Enrollment, RetryLog
+from app.api.paper_targets import recipients
+from app.models.learning import ExamTemplate, Paper, Publication, Enrollment, RetryLog
 from app.schemas.schemas import StageType, SubjectType
 from app.services.grading import Item, evaluate_score, explanation
 from app.services.variants import BANK, generate
@@ -169,32 +170,7 @@ def dispatch(pk: int, body: Dispatch, ctx=Depends(get_active_teacher_tenant), db
         raise HTTPException(409, "模板已更新，请加载最新版本")
     if body.due and body.due < date.today():
         raise HTTPException(422, "截止日不能早于今天")
-    if (
-        body.scope == "classroom"
-        and mem.role != "owner"
-        and not db.query(Assignment)
-        .filter_by(
-            teacher_id=mem.user_id,
-            tenant_id=tenant.id,
-            scope="classroom",
-            target_id=body.target,
-            subject=master.subject,
-        )
-        .first()
-    ):
-        raise HTTPException(403, "未获该班级学科授权")
-    members = (
-        db.query(Student)
-        .filter(
-            allowed(db, mem, master.subject),
-            Student.stage == master.stage,
-            (Student.id if body.scope == "student" else Student.classroom_id) == body.target,
-        )
-        .order_by(Student.id)
-        .all()
-    )
-    if not members:
-        raise HTTPException(403, "请选择有权限且学段匹配的在读学生")
+    members = recipients(db, ctx, master, body)
     exam = Exam(
         tenant_id=tenant.id,
         stage=master.stage,
@@ -218,7 +194,9 @@ def dispatch(pk: int, body: Dispatch, ctx=Depends(get_active_teacher_tenant), db
     )
     from app.services.paper_snapshot import ensure_item_identities, stamp_paper_manifest
 
-    frozen_items = ensure_item_identities([dict(it) for it in (master.items or [])])
+    from app.services.paper_scoring import align_scores, verify_scores
+    frozen_items = ensure_item_identities(align_scores(master.items or []))
+    verify_scores(frozen_items)
     for student in members:
         p = Paper(student_id=student.id, exam_id=exam.id, items=frozen_items, token=secrets.token_hex(12))
         p.exam = exam
@@ -256,7 +234,7 @@ def progress(subject: SubjectType, ctx=Depends(get_active_teacher_tenant), db: S
                 stage=exam.stage,
                 mode=exam.source_mode,
                 date=exam.exam_date,
-                total=exam.total_score,
+                total=p.total_score,
                 due=due,
                 count=len(p.items),
                 students=[],
@@ -265,6 +243,7 @@ def progress(subject: SubjectType, ctx=Depends(get_active_teacher_tenant), db: S
         g["students"].append(
             dict(
                 id=p.id,
+                total=p.total_score, count=len(p.items), revision=p.revision,
                 name=student.name,
                 sid=sid,
                 status=sub.status if sub else "open",
@@ -272,6 +251,10 @@ def progress(subject: SubjectType, ctx=Depends(get_active_teacher_tenant), db: S
                 score=sub.total_obtained if sub and sub.status == "confirmed" else None,
             )
         )
+    for group in groups.values():
+        for field in ("count", "total"):
+            values = [row[field] for row in group["students"]]
+            group[field + "_min"], group[field] = min(values), max(values)
     return list(groups.values())
 
 
@@ -319,7 +302,7 @@ def _paper_version_stamp(p: Paper) -> tuple[int, str]:
 @router.get("/assignments/{exam_id}/sheet")
 def sheet(exam_id: int, ctx=Depends(get_active_teacher_tenant), db: Session = Depends(get_db)):
     roster = targets(db, ctx, exam_id)
-    sample_p = next(iter(roster.values()))[0]
+    sample_p = max((pair[0] for pair in roster.values()), key=lambda paper: len(paper.items))
     book = Workbook()
     ws = book.active
     ws.title = "答卷录入"
@@ -334,6 +317,12 @@ def sheet(exam_id: int, ctx=Depends(get_active_teacher_tenant), db: Session = De
         ws.cell(ws.max_row, 3).data_type = "s"
         for cell in ws[ws.max_row][3 : 3 + n_items]:
             cell.number_format = "@"
+        if len(p.items) < n_items:
+            from openpyxl.styles import PatternFill
+            from openpyxl.comments import Comment
+            for cell in ws[ws.max_row][3 + len(p.items):3 + n_items]:
+                cell.fill = PatternFill("solid", fgColor="CBD5E1")
+                cell.comment = Comment(f"此卷共 {len(p.items)} 题，本格请留空", "理析学情")
         ws.cell(ws.max_row, 3 + n_items + 2).number_format = "@"
     ws.column_dimensions["B"].width = 16
     ws.column_dimensions["C"].width = 18
@@ -353,7 +342,7 @@ def import_sheet(
     db: Session = Depends(get_db),
 ):
     roster = targets(db, ctx, exam_id)
-    sample_p = next(iter(roster.values()))[0]
+    sample_p = max((pair[0] for pair in roster.values()), key=lambda paper: len(paper.items))
     n_items = len(sample_p.items)
     expected = header(sample_p)
     legacy_expected = _legacy_header(sample_p)
@@ -381,7 +370,7 @@ def import_sheet(
     head_row = [c for c in rows[0] if c is not None]
     if head_row == expected:
         has_version_cols = True
-    elif head_row == legacy_expected:
+    elif head_row == legacy_expected and all(len(pair[0].items) == n_items for pair in roster.values()):
         has_version_cols = False
     else:
         raise HTTPException(422, "表头不匹配，请重新下载")
@@ -415,7 +404,9 @@ def import_sheet(
                 409,
                 f"第 {i} 行使用不含版本号的旧版 Excel 模板，且该试卷已修订至第 {cur_rev} 版，请重新下载最新答案表核对题序后再导入",
             )
-        answers = [str(x).strip() if x is not None else "" for x in ans_slice]
+        if any(x is not None and str(x).strip() for x in ans_slice[len(p.items):]):
+            raise HTTPException(422, f"第 {i} 行只有 {len(p.items)} 题，请清空灰色单元格")
+        answers = [str(x).strip() if x is not None else "" for x in ans_slice[:len(p.items)]]
         if any(a.startswith("=") for a in answers):
             raise HTTPException(422, f"第 {i} 行不支持 Excel 公式，请填写答案文本")
         pending[p.id] = (p, answers, cur_rev, cur_mv)

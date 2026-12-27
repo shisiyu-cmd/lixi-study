@@ -129,7 +129,7 @@ def test_exclude_demo_pending_and_stale_snapshots_from_practice_and_ai(client, s
         calls.append(mistake_signals)
         return {}
 
-    monkeypatch.setattr("app.api.papers.generate_verified_ai_variant", variant)
+    monkeypatch.setattr("app.services.paper_assembly.generate_verified_ai_variant", variant)
     res = client.post(f"{API}/papers", headers=teacher, json={**data, "weak_practice": False, "use_ai_variants": True})
     assert res.is_success, res.text
     assert calls and all(not signals for signals in calls)

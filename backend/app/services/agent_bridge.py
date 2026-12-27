@@ -386,6 +386,8 @@ def enqueue_batch_variant_jobs_for_doc(
                 "stage": doc.exam.stage,
                 "subject": doc.exam.subject,
                 "slot_index": idx,
+                "batch_variant": True,
+                "slot_snapshot": slot_snapshot(it),
                 "slot_id": it.get("slot_id") or f"s{idx + 1}",
                 "node_id": it.get("node"),
                 "node_code": it.get("code") or "",
@@ -816,7 +818,7 @@ def can_actor_access_job(
             return False, 403, "无权访问该学生的试卷任务"
     elif job.resource_kind == "submission" and job.resource_id is not None:
         sub = db.get(ExamSubmission, job.resource_id)
-        if not sub or sub.tenant_id != tenant.id:
+        if not sub or sub.status == "withdrawn" or sub.tenant_id != tenant.id:
             return False, 404, "目标提交记录不存在"
         subj = job.subject or sub.exam.subject
         if db.query(Student.id).filter(Student.id == sub.student_id, allowed(db, member, subj)).first() is None:
@@ -841,6 +843,34 @@ def assert_job_access(
     return job
 
 
+def slot_snapshot(item: dict) -> str:
+    encoded = json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def check_variant_target(job: AgentJob, doc: Paper | PaperDraft) -> int:
+    """Only server-created batches may rebase an unchanged slot across revisions."""
+    idx = job.slot_index
+    items = doc.items or []
+    if idx is None or not 0 <= idx < len(items):
+        raise HTTPException(409, "原题位已移除，请重新发起变式")
+    item = items[idx]
+    data = job.payload or {}
+    current = int(doc.revision or 1)
+    slot_id = item.get("slot_id") or f"s{idx + 1}"
+    fingerprint = data.get("slot_snapshot")
+    if data.get("slot_id") != slot_id or (fingerprint and fingerprint != slot_snapshot(item)):
+        raise HTTPException(409, "原题已移动或内容已更改，已保留卷面，请重新发起变式")
+    if not fingerprint and (data.get("original_stem") != item.get("stem")
+                            or data.get("original_key") != (item.get("key") or "")):
+        raise HTTPException(409, "无法核对原题，请重新发起变式")
+    if not (data.get("batch_variant") and fingerprint):
+        revisions = (job.expected_revision, (job.result or {}).get("base_revision"))
+        if any(rev is not None and int(rev) != current for rev in revisions):
+            raise HTTPException(409, f"试卷已更新至第 {current} 版，请重新发起变式")
+    return idx
+
+
 def list_visible_jobs(
     db: Session,
     tenant: Tenant,
@@ -849,8 +879,11 @@ def list_visible_jobs(
     *,
     statuses: tuple[str, ...] | None = None,
     job_type: str | None = None,
-    limit: int = 10,
+    limit: int | None = 10,
     asc: bool = True,
+    resource_kind: str | None = None,
+    resource_id: int | None = None,
+    approvals_only: bool = False,
 ) -> list[AgentJob]:
     """Filter strictly by RBAC/target_agent/subject BEFORE applying limit."""
     q = db.query(AgentJob).filter(AgentJob.tenant_id == tenant.id)
@@ -858,18 +891,35 @@ def list_visible_jobs(
         q = q.filter(AgentJob.status.in_(statuses))
     if job_type:
         q = q.filter(AgentJob.job_type == job_type)
+    if resource_kind:
+        q = q.filter(AgentJob.resource_kind == resource_kind)
+    if resource_id is not None:
+        q = q.filter(AgentJob.resource_id == resource_id)
     if token_row is not None:
         if token_row.subjects:
             q = q.filter((AgentJob.subject == "") | (AgentJob.subject.in_(token_row.subjects)))
         q = q.filter(AgentJob.target_agent.in_(("", "any", token_row.agent_kind)))
     q = q.order_by(AgentJob.id.asc() if asc else AgentJob.id.desc())
-    cap = max(1, min(100, int(limit)))
+    cap = max(1, min(100, int(limit))) if limit is not None else None
     visible: list[AgentJob] = []
     for row in q.yield_per(50):
         ok, _, _ = can_actor_access_job(db, row, tenant, member, token_row, write=False)
         if ok:
+            if approvals_only:
+                result = row.result or {}
+                if result.get("applied_directly") is not False or not result.get("candidate_item"):
+                    continue
+                if row.resource_kind not in ("draft", "paper"):
+                    continue
+                doc = db.get(PaperDraft if row.resource_kind == "draft" else Paper, row.resource_id)
+                if not doc or (isinstance(doc, Paper) and doc.submission_id):
+                    continue
+                try:
+                    check_variant_target(row, doc)
+                except HTTPException:
+                    continue
             visible.append(row)
-            if len(visible) >= cap:
+            if cap is not None and len(visible) >= cap:
                 break
     return visible
 
@@ -1193,7 +1243,7 @@ def verify_and_apply_variant_job(
 ) -> dict[str, Any]:
     """Deterministically verify an Agent-authored variant with independent SymPy sandbox + distinct options +
     family dedup + slot contract before atomically committing it in a single transaction."""
-    from app.api.papers import _commit_with_revision, summary
+    from app.services.paper_documents import _commit_with_revision, summary
     from app.services.ai_variant import verify_variant_sandbox
 
     if job.job_type != "ai_variant":
@@ -1336,16 +1386,8 @@ def verify_and_apply_variant_job(
         raise HTTPException(422, "缺少有效的目标试卷引用")
 
     cur_rev = int(getattr(doc, "revision", 1) or 1)
-    if job.expected_revision is not None and int(job.expected_revision) != cur_rev:
-        raise HTTPException(
-            409,
-            f"目标试卷已更新至第 {cur_rev} 版（任务创建于第 {job.expected_revision} 版），请重新发起变式任务",
-        )
-
+    idx = check_variant_target(job, doc)
     items = list(doc.items or [])
-    idx = int(job.slot_index if job.slot_index is not None else -1)
-    if idx < 0 or idx >= len(items):
-        raise HTTPException(422, "题位索引越界")
     old = dict(items[idx])
 
     # Guard composite multi-part slots against stale sub_questions mismatch
@@ -1493,6 +1535,31 @@ def verify_and_apply_variant_job(
     }
 
 
+def stage_direct_variant(db: Session, paper: Paper, actor_id: int, index: int, candidate: dict) -> dict:
+    """Keep the published question intact until a teacher reviews the proposed replacement."""
+    from app.services.paper_documents import summary
+
+    old = paper.items[index]
+    slot = old.get("slot_id") or f"s{index + 1}"
+    revision = int(paper.revision or 1)
+    item = dict(candidate, slot_id=slot, verified=False, teacher_approved=False, needs_teacher_review=True)
+    item["family_id"] = family_id_of(item)
+    job = AgentJob(
+        tenant_id=paper.exam.tenant_id, created_by=actor_id, subject=paper.exam.subject,
+        job_type="ai_variant", target_agent="direct_api", status="completed", completed_at=utcnow(),
+        resource_kind="paper", resource_id=paper.id, slot_index=index, expected_revision=revision,
+        payload={"paper_title": paper.exam.title, "slot_id": slot, "slot_snapshot": slot_snapshot(old),
+                 "slot_index": index, "node_code": old.get("code"), "original_stem": old.get("stem")},
+        result={"candidate_item": item, "applied_directly": False, "base_revision": revision,
+                "verified": False, "teacher_approved": False, "needs_teacher_review": True,
+                "arithmetic_verified": bool(item.get("arithmetic_verified")),
+                "verify_expr": item.get("verify_expr"), "verification_status": "arithmetic_only"},
+    )
+    db.add(job)
+    db.commit()
+    return {**summary(paper, "teacher"), "pending_variant_id": job.id}
+
+
 def approve_and_apply_variant_job(
     db: Session,
     job: AgentJob,
@@ -1502,7 +1569,7 @@ def approve_and_apply_variant_job(
     expected_revision: int | None = None,
 ) -> dict[str, Any]:
     """Explicit teacher-only approval gate: review an Agent variant candidate and atomically apply it."""
-    from app.api.papers import _commit_with_revision, summary
+    from app.services.paper_documents import _commit_with_revision, summary
     from app.services.audit import record_audit
 
     if job.job_type != "ai_variant":
@@ -1533,9 +1600,9 @@ def approve_and_apply_variant_job(
         raise HTTPException(422, "该任务未绑定具体草稿或试卷，无法直接入卷")
 
     items = list(doc.items or [])
-    idx = int(job.slot_index if job.slot_index is not None else -1)
-    if idx < 0 or idx >= len(items):
-        raise HTTPException(422, "题位索引越界")
+    idx = check_variant_target(job, doc)
+    if cand.get("slot_id") != (items[idx].get("slot_id") or f"s{idx + 1}"):
+        raise HTTPException(409, "候选与题位不匹配，请重新发起变式")
 
     other_fams = {
         stem_family(str(it.get("stem") or ""))
@@ -1555,11 +1622,10 @@ def approve_and_apply_variant_job(
     approved_item["approved_at"] = utcnow().isoformat()
 
     cur_rev = int(getattr(doc, "revision", 1) or 1)
-    eff_rev = expected_revision if expected_revision is not None else (
-        int(job.result["base_revision"]) if job.result.get("base_revision") is not None else cur_rev
-    )
+    if expected_revision is not None and expected_revision != cur_rev:
+        raise HTTPException(409, "核准页面已过期，请刷新试卷")
     items[idx] = approved_item
-    _commit_with_revision(db, doc, items, eff_rev, commit=False)
+    _commit_with_revision(db, doc, items, cur_rev, commit=False)
 
     new_result = dict(job.result)
     new_result.update(
@@ -1604,6 +1670,8 @@ def approve_and_apply_variant_job(
 
 def _check_submission_safe_for_agent_grading(db: Session, sub: ExamSubmission) -> None:
     """Block destructive Agent grading on confirmed, teacher-verified, or appealed submissions."""
+    if sub.status == "withdrawn":
+        raise HTTPException(409, "该答卷已撤回")
     if sub.status == "confirmed":
         raise HTTPException(409, "该试卷成绩已由教师确认，禁止 Agent 覆盖或回退为待复核")
     verified_exists = (
@@ -1650,6 +1718,8 @@ def verify_and_apply_grading_job(
     if db.query(Student.id).filter(Student.id == sub.student_id, allowed(db, member, exam.subject)).first() is None:
         raise HTTPException(403, "无权操作该学生的试卷提交记录")
     _check_submission_safe_for_agent_grading(db, sub)
+    from app.api.common import lock_submission
+    lock_submission(db, sub)
 
     raw_qs = result_data.get("questions") or []
     if not isinstance(raw_qs, list) or not raw_qs:
@@ -2797,8 +2867,10 @@ def execute_mcp_tool(
         }
 
     if name == "lixi_create_draft":
-        from app.api.paper_drafts import DraftRequest
-        from app.api.papers import build_items, filter_pool, paper_details, prepare_structure, summary
+        from app.schemas.paper_requests import DraftRequest
+        from app.services.paper_plan.builder import filter_pool, paper_details, prepare_structure
+        from app.services.paper_assembly import build_items
+        from app.services.paper_documents import summary
 
         stage = str(args["stage"])
         subj = str(args["subject"])

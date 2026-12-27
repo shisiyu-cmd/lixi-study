@@ -6,6 +6,7 @@ import {
   Menu,
   ClipboardList,
   Cpu,
+  CupSoda,
   FilePenLine,
   FileScan,
   FolderClock,
@@ -19,7 +20,7 @@ import {
   Users,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AboutModal, type BuildInfoData } from '../desktop/AboutModal'
+import { AboutModal, type AboutModalTab, type BuildInfoData } from '../desktop/AboutModal'
 import {
   clearExportHistory,
   closePresentationWindow,
@@ -50,6 +51,8 @@ import { GlobalAgentBar } from '../components/GlobalAgentBar'
 import { ErrorDistributionChart } from '../components/Charts'
 import { KnowledgeLibrary } from '../components/KnowledgeLibrary'
 import { ClassWeakPointWall } from '../components/KnowledgePointWall'
+import { SchoolAccess } from '../features/shared/SchoolAccess'
+import { SponsorMilkTeaCard } from '../components/SponsorMilkTeaModal'
 import { StudentDiagnosisView } from '../components/StudentDiagnosisView'
 import { StudentPanoramaModal } from '../components/StudentPanoramaModal'
 import { StudentsManager } from '../components/StudentsManager'
@@ -107,6 +110,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
   const [examId, chooseExam] = useState<number>(),
     [reviewId, chooseReview] = useState<number>()
   const [menuOpen, showMenu] = useState(false)
+  const [keepMobile, setKeepMobile] = useState(false)
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 767px)').matches : false,
   )
@@ -155,7 +159,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
   const [activeTasksCount, setActiveTasksCount] = useState(0)
   const [pendingCheckpoint, setPendingCheckpoint] = useState<CheckpointRow | null>(null)
   const [pendingRetryTask, setPendingRetryTask] = useState<{ task: DesktopTaskRecord; retriedKeys: string[] } | null>(null)
-  const [aboutState, setAboutState] = useState<{ open: boolean; tab: 'about' | 'shortcuts' }>({
+  const [aboutState, setAboutState] = useState<{ open: boolean; tab: AboutModalTab }>({
     open: false,
     tab: 'about',
   })
@@ -606,6 +610,13 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
         category: '帮助',
         run: () => setAboutState({ open: true, tab: 'about' }),
       },
+      {
+        id: 'help.sponsor',
+        label: '请开发者喝奶茶（微信赞赏支持）',
+        category: '帮助',
+        keywords: ['奶茶', '赞赏', '打赏', '支持', 'sponsor', 'donate'],
+        run: () => setAboutState({ open: true, tab: 'sponsor' }),
+      },
     ],
     [
       tab,
@@ -721,9 +732,10 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
 
   const sm = SUBJECT_META[subject]
 
-  if (isMobileViewport && !hasNativeWebView() && !forceDesktopOnMobile) {
+  if ((isMobileViewport || keepMobile) && !hasNativeWebView() && !forceDesktopOnMobile) {
     return (
       <TeacherMobileShell
+        onKeepMobile={setKeepMobile}
         user={user}
         spaces={spaces}
         space={space}
@@ -826,6 +838,16 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
         </div>
 
         <div className="p-3 border-t border-slate-200/60 space-y-2 bg-slate-50/50 w-56">
+          <Button
+            variant="glass"
+            size="sm"
+            type="button"
+            onClick={() => setAboutState({ open: true, tab: 'sponsor' })}
+            className="w-full border-amber-200/90 bg-amber-50/75 text-amber-900 hover:bg-amber-100/80"
+          >
+            <CupSoda className="w-3.5 h-3.5 text-amber-600" />
+            请开发者喝奶茶
+          </Button>
           <Button variant="glass" size="sm" onClick={onSwitchToParentPreview} className="w-full">
             <Smartphone className="w-3.5 h-3.5" />
             切换至家长端视角
@@ -1395,6 +1417,8 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
           {tab === 'ai' && (
             <>
               <AccountCenter admin={admin} logout={handleLogoutSafe} />
+              <SchoolAccess />
+              <SponsorMilkTeaCard onOpen={() => setAboutState({ open: true, tab: 'sponsor' })} />
               <Button variant="secondary" onClick={onSwitchToParentPreview}>
                 切换至家长端
               </Button>
@@ -1406,7 +1430,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
 
         <StatusBar
           runtimeMode={buildInfo?.runtime_mode || (shell.connected ? 'desktop' : 'web')}
-          buildVersion={buildInfo?.product_version || '1.1.1'}
+          buildVersion={buildInfo?.product_version || '1.2.0'}
           saveState={computedSaveState}
           saveDetail={computedSaveDetail}
           activeTasksCount={activeTasksCount}

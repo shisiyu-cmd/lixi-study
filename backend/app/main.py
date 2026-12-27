@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.api.deps import backfill
+from app.services.build_info import PRODUCT_VERSION
 from app.api.learning import expire_accounts, router as learning_router
 import asyncio
 from contextlib import suppress
@@ -69,7 +70,7 @@ async def lifespan(_app: FastAPI):
 settings = get_settings()
 app = FastAPI(
     title=settings.APP_NAME,
-    version="0.5.0",
+    version=PRODUCT_VERSION,
     lifespan=lifespan,
 )
 
@@ -100,3 +101,20 @@ app.include_router(agent_bridge_router)
 @app.get("/health")
 def health():
     return {"status": "ok", "app": settings.APP_NAME}
+
+
+@app.get("/ready", include_in_schema=False)
+def readiness():
+    from fastapi import HTTPException
+    from sqlalchemy import text
+    from app.services.shared_candidates import connection
+
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1 FROM draft_dispatches WHERE 1=0"))
+        cache = connection()
+        if cache is not None:
+            cache.ping()
+    except Exception as exc:
+        raise HTTPException(503, "服务准备中") from exc
+    return {"status": "ready", "version": PRODUCT_VERSION}

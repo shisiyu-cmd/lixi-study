@@ -544,7 +544,7 @@ def test_replace_and_renumber_are_distinct_local_operations(client, monkeypatch)
     teacher, learner, paper, path = _movement_draft(client, "movement")
     url = path + "/items/0/replace"
     original = paper["items"][0]
-    monkeypatch.setattr("app.api.papers.generate_verified_ai_variant", lambda *a, **kw: 1 / 0)
+    monkeypatch.setattr("app.services.paper_assembly.generate_verified_ai_variant", lambda *a, **kw: 1 / 0)
     assert client.post(url, headers=learner, json={"mode": "renumber"}).status_code == 403
     res = client.post(url, headers=teacher, json={"mode": "renumber", "expected_revision": paper["revision"]})
     assert res.status_code == 200, res.text

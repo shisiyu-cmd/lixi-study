@@ -1,6 +1,10 @@
-"""Private printable papers. No enrollment, submission, dispatch or grading side effects."""
+"""Private printable papers. Dispatch is an explicit, version-checked operation."""
 
 from io import BytesIO
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+from sqlalchemy import update
 from typing import Literal
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -10,7 +14,6 @@ from sqlalchemy.orm import Session, joinedload
 from app.api.deps import check_subject, get_active_teacher_tenant
 from app.api.papers import (
     ApplyCandidateBody,
-    Blueprint,
     CandidatePreviewBody,
     PaperItemsUpdate,
     ReplaceItemBody,
@@ -28,19 +31,12 @@ from app.api.papers import (
 from app.core.database import get_db
 from app.models.entities import Exam
 from app.models.learning import PaperDraft
+from app.schemas.paper_requests import DraftRequest
 from app.schemas.schemas import StageType, SubjectType
 from app.services import omr, preview_render
 from app.services.print_layout import Layout, PreviewKind
 
 router = APIRouter(prefix="/api/v1/paper-drafts")
-
-
-class DraftRequest(Blueprint):
-    stage: StageType
-    weak_practice: Literal[False] = False
-    mode: Literal["single"] = "single"
-    student_id: None = None
-    classroom_id: None = None
 
 
 def owned(db, ctx):
@@ -83,6 +79,34 @@ def recent_drafts(
 def get_draft(draft=Depends(draft_by_id)):
     """Recover any owned draft by ID (even older than the 20 most recent drafts), enforcing tenant & subject."""
     return summary(draft, "teacher")
+
+
+class DraftSend(BaseModel):
+    scope: Literal["student", "classroom"]
+    target: int = Field(gt=0)
+    request_key: UUID
+    expected_revision: int = Field(ge=1)
+
+
+@router.post("/{pid}/dispatch")
+def dispatch_snapshot(
+    body: DraftSend, draft=Depends(draft_by_id),
+    ctx=Depends(get_active_teacher_tenant), db: Session = Depends(get_db),
+):
+    from app.api.paper_targets import recipients
+    from app.services.draft_dispatch import publish_snapshot
+
+    # Serialize sends and edits of this version (also on SQLite, which ignores FOR UPDATE).
+    locked = db.execute(
+        update(PaperDraft)
+        .where(PaperDraft.exam_id == draft.id, PaperDraft.revision == body.expected_revision)
+        .values(revision=PaperDraft.revision)
+    )
+    if locked.rowcount != 1:
+        raise HTTPException(409, "草稿版本已更新，请重新加载并核对后派发")
+    db.refresh(draft)
+    members = recipients(db, ctx, draft.exam, body)
+    return publish_snapshot(db, draft, ctx[1].user_id, members, body)
 
 
 @router.get("/{pid}/presentation")

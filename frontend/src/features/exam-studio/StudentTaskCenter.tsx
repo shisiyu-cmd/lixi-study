@@ -498,7 +498,7 @@ export function StudentTaskCenter(
                 {p.name} · {p.title} #{p.id}
               </span>
               <span className="flex flex-wrap items-center gap-2.5 text-xs text-slate-500">
-                {p.items.length} 题 · {p.total} 分 {p.due && ' · 截止 ' + p.due}　
+                {p.count ?? p.items.length} 题 · {p.total} 分 {p.due && ' · 截止 ' + p.due}　
                 {p.mode === 'draft' ? '草稿' : p.status === 'review_needed' ? '待复核' : p.submission ? '已完成' : '待完成'}
                 <ChevronRight size={16} />
               </span>

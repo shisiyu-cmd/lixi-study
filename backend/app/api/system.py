@@ -34,6 +34,33 @@ from app.services.parser.vision_parser import test_vision_connection
 router = APIRouter(prefix="/api/v1")
 
 
+@router.post("/system/school-entry")
+def school_entry(origin: str = Body(..., embed=True, max_length=253), ctx=Depends(get_active_teacher_tenant)):
+    """Encode only a public login origin, with no session material or outbound requests."""
+    import base64
+    import io
+    import re
+    from urllib.parse import urlsplit
+
+    import qrcode
+
+    try:
+        match = re.fullmatch(r"https://([a-zA-Z0-9.-]+)(?::[0-9]{1,5})?/?", origin)
+        parsed = urlsplit(origin)
+        hostname = parsed.hostname or ""
+        if (not match or parsed.port == 0 or "." not in hostname
+                or not re.fullmatch(r"[a-z]{2,63}", hostname.split(".")[-1])
+                or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                       for label in hostname.split("."))):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(422, "只填写学校 HTTPS 域名和可选端口，请去掉路径、参数和登录信息")
+    clean = origin.rstrip("/").lower()
+    image = io.BytesIO()
+    qrcode.make(clean).save(image, format="PNG")
+    return {"origin": clean, "qr": base64.b64encode(image.getvalue()).decode("ascii")}
+
+
 @router.get("/system/build-info")
 def system_build_info():
     """Return safe non-sensitive build/version/schema/question-bank metadata."""

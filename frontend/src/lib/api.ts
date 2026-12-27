@@ -380,11 +380,18 @@ export const api = {
 
   getSubmissionDetail: (id: number) => request<SubmissionDetail>(`/api/v1/submissions/${id}`),
 
+  transitionSubmission: (sub: SubmissionDetail, kind: 'withdraw' | 'reopen' | 'repair-rubric', reason: string) =>
+    request<{status: string}>('/api/v1/submissions/' + sub.id + '/transition/' + kind, {
+      method: 'POST', body: JSON.stringify({expected_review_version: sub.review_version, reason}),
+    }),
+
   reviewSubmission: (
     id: number,
     payload: {
+      expected_review_version: string
       questions: {
         id: number
+        appeal_id?: number | null
         obtained_score: number
         max_score: number
         is_correct: boolean
@@ -881,7 +888,7 @@ export const api = {
       method: 'DELETE',
     }),
 
-  listAgentJobs: (status: 'pending' | 'claimed' | 'completed' | 'cancelled' | 'all' = 'all', limit = 30) =>
+  listAgentJobs: (status: 'pending' | 'claimed' | 'completed' | 'cancelled' | 'all' = 'all', limit = 30, resource?: {kind: 'draft' | 'paper'; id: number}) =>
     request<
       {
         id: number
@@ -904,7 +911,8 @@ export const api = {
         updated_at: string | null
         completed_at: string | null
       }[]
-    >(`/api/v1/agent-bridge/jobs?status=${status}&limit=${limit}`),
+    >('/api/v1/agent-bridge/jobs?status=' + status + '&limit=' + limit +
+      (resource ? '&resource_kind=' + resource.kind + '&resource_id=' + resource.id : '')),
 
   getAgentJob: (jobId: number) =>
     request<{

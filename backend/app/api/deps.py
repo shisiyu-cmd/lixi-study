@@ -164,6 +164,8 @@ def assert_student_access(db, user, student_id, x_tenant_id=None, subject=None, 
 
 
 def readable_submission(db, user, sub, tenant_id):
+    if sub.status == "withdrawn":
+        raise HTTPException(404, "答卷已撤回")
     try:
         return assert_student_access(db, user, sub.student_id, tenant_id, sub.exam.subject)
     except HTTPException as exc:

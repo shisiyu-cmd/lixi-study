@@ -211,9 +211,9 @@ export function submitEntry(
 }
 
 type Rubric = NonNullable<QuestionRecord['rubric']>
-export function marks(q: QuestionRecord, s: SubmissionDetail) {
+export function marks(q: QuestionRecord, s: SubmissionDetail, allowPending = false) {
   if (s.parser_provider !== 'rubric' || !q.rubric?.length) return undefined
-  if (q.rubric.some((r) => r.status === 'pending'))
+  if (!allowPending && q.rubric.some((r) => r.status === 'pending'))
     throw new Error('请评定第 ' + q.question_no + ' 题的每个采分点')
   return q.rubric.map(({ status, evidence }) => ({ status, evidence }))
 }

@@ -252,6 +252,7 @@ export type CandidatePreviewResponse = {
   message?: string | null
 }
 export type Paper = {
+  count?: number
   subject?: SubjectType
   stage?: StageType
   status: string

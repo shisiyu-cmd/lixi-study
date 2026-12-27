@@ -137,6 +137,28 @@ def check_http(client: httpx.Client, token: str, folder: Path, service_ready_ms:
             "X-Portal": "teacher",
         }
     )
+    assert client.get("/ready").raise_for_status().json()["version"] == build_meta["product_version"]
+    # Installed API and bundled question generators must preserve a reviewed draft.
+    student = client.post("/api/v1/students", json=dict(
+        name="隔离样本", stage="senior", grade_label="高二",
+        classroom_id=client.get("/api/v1/classrooms").raise_for_status().json()[0]["id"],
+    )).raise_for_status().json()
+    draft = client.post("/api/v1/paper-drafts", json=dict(
+        subject="physics", stage="senior", count=3, paper_format="all_essay", target=65,
+    )).raise_for_status().json()
+    path = "/api/v1/paper-drafts/" + str(draft["id"])
+    edited = client.put(path + "/items", json=dict(
+        points={"1": 17}, expected_revision=draft["revision"]
+    )).raise_for_status().json()
+    assert sum(r["points"] for r in edited["items"][1]["rubric"]) == 17
+    from uuid import uuid4
+    issue = dict(request_key=str(uuid4()), expected_revision=edited["revision"], scope="student", target=student["id"])
+    assert client.post(path + "/dispatch", json=issue).raise_for_status().json()["count"] == 1
+    assert client.post(path + "/dispatch", json=issue).raise_for_status().json()["replayed"]
+    copies = client.get("/api/v1/papers?subject=physics").raise_for_status().json()
+    assert len(copies) == 1 and copies[0]["items"] == edited["items"]
+    assert copies[0]["manifest_version"] == edited["manifest_version"]
+
     for subject in ("physics", "chemistry", "biology"):
         result = (
             client.get(

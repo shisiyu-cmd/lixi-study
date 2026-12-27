@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { SponsorMilkTeaContent } from '../components/SponsorMilkTeaModal'
 import { Button, Modal, SegmentedControl } from '../components/ui'
 
 export interface BuildInfoData {
@@ -36,26 +37,36 @@ const SHORTCUTS = [
   { keys: 'Alt + F4', desc: '触发桌面安全退出保护（检查所有未保存修改）' },
 ]
 
+export type AboutModalTab = 'about' | 'shortcuts' | 'sponsor'
+
 interface Props {
   open: boolean
-  initialTab?: 'about' | 'shortcuts'
+  initialTab?: AboutModalTab
   onClose: () => void
   buildInfo: BuildInfoData | null
 }
 
 export function AboutModal({ open, initialTab = 'about', onClose, buildInfo }: Props) {
-  const [tab, setTab] = useState<'about' | 'shortcuts'>(initialTab)
+  const [tab, setTab] = useState<AboutModalTab>(initialTab)
+
+  useEffect(() => {
+    if (open) setTab(initialTab)
+  }, [open, initialTab])
+
+  const modalTitle =
+    tab === 'about' ? '关于理析学情' : tab === 'shortcuts' ? '键盘快捷键速查' : '请开发者喝奶茶'
 
   return (
-    <Modal open={open} onClose={onClose} title={tab === 'about' ? '关于理析学情' : '键盘快捷键速查'} width="max-w-lg">
+    <Modal open={open} onClose={onClose} title={modalTitle} width="max-w-lg">
       <div className="space-y-4">
-        <SegmentedControl<'about' | 'shortcuts'>
+        <SegmentedControl<AboutModalTab>
           label="帮助页面"
           value={tab}
           change={setTab}
           options={[
-            { value: 'about', label: '版本与构建信息' },
-            { value: 'shortcuts', label: '快捷键速查' },
+            { value: 'about', label: '版本信息' },
+            { value: 'shortcuts', label: '快捷键' },
+            { value: 'sponsor', label: '请喝奶茶' },
           ]}
         />
 
@@ -106,7 +117,7 @@ export function AboutModal({ open, initialTab = 'about', onClose, buildInfo }: P
               本地数据优先存储于本机受控目录。外联多模态视觉识别或 AI 命题仅在您主动发起时调用所选供应商。
             </p>
           </div>
-        ) : (
+        ) : tab === 'shortcuts' ? (
           <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200/90 bg-white max-h-80 overflow-y-auto">
             {SHORTCUTS.map((s) => (
               <div key={s.keys} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
@@ -117,6 +128,8 @@ export function AboutModal({ open, initialTab = 'about', onClose, buildInfo }: P
               </div>
             ))}
           </div>
+        ) : (
+          <SponsorMilkTeaContent />
         )}
 
         <div className="flex justify-end">

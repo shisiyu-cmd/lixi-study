@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timezone, timedelta
 
 from fastapi import HTTPException
+from sqlalchemy import update
 from sqlalchemy.orm import Session, joinedload
 
 from app.api.deps import SUBJECTS
@@ -55,6 +56,37 @@ def _build_user_profile(db: Session, user: User) -> UserProfile:
         tenants=tenants,
     )
 
+def review_version(sub: ExamSubmission) -> str:
+    # SQLite reads UTC DateTime columns back without a timezone.
+    stamp = sub.updated_at or sub.created_at
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp.astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
+def lock_submission(db: Session, sub: ExamSubmission, expected: str | None = None) -> None:
+    """Serialize appeal, grading and review writes, even when only a child row changes."""
+    from app.models.entities import utcnow
+
+    conflict = "答卷或申诉已更新，请刷新并重新核对后再操作"
+    if expected is not None and expected != review_version(sub):
+        raise HTTPException(409, conflict)
+    previous = sub.updated_at
+    now = utcnow()
+    stamp = previous if previous.tzinfo else previous.replace(tzinfo=timezone.utc)
+    changed = max(now, stamp + timedelta(microseconds=1))
+    locked = db.execute(
+        update(ExamSubmission)
+        .where(ExamSubmission.id == sub.id, ExamSubmission.updated_at == previous,
+               ExamSubmission.status == sub.status)
+        .values(updated_at=changed)
+        .execution_options(synchronize_session=False)
+    )
+    if locked.rowcount != 1:
+        raise HTTPException(409, conflict)
+    db.refresh(sub, attribute_names=["updated_at"])
+
+
 def question_totals(sub: ExamSubmission) -> tuple[float, float]:
     """Return ``(total_obtained, effective_total_max)`` without shrinking declared ``sub.total_max`` on partial scans."""
     if not sub.questions:
@@ -80,7 +112,7 @@ def _serialize_submission(sub: ExamSubmission) -> SubmissionOut:
             built = build_question_figure(primary_code, q.stem_latex, q.figure_desc)
             if built:
                 fig_svg, fig_cap = built
-        open_appeal = next((a.reason for a in q.appeals if not a.resolved), None)
+        open_appeal = next((a for a in q.appeals if not a.resolved), None)
         q_flags = audit_question_record(
             obtained_score=q.obtained_score,
             max_score=q.max_score,
@@ -113,7 +145,8 @@ def _serialize_submission(sub: ExamSubmission) -> SubmissionOut:
                 box=q.evidence.box if q.evidence else None,
                 figure_svg=fig_svg,
                 figure_caption=fig_cap,
-                appeal=open_appeal,
+                appeal=open_appeal.reason if open_appeal else None,
+                appeal_id=open_appeal.id if open_appeal else None,
                 knowledge_node_ids=[lnk.knowledge_node_id for lnk in q.knowledge_links],
                 knowledge_node_names=[lnk.knowledge_node.name for lnk in q.knowledge_links if lnk.knowledge_node],
                 audit_flags=q_flags,
@@ -137,6 +170,8 @@ def _serialize_submission(sub: ExamSubmission) -> SubmissionOut:
     score_gap = round(maximum - parsed_max, 2) if sub.questions else 0.0
     has_score_gap = bool(sub.questions) and maximum > 0 and abs(maximum - parsed_max) > 0.01
     return SubmissionOut(
+        review_version=review_version(sub),
+        can_withdraw=bool(sub.raw_images and sub.exam.source_mode == "free_photo"),
         id=sub.id,
         exam_id=sub.exam_id,
         exam_title=sub.exam.title,

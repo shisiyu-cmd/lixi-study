@@ -14,7 +14,7 @@ import {
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../lib/api'
 import { SUBJECT_META, type SubjectType } from '../types'
-import { Button, Card, Input, Pressable, Switch } from './ui'
+import { Button, Card, Input, Pressable, Select, Switch } from './ui'
 
 const ALL_SUBJECTS: SubjectType[] = ['math', 'physics', 'chemistry', 'biology']
 
@@ -453,10 +453,10 @@ export function AgentBridgePanel({
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+              <label className="block text-[11px] font-medium text-slate-600 mb-1.5">
                 识图与拍卷类 Agent（自由拍卷、整班拍改、大题步骤图）
               </label>
-              <select
+              <Select
                 aria-label="识图类 Agent"
                 disabled={savingMode}
                 value={config.vision_agent || ''}
@@ -465,7 +465,7 @@ export function AgentBridgePanel({
                     vision_agent: e.target.value,
                   })
                 }
-                className="w-full h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800"
+                className="w-full text-xs"
               >
                 <option value="">跟随全局默认（{config.preferred_agent_name}）</option>
                 {config.agent_catalog.map((ag) => (
@@ -475,13 +475,13 @@ export function AgentBridgePanel({
                   </option>
                 ))}
                 <option value="any">任意已接入 Agent</option>
-              </select>
+              </Select>
             </div>
             <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+              <label className="block text-[11px] font-medium text-slate-600 mb-1.5">
                 推理与命题类 Agent（AI 变式、创新压轴、教材蒸馏、复核提示）
               </label>
-              <select
+              <Select
                 aria-label="推理类 Agent"
                 disabled={savingMode}
                 value={config.reasoning_agent || ''}
@@ -490,7 +490,7 @@ export function AgentBridgePanel({
                     reasoning_agent: e.target.value,
                   })
                 }
-                className="w-full h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800"
+                className="w-full text-xs"
               >
                 <option value="">跟随全局默认（{config.preferred_agent_name}）</option>
                 {config.agent_catalog.map((ag) => (
@@ -499,7 +499,7 @@ export function AgentBridgePanel({
                   </option>
                 ))}
                 <option value="any">任意已接入 Agent</option>
-              </select>
+              </Select>
             </div>
           </div>
         </div>
@@ -549,22 +549,22 @@ export function AgentBridgePanel({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label className="block text-[11px] font-medium text-slate-600 mb-1">目标 Agent 平台</label>
-            <select
+            <label className="block text-[11px] font-medium text-slate-600 mb-1.5">目标 Agent 平台</label>
+            <Select
               aria-label="令牌目标 Agent"
               value={tokenAgentKind}
               onChange={(e) => {
                 setTokenAgentKind(e.target.value)
                 if (config.setup_snippets[e.target.value]) setSnippetTab(e.target.value)
               }}
-              className="w-full h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800"
+              className="w-full text-xs"
             >
               {config.agent_catalog.map((ag) => (
                 <option key={ag.id} value={ag.id}>
                   {ag.name}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
           <div>
             <label className="block text-[11px] font-medium text-slate-600 mb-1">备注名称（可选）</label>

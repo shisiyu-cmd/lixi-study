@@ -135,7 +135,7 @@ export function useGrading({
   }, [selectedSub?.id])
 
   useEffect(() => {
-    if (!selectedSub) return
+    if (selectedSub?.status !== 'review_needed') return
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
@@ -563,7 +563,7 @@ export function useGrading({
   }, [pendingRetryTask, students])
 
   const updateQuestionField = (qId: number, patch: Record<string, unknown>) => {
-    if (!selectedSub) return
+    if (selectedSub?.status !== 'review_needed') return
     setSelectedSub({
       ...selectedSub,
       questions: selectedSub.questions.map((q) => (q.id === qId ? { ...q, ...patch } : q)),
@@ -571,7 +571,7 @@ export function useGrading({
   }
 
   const toggleKnowledgeNode = (qId: number, nodeId: number) => {
-    if (!selectedSub) return
+    if (selectedSub?.status !== 'review_needed') return
     setSelectedSub({
       ...selectedSub,
       questions: selectedSub.questions.map((q) => {
@@ -596,6 +596,7 @@ export function useGrading({
     setSaveMessage(null)
     try {
       const updated = await api.reviewSubmission(selectedSub.id, {
+        expected_review_version: selectedSub.review_version,
         confirm: opts.confirm,
         ...(opts.confirmTotalMaxAdjustment
           ? {
@@ -606,7 +607,8 @@ export function useGrading({
           : {}),
         questions: selectedSub.questions.map((q) => ({
           id: q.id,
-          marks: marks(q, selectedSub),
+          appeal_id: q.appeal_id,
+          marks: marks(q, selectedSub, !opts.confirm),
           obtained_score: Number(q.obtained_score),
           max_score: Number(q.max_score),
           is_correct: q.obtained_score >= q.max_score * 0.99,
@@ -618,7 +620,7 @@ export function useGrading({
       })
       setSelectedSub(updated)
       setSaveMessage(
-        opts.confirm ? '已保存复核结果并确认入库，学情已刷新。' : '已暂存复核修改（保留原卷满分与待复核状态）。',
+        updated.status === 'confirmed' ? '已确认入库，学情已刷新。' : '已暂存，答卷仍待复核。',
       )
       await loadList()
       onDataChanged()

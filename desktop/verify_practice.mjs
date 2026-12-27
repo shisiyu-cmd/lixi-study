@@ -56,6 +56,8 @@ export async function verifyPractice({ page, button, title, studio, shot }) {
 
   assert.equal(Number(await student.inputValue()), st.id)
   const panel = page.getByRole('region', { name: '薄弱点专项' })
+  // The training-purpose selector also uses aria-pressed. Count only physics node buttons.
+  const selectedPoints = panel.getByRole('button', { pressed: true, name: /\b[JS]P-\d+\b/ })
   const go = () => button(/生成并派发专项练习/)
   const pick = (code) => panel.getByRole('button', { name: new RegExp(code) })
   const submitWeak = async (ids, n) => {
@@ -84,7 +86,7 @@ export async function verifyPractice({ page, button, title, studio, shot }) {
     await button('配套答题卡').waitFor()
     return sentPaper
   }
-  const one = await panel.getByRole('button', { pressed: true }).innerText()
+  const one = await selectedPoints.innerText()
   const chosen = nodes.find((n) => one.includes(n.code))
   assert(chosen)
   await panel.scrollIntoViewIfNeeded()
@@ -94,10 +96,10 @@ export async function verifyPractice({ page, button, title, studio, shot }) {
   await student.selectOption(String(first.id))
   await panel.getByText(/暂无掌握度/).waitFor()
   assert(await go().isDisabled())
-  assert.equal(await panel.getByRole('button', { pressed: true }).count(), 0)
+  assert.equal(await selectedPoints.count(), 0)
   await student.selectOption(String(st.id))
   await panel.getByRole('button', { name: /选最弱/ }).click()
-  assert.equal(await panel.getByRole('button', { pressed: true }).count(), 2)
+  assert.equal(await selectedPoints.count(), 2)
   await page.getByLabel('题量', { exact: true }).selectOption('5')
   await page.getByLabel('第 5 题锁定知识点', { exact: true }).waitFor()
   assert.equal(await page.getByLabel('第 5 题锁定知识点', { exact: true }).locator('option').count(), 2)

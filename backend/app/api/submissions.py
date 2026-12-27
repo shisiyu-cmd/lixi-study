@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Uploa
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, joinedload
 
-from app.api.common import _parse_or_error, _serialize_submission, question_totals, require_complete_scan, reserve_vision, validate_upload_content
+from app.api.common import lock_submission, _parse_or_error, _serialize_submission, question_totals, require_complete_scan, reserve_vision, validate_upload_content
 from app.api.deps import allowed, assert_student_access, get_active_teacher_tenant, get_current_user, readable_submission
 from app.core.config import get_settings
 from app.core.database import get_db
@@ -26,12 +26,13 @@ from app.models.entities import (
     Tenant,
     User,
 )
-from app.models.learning import Evidence, Event, Share
+from app.models.learning import AgentJob, Evidence, Event, Share
 from app.schemas.schemas import (
     AddMissingQuestionRequest,
     SubmissionListItem,
     SubmissionOut,
     SubmissionReviewRequest,
+    SubmissionTransition,
 )
 from app.services.agent_bridge import (
     enqueue_agent_job,
@@ -41,6 +42,7 @@ from app.services.agent_bridge import (
 )
 from app.services.ai_providers import resolve_provider_runtime
 from app.services.audit import record_audit
+from app.services.paper_scoring import inconsistent_rubric, reset_inconsistent_rubric
 from app.services.diagnosis.engine import recompute_student_mastery
 from app.services.parser.vision_parser import PageLimitError, preprocess_uploaded_files
 
@@ -54,13 +56,15 @@ def upload_and_parse_exam(
     subject: Literal["math", "physics", "chemistry", "biology"] = Form(...),
     title: str = Form(...),
     exam_date_str: str | None = Form(default=None),
-    total_score: float = Form(default=100.0),
+    total_score: float | None = Form(default=None, gt=0, le=10000),
     demo_mode: bool = Form(default=False),
     files: list[UploadFile] = File(default=[]),
     x_tenant_id: int | None = Header(default=None, alias="X-Tenant-Id"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    declared_total = total_score
+    total_score = total_score or 100.0
     student, role_used = assert_student_access(db, user, student_id, x_tenant_id, subject, write=True)
     tenant = db.query(Tenant).filter(Tenant.id == student.tenant_id).first()
     use_agent = (not demo_mode) and ensure_agent_route_claimable(
@@ -214,6 +218,7 @@ def upload_and_parse_exam(
                 force_demo=demo_mode,
             )
             require_complete_scan(parsed, demo_mode)
+            full_score = parsed.total_max if demo_mode or declared_total is None else declared_total
 
             exam = Exam(
                 tenant_id=student.tenant_id,
@@ -223,7 +228,7 @@ def upload_and_parse_exam(
                 subject=subject,
                 source_mode="free_photo",
                 exam_date=parsed_date,
-                total_score=parsed.total_max,
+                total_score=full_score,
                 created_by=user.id,
             )
             db.add(exam)
@@ -238,7 +243,7 @@ def upload_and_parse_exam(
                 status="review_needed",
                 raw_images=rel_image_urls,
                 total_obtained=sum(q.obtained_score for q in parsed.questions),
-                total_max=sum(q.max_score for q in parsed.questions),
+                total_max=full_score,
                 ai_summary=parsed.summary,
                 parser_provider=parsed.parser_provider,
             )
@@ -347,7 +352,9 @@ def list_submissions(
     if status_filter:
         q = q.filter(ExamSubmission.status == status_filter)
 
-    subs = q.order_by(Exam.exam_date.desc(), ExamSubmission.created_at.desc()).limit(100).all()
+    q = q.filter(ExamSubmission.status != "withdrawn")
+    subs = q.order_by(Exam.exam_date.desc(), ExamSubmission.created_at.desc())
+    subs = (subs if status_filter in ("review_needed", "pending_agent") else subs.limit(100)).all()
     return [
         SubmissionListItem(
             id=s.id,
@@ -365,6 +372,7 @@ def list_submissions(
             total_max=maximum,
             parsed_max=parsed_max,
             has_score_gap=bool(s.questions) and maximum > 0 and abs(maximum - parsed_max) > 0.01,
+            rubric_mismatch=role == "teacher" and bool(inconsistent_rubric(s)),
             question_count=len(s.questions),
             low_confidence_count=sum(
                 1 for q_item in s.questions if q_item.confidence < 0.8 and not q_item.teacher_verified
@@ -402,6 +410,52 @@ def get_submission_detail(
     return _serialize_submission(sub)
 
 
+@router.post("/submissions/{submission_id}/transition/{action}")
+def transition_submission(
+    submission_id: int,
+    action: Literal["withdraw", "reopen", "repair-rubric"],
+    payload: SubmissionTransition,
+    x_tenant_id: int | None = Header(default=None, alias="X-Tenant-Id"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    sub = db.get(ExamSubmission, submission_id)
+    if not sub or sub.status == "withdrawn":
+        raise HTTPException(404, "答卷不存在或已撤回")
+    student, role = assert_student_access(db, user, sub.student_id, x_tenant_id, sub.exam.subject, write=True)
+    if role != "teacher" or student.tenant_id != sub.tenant_id:
+        raise HTTPException(403, "仅任课教师可操作")
+    reason = payload.reason.strip()
+    if not reason:
+        raise HTTPException(422, "请填写操作原因")
+    before = sub.status
+    lock_submission(db, sub, payload.expected_review_version)
+    adjustments = []
+    if action == "repair-rubric":
+        adjustments = reset_inconsistent_rubric(sub)
+    elif action == "withdraw":
+        if sub.exam.source_mode != "free_photo" or not sub.raw_images:
+            raise HTTPException(422, "只能撤回拍卷记录")
+        # Retain the teacher's original for audit, revoke online access and outstanding work.
+        sub.status = "withdrawn"
+        for job in db.query(AgentJob).filter(
+            AgentJob.tenant_id == sub.tenant_id, AgentJob.resource_kind == "submission",
+            AgentJob.resource_id == sub.id, AgentJob.status.in_(("pending", "claimed")),
+        ):
+            job.status = "cancelled"
+    else:
+        if before != "confirmed":
+            raise HTTPException(409, "只有已确认答卷可重开复核")
+        sub.status = "review_needed"
+        for q in sub.questions:
+            q.teacher_verified = False
+    record_audit(db, student.tenant_id, user.id, f"submission.{action}", "submission", sub.id,
+                 {"reason": reason, "from": before, "to": sub.status, "rubrics": adjustments})
+    db.flush()
+    recompute_student_mastery(db, student, sub.exam.subject)
+    return {"status": sub.status}
+
+
 @router.put("/submissions/{submission_id}/review", response_model=SubmissionOut)
 def review_submission(
     submission_id: int,
@@ -426,7 +480,9 @@ def review_submission(
     student, role = assert_student_access(db, user, sub.student_id, x_tenant_id, sub.exam.subject, write=True)
     if role != "teacher":
         raise HTTPException(403, "仅任课老师可复核分数")
-    if sub.status == "pending_agent" and not sub.questions:
+    if sub.status == "confirmed":
+        raise HTTPException(409, "已确认答卷为只读，请先明确重开复核")
+    if sub.status != "review_needed":
         raise HTTPException(409, "等待所选 Agent 完成识图批改后才可复核确认")
     q_map = {q.id: q for q in sub.questions}
 
@@ -439,17 +495,28 @@ def review_submission(
     valid_nodes = {
         i for (i,) in db.query(KnowledgeNode.id).filter_by(subject=sub.exam.subject, stage=sub.exam.stage)
     }
+    if payload.confirm_total_max_adjustment and not payload.confirm:
+        raise HTTPException(422, "暂存不能更改原卷满分")
+    if any(not set(item.knowledge_node_ids) <= valid_nodes for item in payload.questions):
+        raise HTTPException(422, "知识点不属于该学科或学段")
+    lock_submission(db, sub, payload.expected_review_version)
+    if payload.confirm and inconsistent_rubric(sub):
+        raise HTTPException(409, "原采分点与满分不符，请先重新分配采分点后复核")
     status_before = sub.status
     confirmed_ids: list[int] = []
     for item in payload.questions:
         qr = q_map[item.id]
         if sub.parser_provider == "rubric" and qr.evidence:
             hits = qr.evidence.hits
+            if sum(h.get("points", 0) for h in hits) != qr.max_score:
+                raise HTTPException(409, f"第 {qr.question_no} 题原采分点合计与满分不同，请先核对原卷，本次没有改写成绩")
             if not item.marks or len(hits) != len(item.marks):
                 raise HTTPException(422, "请逐项评定采分点")
             judged = []
             for step, mark in zip(hits, item.marks):
-                score = step["points"] * {"hit": 1, "partial": 0.5, "miss": 0}[mark.status]
+                if mark.status == "pending" and payload.confirm:
+                    raise HTTPException(422, "确认前请评定全部采分点")
+                score = step["points"] * {"hit": 1, "partial": 0.5, "miss": 0, "pending": 0}[mark.status]
                 judged.append(dict(step, status=mark.status, score=score, evidence=mark.evidence))
             qr.evidence.hits = judged
             item.obtained_score = sum(h["score"] for h in judged)
@@ -459,8 +526,6 @@ def review_submission(
             raise HTTPException(422, "派发后不允许单独调整题目满分")
         if not 0 <= item.obtained_score <= item.max_score <= 10000 or item.max_score <= 0:
             raise HTTPException(422, "分值超出范围")
-        if not set(item.knowledge_node_ids) <= valid_nodes:
-            raise HTTPException(422, "知识点不属于该学科或学段")
         db.add(
             Event(
                 actor=user.id,
@@ -471,6 +536,10 @@ def review_submission(
         verified_for_q = bool(payload.confirm and (confirm_scope is None or qr.id in confirm_scope))
         if verified_for_q:
             for appeal in qr.appeals:
+                if appeal.resolved:
+                    continue
+                if item.appeal_id != appeal.id or not payload.expected_review_version:
+                    raise HTTPException(409, "存在尚未核对的学生申诉，请刷新后重新确认")
                 appeal.resolved = True
         qr.obtained_score = item.obtained_score
         qr.max_score = item.max_score
@@ -637,6 +706,9 @@ def add_missing_question(
     student, role = assert_student_access(db, user, sub.student_id, x_tenant_id, sub.exam.subject, write=True)
     if role != "teacher":
         raise HTTPException(403, "仅任课老师可补充漏识别题目")
+    if sub.status != "review_needed":
+        raise HTTPException(409, "只有待复核的答卷可补题，请先核对当前状态")
+    lock_submission(db, sub, payload.expected_review_version)
     if sub.parser_provider in ("local", "rubric", "OMR"):
         raise HTTPException(422, "在线派发试卷不支持手动增题")
     if payload.obtained_score > payload.max_score:

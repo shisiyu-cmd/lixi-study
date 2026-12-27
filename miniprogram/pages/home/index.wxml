@@ -105,26 +105,31 @@
       <block wx:elif="{{tab===2}}">
         <button class="active" bindtap="generate" loading="{{busy}}">{{role==='parent'?'派发 5 题巩固卷':'生成 3 题自测'}}</button>
         <form wx:if="{{paper}}" bindsubmit="submit" class="card">
-          <view class="title">{{paper.title}}</view>
+          <view class="title">{{paper.title}} · 第{{paper.revision}}版</view>
+          <button wx:if="{{conflict}}" bindtap="latestPaper" disabled="{{busy}}">核对最新试卷</button>
+          <view wx:if="{{priorAnswers.length}}" class="sub">
+            旧卷答案仅供对照，请按新卷重新作答
+            <view wx:for="{{priorAnswers}}" wx:key="index">{{index+1}}. {{item}}</view>
+          </view>
           <view wx:if="{{score && score.status==='review_needed'}}">待老师复核</view>
           <view wx:elif="{{score}}">{{score.total_obtained}} / {{score.total_max}} 分</view>
           <view wx:for="{{paper.items}}" wx:key="index" class="line">
             {{index+1}}. {{item.stem}}
             <text wx:if="{{item.question_kind==='multi_choice' || (item.key && item.key.length>1)}}" class="fsrs-tag">多项选择</text>
-            <text wx:if="{{item.question_kind==='multi_blank'}}" class="fsrs-tag">一题多空</text>
+            <text wx:if="{{item.kind==='multi_blank'}}" class="fsrs-tag">一题多空</text>
             <text wx:if="{{item.kind==='number' && item.unit}}">（单位 {{item.unit}}）</text>
             <view wx:if="{{item.choices.length}}">A. {{item.choices[0]}}　B. {{item.choices[1]}}　C. {{item.choices[2]}}　D. {{item.choices[3]}}</view>
             <block wx:if="{{item.sub_questions && item.sub_questions.length}}">
               <view wx:for="{{item.sub_questions}}" wx:for-item="sq" wx:for-index="si" class="sub">
                 ({{sq.label || si+1}}) {{sq.prompt}}（{{sq.points}} 分）
-                <input wx:if="{{role==='student' && !score && item.question_kind==='multi_blank'}}" name="q{{index}}__{{si}}" placeholder="填写本空答案"/>
+                <input wx:if="{{role==='student' && !score && item.kind==='multi_blank'}}" name="q{{index}}__{{si}}" placeholder="填写本空答案"/>
               </view>
             </block>
             <view wx:if="{{score}}">{{score.questions[index].ai_analysis}}</view>
             <textarea wx:elif="{{role==='student' && item.kind==='manual'}}" maxlength="3000" name="q{{index}}" placeholder="输入解题过程" />
-            <input wx:elif="{{role==='student' && item.question_kind!=='multi_blank'}}" name="q{{index}}" placeholder="{{item.question_kind==='multi_choice' || (item.key && item.key.length>1) ? '填写多选字母（如 ABD）' : item.choices.length ? '填写选项字母' : '填写答案'}}"/>
+            <input wx:elif="{{role==='student' && item.kind!=='multi_blank'}}" name="q{{index}}" placeholder="{{item.question_kind==='multi_choice' || (item.key && item.key.length>1) ? '填写多选字母（如 ABD）' : item.choices.length ? '填写选项字母' : '填写答案'}}"/>
           </view>
-          <button wx:if="{{role==='student' && !score}}" class="active" form-type="submit">提交答案</button>
+          <button wx:if="{{role==='student' && !score}}" class="active" disabled="{{conflict || busy}}" form-type="submit">提交答案</button>
         </form>
         <view wx:for="{{papers}}" wx:key="id" class="card" data-key="{{index}}" bindtap="open">{{item.title}} #{{item.id}} · {{item.status==='review_needed'?'待复核':item.submission?'已完成':'待完成'}} 〉</view>
       </block>

@@ -262,7 +262,9 @@ def ensure_section_slots(
             reserved.add((qk, node.code))
             continue
         preferred = ()
-        if explicit_qk is not None:
+        if slot == "essay" and node.code.startswith("JM-") and qk == "essay_multi_part":
+            want = "essay_multi_part"
+        elif explicit_qk is not None:
             if explicit_qk == "experiment":
                 want = "experiment"
                 if node.code.startswith("SP-"):
@@ -1518,7 +1520,7 @@ def generate(
             template_title = "综合计算题"
         qb_candidates = _candidate_question_bank_templates(
             node.code,
-            min(band, 52) if is_essay else band,
+            min(band, 72) if is_essay else band,
             slot_kind=slot_kind,
             section_title=template_title,
             allow_text=bool(slots or explicit_sections),

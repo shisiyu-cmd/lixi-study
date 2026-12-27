@@ -538,7 +538,8 @@ def synthesize_innovative_question(
             innovation_label=generated.get("innovation_label"),
             context_carrier=generated.get("context_carrier"),
             scaffolding_hints=generated.get("scaffolding_hints") or [],
-            tags=generated.get("competency_tags") or [],
+            tags=[*(generated.get("competency_tags") or []),
+                  *(["AI 待核准"] if generated.get("needs_teacher_review") else [])],
             shared_in_tenant=True,
         )
         db.add(rec)

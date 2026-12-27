@@ -1,3 +1,4 @@
+import { ReviewActions } from './ReviewActions'
 import { KnowledgePicker } from './KnowledgePicker'
 import { AlertCircle, BookmarkPlus, Bot, Check, Copy, Crop, FileImage, RefreshCw, Save, Sparkles, Users } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -217,7 +218,11 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
                   </Button>
                 )}
               </>
-            ) : <span className="text-xs text-slate-600">已确认入库</span>}
+            ) : <span className="text-xs text-slate-600">{selectedSub.status === 'confirmed' ? '已确认入库' : '批改已取消'}</span>}
+            <ReviewActions key={selectedSub.id} sub={selectedSub} disabled={saving}
+              onSupplement={(updated) => { setConfirmMaxAdjust(false); model.setSelectedSub(updated); void loadList() }}
+              onRefresh={() => { void openDetail(selectedSub.id); void loadList(); model.onDataChanged?.() }}
+              onWithdraw={() => { model.setSelectedSub(null); void loadList(); model.onDataChanged?.() }} />
             {selectedSub.status === 'review_needed' && (
               <Button variant="secondary" size="sm" disabled={saving} onClick={() => void handleSaveReviewDraft()}>
                 暂存复核
@@ -227,7 +232,7 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
               variant="primary"
               size="sm"
               loading={saving}
-              disabled={selectedSub.status === 'pending_agent'}
+              disabled={selectedSub.status !== 'review_needed'}
               onClick={() =>
                 void handleConfirmReview(
                   confirmMaxAdjust && totals
@@ -240,7 +245,7 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
               {saving ? '保存中...' : '保存并确认入库'}
             </Button>
           </div>
-          {totals && selectedSub.questions.length > 0 && Math.abs(selectedSub.total_max - totals.possible) > 0.01 && (
+          {selectedSub.status === 'review_needed' && totals && selectedSub.questions.length > 0 && Math.abs(selectedSub.total_max - totals.possible) > 0.01 && (
             <div
               role="alert"
               className="rounded-xl border border-amber-300 bg-amber-50/90 p-3.5 text-xs text-amber-950 space-y-2"
@@ -389,7 +394,7 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
               </div>
             )}
 
-            <div className={`${selectedSub.raw_images.length > 0 ? 'lg:col-span-7' : ''} space-y-3`}>
+            <fieldset disabled={selectedSub.status !== 'review_needed'} className={`${selectedSub.raw_images.length > 0 ? 'lg:col-span-7' : ''} space-y-3`}>
               {selectedSub.questions.map((q) => {
                 const lowConf = q.confidence < 0.8 && !q.teacher_verified
                 const isFocused = activeQId === q.id
@@ -601,7 +606,7 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
                   </div>
                 )
               })}
-            </div>
+            </fieldset>
           </div>
         </Card>
       )}

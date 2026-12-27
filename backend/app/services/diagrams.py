@@ -34,7 +34,21 @@ def _fig_vt_graph(stem: str, params: dict | None = None) -> tuple[str, str]:
     a_s = str(params.get("a", nums[1] if len(nums) > 1 else "a"))
     t_s = str(params.get("t", params.get("t_code", nums[2] if len(nums) > 2 else "t")))
 
-    if is_decel:
+    if params.get("mode") == "accelerate_brake":
+        # The original trip has no cruising phase. Only label givens, since
+        # both the peak speed and the distance are asked for in the problem.
+        a, duration, brake = float(a_s), float(t_s), float(params["brake"])
+        if not all(math.isfinite(n) and n > 0 for n in (a, duration, brake)):
+            raise ValueError("Invalid movement parameters")
+        peak = round(54 + 216 * duration / (duration + a * duration / brake))
+        line = (
+            f'<path d="M54 154 L{peak} 44 L270 154" stroke="#0f766e" stroke-width="2.4" fill="none"/>'
+            f'<line x1="{peak}" y1="44" x2="{peak}" y2="154" stroke="#64748b" stroke-dasharray="4 3"/>'
+            f'<text x="{peak}" y="170" text-anchor="middle" font-size="11">{_fmt_num(duration)}</text>'
+            '<text x="270" y="170" text-anchor="middle" font-size="11">T</text>'
+        )
+        cap = "图：小车先加速后刹车的速度变化（前两问）"
+    elif is_decel:
         try:
             t_stop = round(float(v0_s) / max(0.1, float(a_s)), 1)
             t_stop_label = f"t₀={_fmt_num(t_stop)}s"

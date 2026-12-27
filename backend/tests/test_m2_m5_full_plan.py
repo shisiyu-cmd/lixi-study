@@ -402,11 +402,11 @@ def test_m4_frozen_manifest_same_question_stats_omr_version_guard_and_exports(cl
 
     with closing(pdfium.PdfDocument(pdf_stu.content)) as doc_s:
         assert len(doc_s) >= 1
-        stu_txt = "\n".join(doc_s[i].get_textpage().get_text_range() for i in range(len(doc_s)))
+        stu_txt = "\n".join(doc_s[i].get_textpage().get_text_bounded() for i in range(len(doc_s)))
         assert "参考答案" not in stu_txt and "教师解析" not in stu_txt
     with closing(pdfium.PdfDocument(pdf_key.content)) as doc_k:
         assert len(doc_k) >= 1
-        key_txt = "\n".join(doc_k[i].get_textpage().get_text_range() for i in range(len(doc_k)))
+        key_txt = "\n".join(doc_k[i].get_textpage().get_text_bounded() for i in range(len(doc_k)))
         assert "解析" in key_txt or "答案" in key_txt
 
     doc_w = Document(io.BytesIO(docx_stu.content))

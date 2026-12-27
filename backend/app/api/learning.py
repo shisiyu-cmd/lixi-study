@@ -8,11 +8,11 @@ from typing import Literal
 
 import qrcode
 from PIL import Image
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload, selectinload
 from openpyxl import load_workbook
 
 from app.api.deps import (
@@ -25,13 +25,14 @@ from app.api.deps import (
     readable_submission,
 )
 from app.api.roster import add_student, guardians
-from app.api.common import _build_user_profile, _serialize_submission
+from app.api.common import _build_user_profile, _serialize_submission, lock_submission
 from app.services.diagnosis.mastery import recompute_student_mastery, _is_countable_submission
 from app.services.fsrs import Rating, estimate_mistake_fsrs, schedule_mistake_review
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import create_access_token, hash_password, verify_password
 from app.models.entities import (
+    QuestionKnowledgeLink,
     Classroom,
     Exam,
     ExamSubmission,
@@ -386,8 +387,8 @@ def own_question(db, user, qid):
     if not q:
         raise HTTPException(404, "题目不存在")
     _, role = assert_student_access(db, user, q.submission.student_id, subject=q.submission.exam.subject)
-    if role != "student":
-        raise HTTPException(403, "仅限本人")
+    if role != "student" or q.submission.status == "withdrawn":
+        raise HTTPException(403, "仅限本人可见的答卷")
     return q
 
 
@@ -396,6 +397,7 @@ def appeal(qid: int, payload: Reason, user=Depends(get_current_user), db: Sessio
     q = own_question(db, user, qid)
     if any(not a.resolved for a in q.appeals):
         raise HTTPException(409, "已提交复核")
+    lock_submission(db, q.submission)
     db.add(Appeal(actor=user.id, question_id=qid, reason=payload.reason))
     q.teacher_verified = False
     q.submission.status = "review_needed"
@@ -408,6 +410,8 @@ def appeal(qid: int, payload: Reason, user=Depends(get_current_user), db: Sessio
 def mistakes(
     st_id: int,
     subject: SubjectType,
+    offset: int = Query(0, ge=0),
+    limit: int | None = Query(None, ge=1, le=500),
     user=Depends(get_current_user),
     tid: int | None = tenant_header,
     db: Session = Depends(get_db),
@@ -423,10 +427,19 @@ def mistakes(
         .group_by(RetryLog.question_id)
         .all()
     )
+    reviews = {row.question_id: row for row in (
+        db.query(Review).join(QuestionRecord).join(ExamSubmission).join(Exam)
+        .filter(ExamSubmission.student_id == st_id, Exam.subject == subject)
+    )}
     for sub in (
         db.query(ExamSubmission)
         .join(Exam)
         .filter(ExamSubmission.student_id == st_id, Exam.subject == subject)
+        .options(
+            joinedload(ExamSubmission.exam),
+            selectinload(ExamSubmission.questions).selectinload(QuestionRecord.knowledge_links)
+            .joinedload(QuestionKnowledgeLink.knowledge_node),
+        )
         .order_by(Exam.exam_date.desc())
     ):
         if not _is_countable_submission(sub):
@@ -438,7 +451,7 @@ def mistakes(
         for q in _serialize_submission(sub).questions:
             if q.is_correct:
                 continue
-            record = db.get(Review, q.id)
+            record = reviews.get(q.id)
             due = record.due if record else sub.exam.exam_date + timedelta(days=1)
             step = record.step if record else 0
             fsrs = estimate_mistake_fsrs(
@@ -470,7 +483,8 @@ def mistakes(
                     fsrs_next_days=fsrs.next_interval_days,
                 )
             )
-    return sorted(items, key=lambda i: (i["due"] or date.max, i["retrievability"]))
+    items.sort(key=lambda i: (i["due"] or date.max, i["retrievability"]))
+    return items[offset:offset + limit if limit is not None else None]
 
 
 def schedule_question_review(db: Session, q: QuestionRecord, record: Review, rating: Rating) -> None:
@@ -536,20 +550,20 @@ def export(archive: bool = False, user=Depends(get_current_user), db: Session = 
         ],
         submissions=[
             _serialize_submission(s)
-            for s in db.query(ExamSubmission).filter(ExamSubmission.student_id.in_(ids))
+            for s in db.query(ExamSubmission).filter(ExamSubmission.student_id.in_(ids), ExamSubmission.status != "withdrawn")
         ],
         events=db.query(Event).filter_by(actor=user.id).all(),
         appeals=db.query(Appeal).filter_by(actor=user.id).all(),
         retries=db.query(RetryLog)
         .join(QuestionRecord)
         .join(ExamSubmission)
-        .filter(ExamSubmission.student_id.in_(ids))
+        .filter(ExamSubmission.student_id.in_(ids), ExamSubmission.status != "withdrawn")
         .all(),
         sharing=db.query(Share).filter(Share.source_id.in_(ids)).all(),
         review_queue=db.query(Review)
         .join(QuestionRecord)
         .join(ExamSubmission)
-        .filter(ExamSubmission.student_id.in_(ids))
+        .filter(ExamSubmission.student_id.in_(ids), ExamSubmission.status != "withdrawn")
         .all(),
     )
     if not archive:

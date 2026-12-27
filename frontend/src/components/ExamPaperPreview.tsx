@@ -13,6 +13,7 @@ import {
   type ReplaceMode,
 } from '../features/exam-studio/models'
 import { Button, DataTable, Input, Select, SegmentedControl, TierBadge } from './ui'
+import { ApiError } from '../lib/api'
 import { CandidateCompare } from './paper-preview/CandidateCompare'
 import { PaperPageView } from './paper-preview/PaperPageView'
 import { ReplacementActions } from './paper-preview/ReplacementActions'
@@ -43,6 +44,8 @@ export interface Props {
     target_agent: string
     target_agent_name: string
     slot_index: number | null
+    payload?: Record<string, unknown>
+    expected_revision?: number | null
     validation_error: string
     prompt: string
     result?: Record<string, unknown> | null
@@ -170,10 +173,14 @@ export function ExamPaperPreview(props: Props) {
   const activeAgentJobs = paperAgentJobs.filter((j) => j.status === 'pending' || j.status === 'claimed')
   const pendingApprovalJobs = paperAgentJobs.filter((j) => {
     if (j.status !== 'completed' || dismissedJobIds.includes(j.id)) return false
+    const current = j.slot_index == null ? undefined : paper.items[j.slot_index]
+    if (!current || (j.payload?.slot_id && current.slot_id !== j.payload.slot_id)) return false
+    if (!j.payload?.batch_variant && j.expected_revision != null && j.expected_revision !== paper.revision) return false
     const res = j.result as Record<string, unknown> | null | undefined
     return Boolean(res && res.applied_directly === false && res.candidate_item)
   })
 
+  const lastCandidateOptions = useRef<{ allow_seen?: boolean; allow_cross_tier?: boolean; include_open_bank?: boolean } | undefined>(undefined)
   const openCandidateCompare = (
     idx: number,
     nextMode: ReplaceMode = 'same_node',
@@ -184,6 +191,7 @@ export function ExamPaperPreview(props: Props) {
       onReplace?.(idx, nextMode, tierOverride)
       return
     }
+    lastCandidateOptions.current = extra
     const ticket = ++candTicketRef.current
     setSelectedIndex(idx)
     setShowInspector(true)
@@ -231,6 +239,10 @@ export function ExamPaperPreview(props: Props) {
       await onApplyCandidate(candIdx, cand.candidate_id, candData.base_revision)
       closeCandidateCompare()
     } catch (e) {
+      if (e instanceof ApiError && e.status === 410 && candMode !== 'ai_variant') {
+        openCandidateCompare(candIdx, candMode, candTier, lastCandidateOptions.current)
+        return
+      }
       setCandError((e as Error).message || '应用候选失败，请重新获取候选')
     } finally {
       setCandApplying(false)
@@ -479,11 +491,11 @@ export function ExamPaperPreview(props: Props) {
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               {agentCatalog.length > 0 && onSwitchPreferredAgent && (
-                <select
+                <Select
                   aria-label="切换默认 Agent"
                   value={preferredAgent}
                   onChange={(e) => onSwitchPreferredAgent(e.target.value)}
-                  className="h-7 rounded-full border border-teal-300 bg-white px-2.5 text-[11px] text-slate-800"
+                  className="h-8 text-xs"
                 >
                   {agentCatalog.map((ag) => (
                     <option key={ag.id} value={ag.id}>
@@ -491,7 +503,7 @@ export function ExamPaperPreview(props: Props) {
                     </option>
                   ))}
                   <option value="any">任意已接入 Agent</option>
-                </select>
+                </Select>
               )}
               {onRefreshAgentJobs && (
                 <Button variant="glass" size="sm" type="button" onClick={() => onRefreshAgentJobs()}>
@@ -560,7 +572,7 @@ export function ExamPaperPreview(props: Props) {
           <div className="flex items-center gap-2 font-semibold">
             <Bot className="w-4 h-4 text-amber-700 shrink-0" />
             <span>
-              有 {pendingApprovalJobs.length} 道 Agent 变式候选等待教师核准（算式自洽不等于题干建模正确，请审阅后再应用）
+              有 {pendingApprovalJobs.length} 道变式候选等待教师核准（算式自洽不等于题干建模正确，请审阅后再应用）
             </span>
           </div>
           <div className="space-y-2">

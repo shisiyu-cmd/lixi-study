@@ -14,7 +14,9 @@ from typing import Any
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from app.api.paper_helpers import _tier_band
+from app.core.config import get_settings
+from app.services import shared_candidates
+from app.services.paper_items import _tier_band
 from app.models.entities import KnowledgeNode, Tenant
 from app.models.learning import Paper, PaperDraft, TeacherQuestionBankItem
 from app.services.diagrams import build_question_figure, resolve_figure_spec
@@ -164,7 +166,7 @@ def _collect_same_node_candidates(
 ) -> tuple[list[dict[str, Any]], int]:
     """Collect up to `limit` distinct-family compatible candidates on the same node,
     preserving each candidate's real `actual_tier`. Returns (candidates, cross_tier_available_count)."""
-    from app.api.papers import (
+    from app.services.paper_variations import (
         _format_original_row,
         _generate_single_item,
         _is_replacement_compatible,
@@ -407,7 +409,8 @@ def _collect_same_node_candidates(
                 "solution": row.solution or "",
                 "rubric": list(row.rubric or []),
                 "sub_questions": list(row.sub_questions or []),
-                "verified": True,
+                "verified": "AI 待核准" not in (row.tags or []),
+                "needs_teacher_review": "AI 待核准" in (row.tags or []),
                 "provider": f"teacher-bank:{row.id}",
             }
             if row.figure_svg:
@@ -482,7 +485,8 @@ def preview_candidates(
     expected_revision: int | None = None,
 ) -> dict[str, Any]:
     """Read-only preview of up to `limit` distinct candidate items for a slot. Never mutates DB."""
-    from app.api.papers import _ai_item, _generate_single_item, _is_replacement_compatible, _mistake_signals, _renumber
+    from app.services.paper_assembly import _ai_item, _mistake_signals
+    from app.services.paper_variations import _generate_single_item, _is_replacement_compatible, _renumber
     from app.services.ai_variant import VariantUnavailable, supports_ai_variant
 
     if isinstance(p, Paper) and p.submission_id:
@@ -682,6 +686,8 @@ def preview_candidates(
     expires_ts = now + CANDIDATE_TTL_SECONDS
     expires_iso = datetime.fromtimestamp(expires_ts, tz=UTC).isoformat()
     cards: list[dict[str, Any]] = []
+    remote = bool(get_settings().REDIS_URL.strip())
+    pending_cache = []
     with _LOCK:
         _prune_locked(now)
         for cand_item in candidates_raw:
@@ -720,7 +726,10 @@ def preview_candidates(
                 item=cand_item,
                 expires_at=expires_ts,
             )
-            _CANDIDATES[cid] = stored
+            if remote:
+                pending_cache.append(stored)
+            else:
+                _CANDIDATES[cid] = stored
             cards.append(
                 {
                     "candidate_id": cid,
@@ -737,6 +746,8 @@ def preview_candidates(
                 }
             )
 
+    if pending_cache:
+        shared_candidates.save(pending_cache, CANDIDATE_TTL_SECONDS)
     tier_mismatch_note = None
     if tmpl_tier and tmpl_tier != plan_tier:
         plan_cn = {"basic": "基础", "medium": "中档", "hard": "压轴"}.get(plan_tier, plan_tier)
@@ -785,7 +796,7 @@ def apply_candidate(
     operation_id: str | None = None,
 ) -> dict[str, Any]:
     """Atomically apply a previously previewed candidate bound to (tenant, actor, resource, slot, revision)."""
-    from app.api.papers import _commit_with_revision, summary
+    from app.services.paper_documents import _commit_with_revision, summary
 
     if isinstance(p, Paper) and p.submission_id:
         raise HTTPException(409, "这份练习已提交，禁止修改")
@@ -796,11 +807,20 @@ def apply_candidate(
     op_key = (tenant_id, actor_id, resource_kind, resource_id, op_clean) if op_clean else None
 
     now = time.time()
-    with _LOCK:
-        _prune_locked(now)
-        if op_key and op_key in _IDEMPOTENCY:
-            return _IDEMPOTENCY[op_key][1]
-        stored = _CANDIDATES.get(candidate_id)
+    remote = bool(get_settings().REDIS_URL.strip())
+    signature = [candidate_id, str(item_ref), expected_revision]
+    if remote:
+        receipt, raw = shared_candidates.read(candidate_id, op_key)
+        stored = _StoredCandidate(**raw) if raw else None
+    else:
+        with _LOCK:
+            _prune_locked(now)
+            receipt = _IDEMPOTENCY[op_key][1] if op_key and op_key in _IDEMPOTENCY else None
+            stored = _CANDIDATES.get(candidate_id)
+    if receipt:
+        if receipt["signature"] != signature:
+            raise HTTPException(409, "该请求标识已用于其他题位、版本或候选")
+        return receipt["result"]
 
     if stored is None or stored.expires_at <= now:
         raise HTTPException(410, "候选预览已过期，请重新获取候选。")
@@ -863,12 +883,23 @@ def apply_candidate(
             if kept_snaps:
                 new_item["_recent_snapshots"] = kept_snaps
 
-    items[idx] = new_item
-    _commit_with_revision(db, p, items, expected_revision)
-    result = summary(p, "teacher")
+    if isinstance(p, Paper) and (stored.mode == "ai_variant" or (
+        str(new_item.get("provider") or "").startswith(("ai-verified:", "ai-innovation:", "agent:"))
+        and not new_item.get("teacher_approved")
+    )):
+        from app.services.agent_bridge import stage_direct_variant
+        result = stage_direct_variant(db, p, actor_id, idx, new_item)
+    else:
+        items[idx] = new_item
+        _commit_with_revision(db, p, items, expected_revision)
+        result = summary(p, "teacher")
 
-    with _LOCK:
-        _CANDIDATES.pop(candidate_id, None)
-        if op_key:
-            _IDEMPOTENCY[op_key] = (time.time() + CANDIDATE_TTL_SECONDS, result)
+    receipt = dict(signature=signature, result=result)
+    if remote:
+        shared_candidates.finish(candidate_id, op_key, receipt, CANDIDATE_TTL_SECONDS)
+    else:
+        with _LOCK:
+            _CANDIDATES.pop(candidate_id, None)
+            if op_key:
+                _IDEMPOTENCY[op_key] = (time.time() + CANDIDATE_TTL_SECONDS, receipt)
     return result

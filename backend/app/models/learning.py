@@ -102,6 +102,7 @@ class Paper(Base):
     revision: Mapped[int] = mapped_column(default=1)
     manifest_version: Mapped[str | None] = mapped_column(default=None)
     submission_id: Mapped[int | None] = mapped_column(ForeignKey("exam_submissions.id"), unique=True)
+    submission = relationship("ExamSubmission")
     token: Mapped[str] = mapped_column(unique=True)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     student: Mapped[Student] = relationship()
@@ -134,6 +135,20 @@ class PaperDraft(Base):
     @property
     def total_score(self):
         return sum(float(item.get("points", 5)) for item in self.items)
+
+
+class DraftDispatch(Base):
+    """One immutable reference per teacher request, independent of future draft edits."""
+    __tablename__ = "draft_dispatches"
+    __table_args__ = (UniqueConstraint("teacher_id", "request_key"),)
+    exam_id: Mapped[int] = mapped_column(ForeignKey("exams.id", ondelete="CASCADE"), primary_key=True)
+    teacher_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    request_key: Mapped[str]
+    draft_id: Mapped[int]
+    revision: Mapped[int]
+    scope: Mapped[str]
+    target: Mapped[int]
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
 class Quota(Base):

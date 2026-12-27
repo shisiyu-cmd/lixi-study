@@ -312,7 +312,7 @@ export function StudentQuestionCard({
           <MathText text={q.stem_latex || '未提供题干'} />
         </div>
       )}
-      {!(detail.parser_provider === 'rubric' && q.rubric?.length) && (
+      {detail.status === 'review_needed' && !(detail.parser_provider === 'rubric' && q.rubric?.length) && (
         <div className="flex flex-wrap gap-1 border-b border-slate-100 px-3 py-2 sm:hidden">
           {Array.from({length: Math.min(10, Math.floor(q.max_score) + 1)}, (_, i) => i).map(n => (
             <button type="button" key={n}
@@ -345,7 +345,7 @@ export function StudentQuestionCard({
           <span className="font-semibold text-slate-500 mr-1">作答：</span>
           <MathText text={q.student_answer_summary || '未识别到作答摘要'} />
         </div>
-        {detail.parser_provider === 'rubric' && q.rubric?.length ? (
+        {detail.status === 'review_needed' && detail.parser_provider === 'rubric' && q.rubric?.length ? (
           <RubricEditor q={q} change={change} />
         ) : q.rubric && q.rubric.length > 0 && (
           <div className="flex flex-wrap gap-1">

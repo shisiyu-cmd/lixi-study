@@ -43,10 +43,12 @@ jobs:
           bps = d["blueprints"]
           total_runs = sum(x["runs"] for x in bps)
           total_gen = sum(x["generated"] for x in bps)
-          assert total_runs > 0 and total_gen == total_runs, f"Incomplete blueprint runs: {total_gen}/{total_runs}"
+          assert total_runs == 600 and total_gen == total_runs, f"Incomplete blueprint runs: {total_gen}/{total_runs}"
           assert sum(x.get("errors", 0) for x in bps) == 0, "Blueprint errors found"
           assert sum(x["node_changes"] for x in bps) == 0, "Silent node drift found"
           assert sum(x["missed_innovation"] for x in bps) == 0, "Missed innovation slots found"
+          for key in ("point_changes", "under_two_parts", "count_total_mismatch", "multi_mismatch", "no_options"):
+              assert sum(x.get(key, 0) for x in bps) == 0, f"Blueprint regression: {key}"
           assert d["api"]["gaokao_physics_innovation"]["draft"] == 200
           pb = sum(1 for n in d["nodes"] for p in n["probe"].values() if p.get("status") == "ok")
           assert pb >= 417, f"Expected >= 417 probe_B ok, got {pb}"
@@ -73,3 +75,54 @@ jobs:
         run: |
           npm --prefix frontend ci
           npm --prefix frontend run build
+          node frontend/scripts/verify-mini.mjs
+
+  windows-package:
+    name: Windows x64 package and isolated desktop smoke test
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: npm --prefix frontend ci
+      - run: python -m venv backend/.venv
+      - run: backend/.venv/Scripts/python.exe -m pip install -r backend/requirements.txt
+      - run: backend/.venv/Scripts/python.exe -X utf8 desktop/build.py
+        env:
+          PYTHONUTF8: "1"
+
+  server-integration:
+    name: Shared school server
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: lixi_ci_test
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U ci -d lixi_ci_test" --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r backend/requirements-server.txt
+      - name: PostgreSQL startup, cache handoff and concurrent submission
+        run: python -B backend/scripts/check_server.py
+        env:
+          DATABASE_URL: postgresql+psycopg://ci:ci@127.0.0.1:5432/lixi_ci_test
+          REDIS_URL: redis://127.0.0.1:6379/0

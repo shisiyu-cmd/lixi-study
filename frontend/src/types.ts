@@ -144,6 +144,7 @@ export interface QuestionRecord {
   confidence: number
   teacher_verified: boolean
   appeal?: string
+  appeal_id?: number | null
   crop?: boolean
   page?: number | null
   box?: number[] | null
@@ -156,6 +157,8 @@ export interface QuestionRecord {
 }
 
 export interface SubmissionDetail {
+  review_version: string
+  can_withdraw?: boolean
   id: number
   exam_id: number
   exam_title: string
@@ -187,6 +190,7 @@ export interface SubmissionDetail {
 }
 
 export interface SubmissionListItem {
+  rubric_mismatch?: boolean
   id: number
   exam_id: number
   exam_title: string

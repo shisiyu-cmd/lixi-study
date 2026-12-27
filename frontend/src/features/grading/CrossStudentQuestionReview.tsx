@@ -407,7 +407,7 @@ export function CrossStudentQuestionReview({
     if (savingKey) return
     updateDetails((prev) => {
       const det = prev[studentId]
-      if (!det) return prev
+      if (det?.status !== 'review_needed') return prev
       return {
         ...prev,
         [studentId]: {
@@ -438,7 +438,7 @@ export function CrossStudentQuestionReview({
     async (studentId: number, qId: number) => {
       const det = detailsRef.current[studentId]
       const q = det?.questions.find((x) => x.id === qId)
-      if (!det || !q || savingKey) return
+      if (!det || !q || det.status !== 'review_needed' || savingKey) return
       const gen = loadGenRef.current
       const key = `${studentId}:${qId}`
       setSavingKey(key)
@@ -446,10 +446,12 @@ export function CrossStudentQuestionReview({
       setNotice('')
       try {
         const updated = await api.reviewSubmission(det.id, {
+          expected_review_version: det.review_version,
           confirm: true,
           confirm_question_ids: [qId],
           questions: [{
             id: q.id,
+            appeal_id: q.appeal_id,
             marks: marks(q, det),
             obtained_score: Number(q.obtained_score),
             max_score: Number(q.max_score),
@@ -507,7 +509,7 @@ export function CrossStudentQuestionReview({
     for (const d of orderedDetails) {
       const det = details[d.id]
       const q = det?.questions.find((x) => x.question_no === activeQNo)
-      if (!det || !q) continue
+      if (!det || !q || det.status !== 'review_needed') continue
       if (q.teacher_verified || isHardAnomaly(q) || needsAttention(q)) continue
       out.push({ studentId: d.id, q, det })
     }
@@ -524,10 +526,12 @@ export function CrossStudentQuestionReview({
     try {
       for (const target of cleanTargetsForActiveQ) {
         const updated = await api.reviewSubmission(target.det.id, {
+          expected_review_version: target.det.review_version,
           confirm: true,
           confirm_question_ids: [target.q.id],
           questions: [{
             id: target.q.id,
+            appeal_id: target.q.appeal_id,
             marks: marks(target.q, target.det),
             obtained_score: Number(target.q.obtained_score),
             max_score: Number(target.q.max_score),
@@ -842,7 +846,7 @@ export function CrossStudentQuestionReview({
                   <Button variant="primary" size="sm"
                     type="button"
                     loading={Boolean(savingKey)}
-                    disabled={!activeQuestion}
+                    disabled={!activeQuestion || activeStudentId == null || details[activeStudentId]?.status !== 'review_needed'}
                     onClick={() =>
                       activeQuestion &&
                       activeStudentId != null &&

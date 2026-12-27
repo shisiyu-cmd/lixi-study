@@ -44,7 +44,12 @@ def build_question_bank_templates(tier_template_cls: Any) -> dict[str, list]:
             registry.setdefault(code, []).append(
                 tier_template_cls(code, tier, int(book), int(p_est), style, unit or "", fn)
             )
+    from .challenge import families
     from .concept_checks import APPLIED, CHECKS
+
+    for code, tier, style, generator in families():
+        book = registry[code][0].book
+        registry[code].append(tier_template_cls(code, tier, book, 46 if tier == "hard" else 64, style, "", generator))
 
     if set(CHECKS) != set(registry):
         raise ValueError(f"知识点与辨析题不匹配 {sorted(set(CHECKS) ^ set(registry))}")

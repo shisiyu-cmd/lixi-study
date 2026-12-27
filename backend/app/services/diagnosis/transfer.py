@@ -228,3 +228,12 @@ def evaluate_transfer_evidence(
             "wrong_family_ids": sorted(b["wrong_family_ids"]),
         }
     return out
+
+
+def is_observing(evidence: dict) -> bool:
+    """A due retest takes priority over a past success, including for legacy records."""
+    if evidence.get("retest_due") or evidence.get("pending_appeal_count"):
+        return False
+    if evidence.get("has_family_evidence"):
+        return bool(evidence.get("transfer_verified") and evidence.get("last_independent_correct"))
+    return bool(evidence.get("legacy_variant_streak"))

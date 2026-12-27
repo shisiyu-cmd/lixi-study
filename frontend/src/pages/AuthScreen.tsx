@@ -4,6 +4,7 @@ import {
   NotebookPen,
   ArrowRight,
   BookOpen,
+  CupSoda,
   Eye,
   EyeOff,
   GraduationCap,
@@ -11,6 +12,7 @@ import {
   UsersRound,
 } from 'lucide-react'
 import { useState } from 'react'
+import { SponsorMilkTeaModal } from '../components/SponsorMilkTeaModal'
 import { Button, Input, Pressable, SegmentedControl, Select } from '../components/ui'
 
 import { action, api, setStoredTenantId, setStoredToken } from '../lib/api'
@@ -135,7 +137,8 @@ export function AuthScreen({ onAuthed }: { onAuthed: (user: UserProfile, role: R
     [show, see] = useState(false)
   const [busy, wait] = useState(false),
     [error, fail] = useState(''),
-    [sidMode, toggle] = useState(true)
+    [sidMode, toggle] = useState(true),
+    [sponsorOpen, setSponsorOpen] = useState(false)
   const student = role === 'student',
     sid = student && (sidMode || signup)
   async function login(r: Role, f?: FormData) {
@@ -309,6 +312,16 @@ export function AuthScreen({ onAuthed }: { onAuthed: (user: UserProfile, role: R
               {signup ? '返回登录' : student ? '绑定账号' : '立即注册'}
             </Button>
           </div>
+          <div className="text-center mt-4 pt-3 border-t border-slate-200/70">
+            <button
+              type="button"
+              onClick={() => setSponsorOpen(true)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 hover:text-amber-900 px-3 py-1.5 rounded-full hover:bg-amber-50/90 transition-colors"
+            >
+              <CupSoda className="w-3.5 h-3.5 text-amber-600" />
+              <span>开源免费 · 请开发者喝杯奶茶</span>
+            </button>
+          </div>
           {import.meta.env.DEV && (
             <div className="try">
               <span>体验演示空间</span>
@@ -323,6 +336,7 @@ export function AuthScreen({ onAuthed }: { onAuthed: (user: UserProfile, role: R
           )}
         </form>
       </div>
+      <SponsorMilkTeaModal open={sponsorOpen} onClose={() => setSponsorOpen(false)} />
     </main>
   )
 }

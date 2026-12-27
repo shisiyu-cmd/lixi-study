@@ -371,13 +371,21 @@ def test_v5_figures_in_generated_papers_exports_and_manual_crop(client, school, 
     monkeypatch.setattr(get_settings(), "UPLOAD_DIR", str(tmp_path))
     t, s, u, _p = school
 
-    # 1. Generated Physics paper includes parametric figure_svg and embeds PNG in Word & vector SVG in PDF
-    p_phys = client.post(
+    # Exercise a topic with parameterized v-t diagrams. Three unconstrained
+    # questions can legitimately all be text-only, especially after bank additions.
+    nodes = client.get(API + "/catalog?stage=senior&subject=physics", headers=t).json()
+    node_id = next(n["id"] for n in nodes if n["code"] == "SP-01")
+    response = client.post(
         API + "/papers",
         headers=t,
-        json={"subject": "physics", "student_id": s["id"], "mode": "single", "paper_format": "all_essay", "count": 3},
-    ).json()[0]
-    assert any(it.get("figure_svg", "").startswith("<svg") for it in p_phys["items"])
+        json={"subject": "physics", "student_id": s["id"], "node_ids": [node_id],
+              "mode": "single", "paper_format": "all_essay", "count": 3},
+    )
+    assert response.is_success, response.text
+    p_phys = response.json()[0]
+    assert len(p_phys["items"]) == 3
+    assert all(it["node"] == node_id for it in p_phys["items"])
+    assert all(it.get("figure_svg", "").startswith("<svg") for it in p_phys["items"])
     pdf_bytes = client.get(API + f"/papers/{p_phys['id']}/pdf/student", headers=t).content
     assert pdf_bytes.startswith(b"%PDF")
     docx_bytes = client.get(API + f"/papers/{p_phys['id']}/pdf/word", headers=t).content

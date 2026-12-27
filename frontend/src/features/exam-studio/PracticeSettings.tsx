@@ -579,7 +579,7 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
       >
         {busy ? '处理中…' : student ? '生成 3 道自测题'
           : model.weakPractice ? `生成并派发专项练习（${effectiveCount} 题）`
-          : `${draft ? '生成试卷' : '生成并派发'}（共 ${effectiveCount} 题）`}
+          : `${draft ? '生成试卷' : '重新生成并派发'}（共 ${effectiveCount} 题）`}
       </Button>
       {catalog && !catalog.length && <Hint>当前进度暂无模板</Hint>}
       {!teacher && node > 0 && catalog && !selected && <Hint>该知识点不在当前教材范围内，请重新选择练习内容。</Hint>}

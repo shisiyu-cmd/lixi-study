@@ -1,6 +1,6 @@
 import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { Button, Card, Skeleton } from './components/ui'
-import { api, getStoredToken, setStoredTenantId, setStoredToken } from './lib/api'
+import { api, ApiError, getStoredToken, setStoredTenantId, setStoredToken } from './lib/api'
 import { AuthScreen } from './pages/AuthScreen'
 import type { UserProfile } from './types'
 const StudentApp = lazy(() => import('./pages/StudentApp').then((m) => ({ default: m.StudentApp })))
@@ -56,6 +56,8 @@ function Session() {
     change(p)
   }
   const [booting, setBooting] = useState(true)
+  const [unavailable, setUnavailable] = useState(false)
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     const token = getStoredToken()
@@ -63,9 +65,11 @@ function Session() {
       setBooting(false)
       return
     }
+    let alive = true
     api
       .me()
       .then((u) => {
+        if (!alive) return
         setUser(u)
         const hasTeacher = u.tenants.some((t) => t.role === 'owner' || t.role === 'teacher')
         setPortal(
@@ -76,18 +80,26 @@ function Session() {
               : 'parent',
         )
       })
-      .catch(() => {
-        setStoredToken(null)
-        setStoredTenantId(null)
+      .catch((e: unknown) => {
+        if (!alive) return
+        if (e instanceof ApiError && e.status === 401) {
+          setStoredToken(null)
+          setStoredTenantId(null)
+          sessionStorage.removeItem('portal')
+        } else {
+          setUnavailable(true)
+        }
       })
-      .finally(() => setBooting(false))
-  }, [])
+      .finally(() => { if (alive) setBooting(false) })
+    return () => { alive = false }
+  }, [attempt])
 
   const handleLogout = () => {
     sessionStorage.removeItem('portal')
     setStoredToken(null)
     setStoredTenantId(null)
     setUser(null)
+    setUnavailable(false)
   }
 
   if (booting) {
@@ -97,6 +109,21 @@ function Session() {
           <Skeleton />
         </div>
       </div>
+    )
+  }
+
+  if (unavailable) {
+    return (
+      <main className="grid min-h-screen place-items-center bg-slate-50 p-5">
+        <Card className="max-w-sm space-y-4">
+          <h1 className="font-semibold text-slate-900">暂时无法连接学习空间</h1>
+          <p className="text-sm text-slate-600">已保留登录信息。连接恢复后，请重试验证身份。</p>
+          <div className="flex gap-3">
+            <Button onClick={() => { setBooting(true); setUnavailable(false); setAttempt((n) => n + 1) }}>重试</Button>
+            <Button variant="ghost" onClick={handleLogout}>退出登录</Button>
+          </div>
+        </Card>
+      </main>
     )
   }
 

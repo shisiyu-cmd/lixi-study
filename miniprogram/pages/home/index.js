@@ -19,7 +19,7 @@ const initial = {
   experiments: [],
   mistakes: [],
   papers: [],
-  paper: null,
+  paper: null, conflict: false, priorAnswers: [],
   score: null,
   msg: '',
   busy: false,
@@ -38,6 +38,7 @@ Page({
     }
   },
   call(path, data) {
+    if (!getApp().globalData.baseURL) return Promise.reject(Error('请先在部署配置中设置学校的 HTTPS 服务地址'))
     return new Promise((resolve, reject) =>
       wx.request({
         url: getApp().globalData.baseURL + path,
@@ -50,7 +51,7 @@ Page({
         success: (r) => {
           if (r.statusCode === 401 && this.token) this.logout()
           if (r.statusCode >= 400)
-            reject(Error(typeof r.data.detail === 'string' ? r.data.detail : '请检查输入'))
+            reject(Object.assign(Error(typeof r.data.detail === 'string' ? r.data.detail : '请检查输入'), { status: r.statusCode }))
           else resolve(r.data)
         },
         fail: () => reject(Error('连接失败，请检查网络和服务地址')),
@@ -93,7 +94,7 @@ Page({
     const { students, index, subject } = this.data
     const id = students[index].id,
       query = '?subject=' + codes[subject]
-    this.setData({ report: null, paper: null, papers: [], mistakes: [], selectedBox: null })
+    this.setData({ report: null, paper: null, papers: [], conflict: false, priorAnswers: [], mistakes: [], selectedBox: null })
     const [report, mistakes, papers, panorama] = await Promise.all([
       this.call('/analytics/students/' + id + query),
       this.call('/students/' + id + '/mistakes' + query),
@@ -192,22 +193,43 @@ Page({
     return this.run(async () => {
       const paper = this.data.papers[e.currentTarget.dataset.key]
       const score = paper.submission ? await this.call('/submissions/' + paper.submission) : null
-      this.setData({ paper, score })
+      this.setData({ paper, score, conflict: false, priorAnswers: [] })
     })
   },
   submit(e) {
     return this.run(async () => {
       const { paper } = this.data
       const answers = paper.items.map((item, i) => {
-        if (item.question_kind === 'multi_blank' && item.sub_questions && item.sub_questions.length) {
-          return item.sub_questions.map((_, si) => (e.detail.value['q' + i + '__' + si] || '').trim()).join(' || ')
+        if (item.kind === 'multi_blank' && item.sub_questions && item.sub_questions.length) {
+          const parts = item.sub_questions.map((_, si) => (e.detail.value['q' + i + '__' + si] || '').trim())
+          if (parts.some(value => !value)) throw Error('第 ' + (i + 1) + ' 题还有空未填写')
+          return parts.join(' || ')
         }
         return (e.detail.value['q' + i] || '').trim()
       })
       if (answers.some((a) => !a)) throw Error('请完成所有题目')
-      const score = await this.call('/papers/' + paper.id + '/submit', { answers })
+      let score
+      try {
+        score = await this.call('/papers/' + paper.id + '/submit', {
+          answers, expected_revision: paper.revision, manifest_version: paper.manifest_version,
+          slot_ids: paper.items.map((item, i) => item.slot_id || 's' + (i + 1)),
+        })
+      } catch (e) {
+        if (e.status !== 409) throw e
+        // Never reapply answers by position after an edit. Keep the original form mounted.
+        this.setData({ conflict: true, priorAnswers: answers })
+        throw Error('试卷已修改或已提交，答案仍在本页，请加载最新版逐题核对。')
+      }
       await this.refresh()
-      this.setData({ paper, score })
+      this.setData({ paper, score, conflict: false, priorAnswers: [] })
+    })
+  },
+  latestPaper() {
+    return this.run(async () => {
+      const paper = await this.call('/papers/' + this.data.paper.id)
+      const score = paper.submission ? await this.call('/submissions/' + paper.submission) : null
+      this.setData({ paper: null })
+      this.setData({ paper, score, conflict: false, msg: '已加载最新试卷，请核对题序和题干' })
     })
   },
   photo() {
