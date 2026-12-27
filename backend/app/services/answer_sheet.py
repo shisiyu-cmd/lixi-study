@@ -235,9 +235,10 @@ def compile_answer_sheet_typst_pdf(paper, sid: str, layout: str = "a4_single") -
     with TemporaryDirectory() as folder:
         root = Path(folder)
         blocks = [_header(paper, sid, root)]
+        numbers = iter("一二三")
         if choices:
             blocks.append(
-                "#heading[一、选择题　#text(size: 8pt)[单选、多选均用 2B 铅笔规范填涂，标“多”为多选题]]"
+                f"#heading[{next(numbers)}、选择题　#text(size: 8pt)[单选、多选均用 2B 铅笔规范填涂，标“多”为多选题]]"
             )
             for start in range(0, len(choices), 10):
                 groups = [_choice_group(choices[start : start + 5])]
@@ -250,12 +251,12 @@ def compile_answer_sheet_typst_pdf(paper, sid: str, layout: str = "a4_single") -
                 )
         if blanks:
             blocks.append(
-                "#heading[二、填空与实验探究题　#text(size: 8pt)[请在对应题号横线上规范书写公式、单位或结论]]"
+                f"#heading[{next(numbers)}、填空与实验探究题　#text(size: 8pt)[请在对应题号横线上规范书写公式、单位或结论]]"
             )
             blocks.extend(_fill_rows(blanks))
         if essays:
             blocks.append(
-                "#heading[三、解答题　#text(size: 8pt)[请在黑色矩形边框内写出必要的文字说明、方程式和重要演算步骤，超出边框无效]]"
+                f"#heading[{next(numbers)}、解答题　#text(size: 8pt)[请在黑色矩形边框内写出必要的文字说明、方程式和重要演算步骤，超出边框无效]]"
             )
             blocks.extend(_essay(i, item) for i, item in essays)
         body = "\n#v(2.5mm)\n".join(blocks)

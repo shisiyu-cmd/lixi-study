@@ -31,7 +31,14 @@ ALLOWED_QUESTION_KINDS_BY_SLOT: dict[str, set[str]] = {
 }
 LOCKABLE_FIELDS: tuple[str, ...] = ("node", "question_kind", "points", "tier", "innovation")
 
-_SECTION_TITLES = {"choice": "一、选择题", "blank": "二、填空题", "essay": "三、解答题"}
+def default_section_titles(slots):
+    """Number only the sections actually present, in their original order."""
+    labels = {"choice": "选择题", "blank": "填空题", "essay": "解答题"}
+    return {slot: number + "、" + labels[slot]
+            for number, slot in zip("一二三", dict.fromkeys(slots))}
+
+
+
 _SECTION_NOTES = {
     "choice": "在每小题给出的四个选项中，只有一项是符合题目要求的。",
     "blank": "请把最简结果（必要时带标准物理/化学单位）填写在题中横线上。",
@@ -178,10 +185,11 @@ def expand_blueprint_sections(
         if (slots and default_total)
         else [max(1, int(round((default_total or 5 * count) / max(1, count))))] * count
     )
-    has_mixed = len(set(slot_only)) > 1
+    titles = default_section_titles(slot_only)
+    has_mixed = len(titles) > 1
     out: list[dict[str, Any]] = []
     for idx, ((sk, alias_qk), pts) in enumerate(zip(norm_slots, allocated)):
-        s_name = _SECTION_TITLES[sk] if (has_mixed or sk == "essay" or slots) else ""
+        s_name = titles[sk] if (has_mixed or sk == "essay" or slots) else ""
         s_note = _SECTION_NOTES[sk] if s_name else ""
         qk = alias_qk or infer_question_kind(sk, s_name)
         out.append(

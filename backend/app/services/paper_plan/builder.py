@@ -328,7 +328,8 @@ def build_paper_plan(
 
 def _section_specs_from_planned(norm_specs: list[dict]):
     """Group contiguous normalized planned slots into section_specs preserving titles, notes, points, and per-slot question_kind."""
-    section_titles = {"choice": "一、选择题", "blank": "二、填空题", "essay": "三、解答题"}
+    from app.services.paper_plan.contracts import default_section_titles
+    section_titles = default_section_titles(s["slot_kind"] for s in norm_specs)
     section_notes = {
         "choice": "在每小题给出的四个选项中，只有一项是符合题目要求的。",
         "blank": "请把最简结果（必要时带标准物理/化学单位）填写在题中横线上。",

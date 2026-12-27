@@ -207,3 +207,19 @@ def test_challenge_families_and_independent_alternatives():
         if tier == "hard" and style in ("multi_choice", "experiment"):
             pool[code, style].add(stem_family(sample["stem"]))
     assert len(pool) >= 98 and all(len(x) >= 2 for x in pool.values())
+
+
+def test_school_year_and_practice_section_titles():
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from app.services.omr import _exam_tag
+    from app.services.paper_plan.contracts import default_section_titles
+
+    exam = SimpleNamespace(stage="senior", created_at=datetime(2026, 8, 31, 15, 59))
+    paper = SimpleNamespace(exam=exam, items=[{}])
+    assert _exam_tag(paper) == "2025—2026 学年度模拟检测"
+    exam.created_at = datetime(2026, 8, 31, 16, tzinfo=timezone.utc)
+    assert _exam_tag(paper) == "2026—2027 学年度模拟检测"
+    paper.items[0]["exam_tag"] = "指定模拟卷"
+    assert _exam_tag(paper) == "指定模拟卷"
+    assert default_section_titles(["blank", "blank", "essay"]) == {"blank": "一、填空题", "essay": "二、解答题"}

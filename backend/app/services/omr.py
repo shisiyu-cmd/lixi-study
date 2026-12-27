@@ -263,6 +263,20 @@ def printable_item(item):
     return item
 
 
+def _exam_tag(paper):
+    if paper.items and paper.items[0].get("exam_tag"):
+        return paper.items[0]["exam_tag"]
+    # Reprints must stay in the school year when the paper was created.
+    stamp = getattr(paper.exam, "created_at", None)
+    label = "模拟检测" if paper.exam.stage == "senior" else "学业水平测试"
+    if stamp is None:
+        return label
+    from datetime import timedelta, timezone
+    local = (stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)).astimezone(timezone(timedelta(hours=8)))
+    start = local.year if local.month >= 9 else local.year - 1
+    return f"{start}—{start+1} 学年度{label}"
+
+
 def pdf(paper, sid, kind, layout="a4_single"):
     if kind == "card":
         buf = io.BytesIO()
@@ -271,9 +285,7 @@ def pdf(paper, sid, kind, layout="a4_single"):
 
     is_key = kind == "key"
     first_item = paper.items[0] if paper.items else {}
-    exam_tag = first_item.get("exam_tag") or (
-        "2025—2026 学年度模拟检测" if paper.exam.stage == "senior" else "2025—2026 学年度学业水平测试"
-    )
+    exam_tag = _exam_tag(paper)
     duration = first_item.get("duration_min") or (
         120 if paper.total_score >= 120 else 75 if paper.total_score >= 90 else 45
     )
@@ -339,7 +351,7 @@ def pdf(paper, sid, kind, layout="a4_single"):
 
 def word(paper, sid, show_key, layout="a4_double"):
     first_item = paper.items[0] if paper.items else {}
-    exam_tag = first_item.get("exam_tag") or "2025—2026 学年度标准化测评"
+    exam_tag = _exam_tag(paper)
     duration = first_item.get("duration_min") or (
         120 if paper.total_score >= 120 else 75 if paper.total_score >= 90 else 45
     )

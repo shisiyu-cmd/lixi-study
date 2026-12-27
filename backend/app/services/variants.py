@@ -1490,7 +1490,8 @@ def generate(
     if explicit_points and len(explicit_points) >= len(nodes):
         allocated = [int(p) for p in explicit_points[: len(nodes)]]
 
-    section_titles = {"choice": "一、选择题", "blank": "二、填空题", "essay": "三、解答题"}
+    from app.services.paper_plan.contracts import default_section_titles
+    section_titles = default_section_titles(effective_slots[: len(nodes)])
     section_notes = {
         "choice": "在每小题给出的四个选项中，只有一项是符合题目要求的。",
         "blank": "请把最简结果（必要时带标准物理/化学单位）填写在题中横线上。",

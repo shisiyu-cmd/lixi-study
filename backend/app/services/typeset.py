@@ -412,7 +412,7 @@ def compile_exam_typst_pdf(
     subtitle: str,
     sections: list[dict[str, Any]],
     *,
-    exam_tag: str = "2025—2026 学年度标准化测评",
+    exam_tag: str = "标准化测评",
     is_key: bool = False,
     section_names: list[str] | None = None,
     layout: str = "a4_single",
@@ -764,7 +764,7 @@ def build_word_docx(
     *,
     show_key: bool = False,
     layout: str = "a4_double",
-    exam_tag: str = "2025—2026 学年度标准化测评",
+    exam_tag: str = "标准化测评",
 ) -> bytes:
     document = Document()
     if layout not in {"a4_single", "a4_double", "a3_double"}:

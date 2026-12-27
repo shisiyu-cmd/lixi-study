@@ -386,8 +386,22 @@ def test_v5_figures_in_generated_papers_exports_and_manual_crop(client, school, 
     assert len(p_phys["items"]) == 3
     assert all(it["node"] == node_id for it in p_phys["items"])
     assert all(it.get("figure_svg", "").startswith("<svg") for it in p_phys["items"])
+    for item in p_phys["items"]:
+        assert item["section"] == "一、解答题"
+        spec = item["figure_spec"]
+        assert spec["strict_match"] and spec["type"] == "vt_graph"
+        params = spec["params"]
+        assert params["brake"] == 2 * params["a"]
+        assert f"{params['t']} s" in item["stem"] and f">{params['t']}</text>" in item["figure_svg"]
+        assert "L198 44 L270 154" in item["figure_svg"]
     pdf_bytes = client.get(API + f"/papers/{p_phys['id']}/pdf/student", headers=t).content
     assert pdf_bytes.startswith(b"%PDF")
+    import pypdfium2 as pdfium
+    from contextlib import closing
+    sheet_bytes = client.get(API + f"/papers/{p_phys['id']}/pdf/sheet", headers=t).content
+    with closing(pdfium.PdfDocument(sheet_bytes)) as sheet:
+        text = "".join(page.get_textpage().get_text_bounded() for page in sheet)
+        assert "一、解答题" in "".join(text.split())
     docx_bytes = client.get(API + f"/papers/{p_phys['id']}/pdf/word", headers=t).content
     with ZipFile(BytesIO(docx_bytes)) as zf:
         media_files = [n for n in zf.namelist() if n.startswith("word/media/")]
