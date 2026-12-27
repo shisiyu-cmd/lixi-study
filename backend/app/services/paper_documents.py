@@ -33,6 +33,7 @@ def summary(p, role, *, brief=False, due_by_exam=None):
         id=p.id,
         exam=p.exam_id,
         title=p.exam.title,
+        exam_tag=omr.exam_tag_for(p),
         mode=p.exam.source_mode,
         name="未派发" if draft else p.student.name,
         student_id=None if draft else p.student_id,

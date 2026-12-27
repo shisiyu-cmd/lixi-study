@@ -10,7 +10,7 @@ export function PaperCover({
   sections: number
 }) {
   const firstItem = paper.items[0] as Record<string, unknown> | undefined
-  const examTag = (firstItem?.exam_tag as string) || '2025—2026 学年度中高考标准化测评'
+  const examTag = paper.exam_tag || (firstItem?.exam_tag as string) || '标准化测评'
   const durationMin =
     (firstItem?.duration_min as number) || (paper.total >= 120 ? 120 : paper.total >= 90 ? 75 : 45)
   const secCols = ['一', '二', '三', '四'].slice(0, Math.max(1, Math.min(4, sections)))

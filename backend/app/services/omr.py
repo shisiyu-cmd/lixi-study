@@ -263,7 +263,7 @@ def printable_item(item):
     return item
 
 
-def _exam_tag(paper):
+def exam_tag_for(paper):
     if paper.items and paper.items[0].get("exam_tag"):
         return paper.items[0]["exam_tag"]
     # Reprints must stay in the school year when the paper was created.
@@ -285,7 +285,7 @@ def pdf(paper, sid, kind, layout="a4_single"):
 
     is_key = kind == "key"
     first_item = paper.items[0] if paper.items else {}
-    exam_tag = _exam_tag(paper)
+    exam_tag = exam_tag_for(paper)
     duration = first_item.get("duration_min") or (
         120 if paper.total_score >= 120 else 75 if paper.total_score >= 90 else 45
     )
@@ -351,7 +351,7 @@ def pdf(paper, sid, kind, layout="a4_single"):
 
 def word(paper, sid, show_key, layout="a4_double"):
     first_item = paper.items[0] if paper.items else {}
-    exam_tag = _exam_tag(paper)
+    exam_tag = exam_tag_for(paper)
     duration = first_item.get("duration_min") or (
         120 if paper.total_score >= 120 else 75 if paper.total_score >= 90 else 45
     )

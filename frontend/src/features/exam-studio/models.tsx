@@ -266,6 +266,7 @@ export type Paper = {
   mode: string
   exam: number
   title: string
+  exam_tag?: string
   name: string
   student_id: number | null
   choice: boolean

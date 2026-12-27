@@ -158,6 +158,8 @@ def check_http(client: httpx.Client, token: str, folder: Path, service_ready_ms:
     copies = client.get("/api/v1/papers?subject=physics").raise_for_status().json()
     assert len(copies) == 1 and copies[0]["items"] == edited["items"]
     assert copies[0]["manifest_version"] == edited["manifest_version"]
+    assert draft["exam_tag"] == edited["exam_tag"] and "学年度" in draft["exam_tag"]
+    assert "学年度" in copies[0]["exam_tag"]
 
     for subject in ("physics", "chemistry", "biology"):
         result = (
