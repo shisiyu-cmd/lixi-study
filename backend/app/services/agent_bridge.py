@@ -12,6 +12,7 @@ Architecture:
 from __future__ import annotations
 
 from collections import OrderedDict
+import asyncio
 import base64
 import hashlib
 import json
@@ -63,6 +64,45 @@ from app.services.runtime_logs import log_event, query_runtime_logs
 from app.services.variants import choice_identity, equal, stem_family
 
 EXECUTION_MODES = ("agent_first", "agent_only", "api_first")
+
+_JOB_SUBS_LOCK = Lock()
+_JOB_SUBSCRIBERS: dict[int, set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[int]]]] = {}
+
+
+def subscribe_agent_jobs(tenant_id: int, loop: asyncio.AbstractEventLoop) -> asyncio.Queue[int]:
+    q: asyncio.Queue[int] = asyncio.Queue(maxsize=32)
+    with _JOB_SUBS_LOCK:
+        _JOB_SUBSCRIBERS.setdefault(int(tenant_id), set()).add((loop, q))
+    return q
+
+
+def unsubscribe_agent_jobs(tenant_id: int, loop: asyncio.AbstractEventLoop, q: asyncio.Queue[int]) -> None:
+    with _JOB_SUBS_LOCK:
+        bucket = _JOB_SUBSCRIBERS.get(int(tenant_id))
+        if bucket:
+            bucket.discard((loop, q))
+            if not bucket:
+                _JOB_SUBSCRIBERS.pop(int(tenant_id), None)
+
+
+def notify_agent_jobs_changed(tenant_id: int) -> None:
+    """Wake up any live SSE subscribers watching Agent collaboration jobs for ``tenant_id``."""
+    with _JOB_SUBS_LOCK:
+        targets = list(_JOB_SUBSCRIBERS.get(int(tenant_id), ()))
+    for loop, q in targets:
+        try:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(_push_job_signal, q, int(tenant_id))
+        except Exception:
+            pass
+
+
+def _push_job_signal(q: asyncio.Queue[int], tid: int) -> None:
+    try:
+        if not q.full():
+            q.put_nowait(tid)
+    except Exception:
+        pass
 
 AGENT_CATALOG: tuple[dict[str, Any], ...] = (
     {
@@ -513,6 +553,7 @@ def enqueue_agent_job(
     if commit:
         db.commit()
         db.refresh(job)
+        notify_agent_jobs_changed(tenant.id)
     else:
         db.flush()
     return job
@@ -995,6 +1036,7 @@ def claim_agent_job(
     db.commit()
     db.expire(job)
     db.refresh(job)
+    notify_agent_jobs_changed(tenant.id)
     return job
 
 
@@ -1545,6 +1587,7 @@ def verify_and_apply_variant_job(
     job.completed_at = utcnow()
     db.commit()
     db.refresh(job)
+    notify_agent_jobs_changed(tenant.id)
     return {
         "job": serialize_job(job),
         "paper": summary(doc, "teacher"),
@@ -1679,6 +1722,7 @@ def approve_and_apply_variant_job(
     db.commit()
     db.refresh(doc)
     db.refresh(job)
+    notify_agent_jobs_changed(tenant.id)
     return {
         "job": serialize_job(job),
         "paper": summary(doc, "teacher"),
@@ -1946,6 +1990,7 @@ def verify_and_apply_grading_job(
     }
     job.completed_at = utcnow()
     db.commit()
+    notify_agent_jobs_changed(tenant.id)
     return {"job": serialize_job(job), "submission": job.result}
 
 
@@ -1994,6 +2039,7 @@ def verify_and_apply_distill_job(
     job.result = {"node_id": node.id, "code": node.code, "tenant_id": tenant.id, "updated": True}
     job.completed_at = utcnow()
     db.commit()
+    notify_agent_jobs_changed(tenant.id)
     return {"job": serialize_job(job), "card": job.result}
 
 
@@ -2049,6 +2095,7 @@ def verify_and_apply_review_hints_job(
     }
     job.completed_at = utcnow()
     db.commit()
+    notify_agent_jobs_changed(tenant.id)
     return {"job": serialize_job(job), "suggestions": suggestions}
 
 
@@ -2166,6 +2213,7 @@ def verify_and_apply_innovate_job(
     }
     job.completed_at = utcnow()
     db.commit()
+    notify_agent_jobs_changed(tenant.id)
     return {"job": serialize_job(job), **job.result}
 
 
@@ -2263,6 +2311,7 @@ def verify_and_apply_step_check_job(
     }
     job.completed_at = utcnow()
     db.commit()
+    notify_agent_jobs_changed(tenant.id)
     return {"job": serialize_job(job), "step_check": job.result}
 
 

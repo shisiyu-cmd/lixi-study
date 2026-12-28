@@ -1075,4 +1075,45 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ include_bank_check: includeBankCheck }),
     }),
+
+  checkSystemUpdate: (force = false) =>
+    request<{
+      ok: boolean
+      error: string
+      current_version: string
+      current_build_id: string
+      latest_version: string
+      latest_tag: string
+      has_update: boolean
+      release_name: string
+      release_notes: string
+      published_at: string | null
+      release_url: string
+      platform: string
+      runtime_mode: 'desktop' | 'web'
+      can_auto_install: boolean
+      asset_name: string | null
+      asset_size: number
+      asset_sha256_available: boolean
+      staged_update: {
+        build_id: string
+        version: string
+        created_at: string
+        is_rollback: boolean
+      } | null
+      rollback_available: boolean
+      previous_build: string
+      checked_at: string
+    }>(`/api/v1/system/update/check${force ? '?force=true' : ''}`),
+
+  rollbackSystemUpdate: () =>
+    request<{
+      ok: boolean
+      target_build: string
+      target_version: string
+      requires_relaunch: boolean
+      message: string
+    }>('/api/v1/system/update/rollback', {
+      method: 'POST',
+    }),
 }

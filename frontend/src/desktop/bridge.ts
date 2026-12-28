@@ -9,6 +9,7 @@ export interface DesktopCapabilities {
   registeredFileOpen: boolean
   presentationWindow: boolean
   windowMemory: boolean
+  inAppUpdater?: boolean
 }
 
 export interface HostShellInfo {
@@ -78,6 +79,7 @@ const DEFAULT_CAPS: DesktopCapabilities = {
   registeredFileOpen: false,
   presentationWindow: false,
   windowMemory: false,
+  inAppUpdater: false,
 }
 
 let shellInfo: HostShellInfo = {
@@ -132,6 +134,10 @@ export function postDesktopMessage(payload: Record<string, unknown>): boolean {
   } catch {
     return false
   }
+}
+
+export function requestRelaunchUpdated(): boolean {
+  return postDesktopMessage({ type: 'app.relaunch_updated' })
 }
 
 function emitExportHistory() {

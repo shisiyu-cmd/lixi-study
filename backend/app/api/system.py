@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from datetime import date
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.common import reserve_vision
@@ -30,6 +31,7 @@ from app.services.ai_providers import (
 from app.services.build_info import get_build_info
 from app.services.ocr_bridge import local_ocr_status
 from app.services.parser.vision_parser import test_vision_connection
+from app.services.updater import check_for_updates, rollback_desktop_update, stream_desktop_update
 
 router = APIRouter(prefix="/api/v1")
 
@@ -65,6 +67,53 @@ def school_entry(origin: str = Body(..., embed=True, max_length=253), ctx=Depend
 def system_build_info():
     """Return safe non-sensitive build/version/schema/question-bank metadata."""
     return get_build_info()
+
+
+@router.get("/system/update/check")
+def check_system_update(
+    request: Request,
+    force: bool = False,
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+):
+    """Check GitHub Releases for a newer desktop version (cached 5 min unless force=true)."""
+    tenant, _ = ctx
+    request.state.tenant_id = tenant.id
+    return check_for_updates(force=force, tenant_id=tenant.id)
+
+
+@router.post("/system/update/stream")
+def stream_system_update(
+    request: Request,
+    force_reinstall: bool = False,
+    ctx: tuple[Tenant, TenantMembership] = Depends(owner),
+):
+    """Stream desktop update progress (SSE): backup -> download -> SHA-256 -> extract -> verify -> stage."""
+    tenant, _ = ctx
+    request.state.tenant_id = tenant.id
+    return StreamingResponse(
+        stream_desktop_update(tenant_id=tenant.id, force_reinstall=force_reinstall),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/system/update/rollback")
+def rollback_system_update(
+    request: Request,
+    ctx: tuple[Tenant, TenantMembership] = Depends(owner),
+):
+    """Stage a safe rollback to ``previous_build`` (Windows desktop owner-only)."""
+    tenant, _ = ctx
+    request.state.tenant_id = tenant.id
+    try:
+        return rollback_desktop_update(tenant_id=tenant.id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(500, str(exc))
 
 
 @router.get("/system/ai-settings")

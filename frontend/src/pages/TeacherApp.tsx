@@ -21,6 +21,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AboutModal, type AboutModalTab, type BuildInfoData } from '../desktop/AboutModal'
+import { DesktopUpdaterCard } from '../desktop/DesktopUpdaterCard'
 import {
   clearExportHistory,
   closePresentationWindow,
@@ -163,6 +164,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
     open: false,
     tab: 'about',
   })
+  const [updateAvailableVersion, setUpdateAvailableVersion] = useState<string | null>(null)
   const [presentation, setPresentation] = useState<{
     open: boolean
     paperId: number | null
@@ -192,7 +194,18 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
     initDesktopBridge()
     api
       .getBuildInfo()
-      .then((info) => setBuildInfo(info))
+      .then((info) => {
+        setBuildInfo(info)
+        if (info.runtime_mode === 'desktop') {
+          api
+            .checkSystemUpdate(false)
+            .then((upd) => {
+              if (upd.ok && upd.has_update) setUpdateAvailableVersion(upd.latest_version)
+              else setUpdateAvailableVersion(null)
+            })
+            .catch(() => {})
+        }
+      })
       .catch(() => {})
     api
       .listTasks()
@@ -1426,6 +1439,10 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
               <Button variant="secondary" onClick={onSwitchToParentPreview}>
                 切换至家长端
               </Button>
+              <DesktopUpdaterCard
+                canInstall={admin}
+                onUpdateFound={(upd) => setUpdateAvailableVersion(upd.ok && upd.has_update ? upd.latest_version : null)}
+              />
               {admin && <AISettingsView />}
               <DataMaintenancePanel admin={admin} />
             </>
@@ -1434,7 +1451,8 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
 
         <StatusBar
           runtimeMode={buildInfo?.runtime_mode || (shell.connected ? 'desktop' : 'web')}
-          buildVersion={buildInfo?.product_version || '1.2.0'}
+          buildVersion={buildInfo?.product_version || '1.2.1'}
+          updateAvailableVersion={updateAvailableVersion}
           saveState={computedSaveState}
           saveDetail={computedSaveDetail}
           activeTasksCount={activeTasksCount}
@@ -1528,6 +1546,8 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
         initialTab={aboutState.tab}
         onClose={() => setAboutState((s) => ({ ...s, open: false }))}
         buildInfo={buildInfo}
+        canUpdate={admin}
+        onUpdateFound={(upd) => setUpdateAvailableVersion(upd.ok && upd.has_update ? upd.latest_version : null)}
       />
 
       <DesktopCloseGuardModal />

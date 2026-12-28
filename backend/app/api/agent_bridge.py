@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -35,6 +38,7 @@ from app.services.agent_bridge import (
     handle_mcp_jsonrpc,
     has_active_agent_route,
     list_visible_jobs,
+    notify_agent_jobs_changed,
     slot_snapshot,
     openai_function_tools_schema,
     openapi_plugin_spec,
@@ -42,6 +46,8 @@ from app.services.agent_bridge import (
     resolve_authorized_job_image,
     serialize_job,
     serialize_token,
+    subscribe_agent_jobs,
+    unsubscribe_agent_jobs,
     verify_and_apply_distill_job,
     verify_and_apply_grading_job,
     verify_and_apply_innovate_job,
@@ -50,7 +56,14 @@ from app.services.agent_bridge import (
     verify_and_apply_variant_job,
 )
 from app.services.ai_providers import resolve_provider_runtime
-from app.services.runtime_logs import clear_memory_logs, log_event, query_runtime_logs
+from app.services.runtime_logs import (
+    clear_memory_logs,
+    entry_matches_filters,
+    log_event,
+    query_runtime_logs,
+    subscribe_runtime_logs,
+    unsubscribe_runtime_logs,
+)
 from app.services.self_check import run_non_destructive_self_check
 
 router = APIRouter()
@@ -402,9 +415,70 @@ def create_workbench_job(
     db.add(job)
     db.commit()
     db.refresh(job)
+    notify_agent_jobs_changed(tenant.id)
     out = serialize_job(job)
     out["prompt"] = build_agent_prompt_for_job(job)
     return out
+
+
+@router.get("/api/v1/agent-bridge/jobs/stream")
+async def stream_workbench_jobs(
+    request: Request,
+    status: Literal["pending", "claimed", "completed", "cancelled", "all"] = "all",
+    limit: int = 12,
+    once: bool = False,
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    """Real-time SSE stream pushing Agent collaboration job updates for the current workspace."""
+    tenant, member = ctx
+    request.state.tenant_id = tenant.id
+    statuses = None if status == "all" else (status,)
+    cap = max(1, min(50, int(limit or 12)))
+
+    def _snapshot_payload() -> dict[str, Any]:
+        db.expire_all()
+        rows = list_visible_jobs(db, tenant, member, None, statuses=statuses, limit=cap, asc=False)
+        pending_n = sum(1 for j in rows if j.status in ("pending", "claimed"))
+        out = []
+        for j in rows:
+            item = serialize_job(j)
+            item["prompt"] = build_agent_prompt_for_job(j)
+            out.append(item)
+        db.rollback()
+        return {"jobs": out, "pending_count": pending_n}
+
+    async def _gen():
+        loop = asyncio.get_running_loop()
+        q = subscribe_agent_jobs(tenant.id, loop)
+        try:
+            snap = _snapshot_payload()
+            yield f"event: jobs\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n"
+            if once:
+                return
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    await asyncio.wait_for(q.get(), timeout=15.0)
+                    # Drain coalesced signals
+                    while not q.empty():
+                        try:
+                            q.get_nowait()
+                        except asyncio.QueueEmpty:
+                            break
+                    snap = _snapshot_payload()
+                    yield f"event: jobs\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            unsubscribe_agent_jobs(tenant.id, loop, q)
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/api/v1/agent-bridge/jobs/next")
@@ -503,6 +577,7 @@ def cancel_workbench_job(
                     sub.status = "cancelled_agent"
                     sub.ai_summary = "已取消外部 Agent 批改任务，原卷图片已保留，可重新派发或切换视觉 API 识别。"
         db.commit()
+        notify_agent_jobs_changed(tenant.id)
     return serialize_job(job)
 
 
@@ -677,6 +752,63 @@ def get_system_runtime_logs(
         limit=limit,
     )
     return {**snap, "can_clear": member.role == "owner"}
+
+
+@router.get("/api/v1/system/logs/stream")
+async def stream_system_runtime_logs(
+    request: Request,
+    level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO",
+    category: str | None = None,
+    q: str | None = None,
+    limit: int = 80,
+    once: bool = False,
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+):
+    """Real-time SSE stream of redacted, strictly tenant-isolated runtime diagnostics & error logs."""
+    tenant, member = ctx
+    request.state.tenant_id = tenant.id
+    include_system = member.role == "owner"
+
+    async def _gen():
+        loop = asyncio.get_running_loop()
+        queue = subscribe_runtime_logs(loop, maxsize=200)
+        try:
+            snap = query_runtime_logs(
+                tenant_id=tenant.id,
+                include_system=include_system,
+                min_level=level,
+                category=category,
+                query=q,
+                limit=limit,
+            )
+            payload = {**snap, "can_clear": member.role == "owner"}
+            yield f"event: snapshot\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            if once:
+                return
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    entry = await asyncio.wait_for(queue.get(), timeout=20.0)
+                    if entry_matches_filters(
+                        entry,
+                        tenant_id=tenant.id,
+                        include_system=include_system,
+                        min_level=level,
+                        category=category,
+                        query=q,
+                    ):
+                        yield f"event: log\ndata: {json.dumps(entry, ensure_ascii=False)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            unsubscribe_runtime_logs(loop, queue)
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.delete("/api/v1/system/logs")

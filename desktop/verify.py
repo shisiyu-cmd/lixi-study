@@ -282,11 +282,15 @@ def check_http(client: httpx.Client, token: str, folder: Path, service_ready_ms:
                 else:
                     os.environ["LIXI_DESKTOP_HOME"] = old_home
 
-    # Verify desktop UI self-check & redacted runtime logs endpoints + on-disk JSONL hygiene
+    # Verify desktop UI self-check & redacted runtime logs endpoints + live SSE streams + on-disk JSONL hygiene
     ui_sc = client.post("/api/v1/system/self-check", json={"include_bank_check": True}).raise_for_status().json()
     assert ui_sc["ok"] is True
     ui_logs = client.get("/api/v1/system/logs?level=INFO&limit=30").raise_for_status().json()
     assert ui_logs["returned"] >= 1
+    sse_logs = client.get("/api/v1/system/logs/stream?level=INFO&once=true").raise_for_status()
+    assert "text/event-stream" in sse_logs.headers.get("content-type", "") and "event: snapshot" in sse_logs.text
+    sse_jobs = client.get("/api/v1/agent-bridge/jobs/stream?status=all&once=true").raise_for_status()
+    assert "text/event-stream" in sse_jobs.headers.get("content-type", "") and "event: jobs" in sse_jobs.text
     log_jsonl = profile / "logs" / "lixi-runtime.jsonl"
     assert log_jsonl.is_file(), "Desktop runtime JSONL log should be written under profile/logs"
     assert issued["token"] not in log_jsonl.read_text(encoding="utf-8")

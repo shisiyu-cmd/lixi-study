@@ -12,6 +12,7 @@ Design goals:
 
 from __future__ import annotations
 
+import asyncio
 from collections import deque
 from datetime import datetime, timezone
 import json
@@ -28,6 +29,7 @@ _MAX_LOG_BACKUPS = 3
 _LOCK = Lock()
 _RING: deque[dict[str, Any]] = deque(maxlen=_RING_MAX)
 _SEQ = 0
+_SUBSCRIBERS: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = set()
 
 _LEVEL_RANK = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
 
@@ -143,7 +145,77 @@ def log_event(
         }
         _RING.append(entry)
         _append_jsonl_rotating_locked(_resolve_log_path(), json.dumps(entry, ensure_ascii=False))
+        subs_snapshot = list(_SUBSCRIBERS)
+    for loop, queue in subs_snapshot:
+        try:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(_enqueue_nonblocking, queue, dict(entry))
+        except Exception:
+            pass
     return entry
+
+
+def _enqueue_nonblocking(queue: asyncio.Queue[dict[str, Any]], item: dict[str, Any]) -> None:
+    try:
+        if queue.full():
+            try:
+                queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        queue.put_nowait(item)
+    except Exception:
+        pass
+
+
+def subscribe_runtime_logs(loop: asyncio.AbstractEventLoop, maxsize: int = 200) -> asyncio.Queue[dict[str, Any]]:
+    """Register an async queue to receive newly recorded redacted runtime log entries in real time."""
+    q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=maxsize)
+    with _LOCK:
+        _SUBSCRIBERS.add((loop, q))
+    return q
+
+
+def unsubscribe_runtime_logs(loop: asyncio.AbstractEventLoop, q: asyncio.Queue[dict[str, Any]]) -> None:
+    with _LOCK:
+        _SUBSCRIBERS.discard((loop, q))
+
+
+def entry_matches_filters(
+    row: dict[str, Any],
+    *,
+    tenant_id: int,
+    include_system: bool = True,
+    min_level: str = "INFO",
+    category: str | None = None,
+    query: str | None = None,
+) -> bool:
+    """Apply identical strict tenant isolation and level/category/query filters for REST & live SSE."""
+    row_tid = row.get("tenant_id")
+    if row_tid is not None:
+        if int(row_tid) != int(tenant_id):
+            return False
+    elif not include_system:
+        return False
+
+    lvl_key = str(min_level or "INFO").upper()
+    min_rank = _LEVEL_RANK.get(lvl_key, 20)
+    row_lvl = str(row.get("level") or "INFO").upper()
+    if _LEVEL_RANK.get(row_lvl, 20) < min_rank:
+        return False
+
+    cat_filter = (category or "").strip().lower()
+    row_cat = str(row.get("category") or "system")
+    if cat_filter and cat_filter != "all" and row_cat.lower() != cat_filter:
+        return False
+
+    q_low = (query or "").strip().lower()
+    if q_low:
+        hay = " ".join(
+            str(row.get(k) or "") for k in ("event", "message", "detail", "path", "category", "request_id")
+        ).lower()
+        if q_low not in hay:
+            return False
+    return True
 
 
 def _hydrate_from_disk_if_empty_locked() -> None:

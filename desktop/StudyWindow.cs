@@ -39,6 +39,7 @@ internal sealed class StudyWindow : Form
     private bool closing;
     private bool failed;
     private bool restartRequested;
+    private bool relaunchUpdatedRequested;
 
     public StudyWindow(LocalService service)
     {
@@ -149,6 +150,7 @@ internal sealed class StudyWindow : Form
     }
 
     public bool RestartRequested { get { return restartRequested; } }
+    public bool RelaunchUpdatedRequested { get { return relaunchUpdatedRequested; } }
 
     protected override void OnFormClosing(FormClosingEventArgs args)
     {
@@ -317,7 +319,8 @@ internal sealed class StudyWindow : Form
                             { "downloadEvents", true },
                             { "registeredFileOpen", true },
                             { "presentationWindow", true },
-                            { "windowMemory", true }
+                            { "windowMemory", true },
+                            { "inAppUpdater", true }
                         }
                     }
                 });
@@ -369,6 +372,11 @@ internal sealed class StudyWindow : Form
 
             case "service.restart":
                 restartRequested = true;
+                Close();
+                break;
+
+            case "app.relaunch_updated":
+                relaunchUpdatedRequested = true;
                 Close();
                 break;
         }

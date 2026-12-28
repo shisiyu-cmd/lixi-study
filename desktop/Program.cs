@@ -1,9 +1,12 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("理析学情")]
@@ -34,6 +37,7 @@ internal static class Program
         using (var hash = SHA256.Create())
             id = BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(home.ToUpperInvariant())));
         bool first;
+        string relaunchExe = null;
         using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\LixiStudy." + id, out first))
         {
             if (!first) { signal.Set(); return; }
@@ -55,8 +59,52 @@ internal static class Program
                 activation.Start();
                 Application.Run(window);
                 activation.Dispose();
+                if (window.RelaunchUpdatedRequested)
+                {
+                    relaunchExe = ConsumeValidatedRelaunchExe(home);
+                    break;
+                }
                 if (!window.RestartRequested) break;
             }
+        }
+        if (!String.IsNullOrEmpty(relaunchExe))
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(relaunchExe)
+                {
+                    WorkingDirectory = Path.GetDirectoryName(relaunchExe),
+                    UseShellExecute = false
+                });
+            }
+            catch { }
+        }
+    }
+
+    private static string ConsumeValidatedRelaunchExe(string home)
+    {
+        try
+        {
+            string pendingPath = Path.Combine(home, "pending-relaunch.json");
+            if (!File.Exists(pendingPath)) return null;
+            string raw = File.ReadAllText(pendingPath, Encoding.UTF8);
+            try { File.Delete(pendingPath); } catch { }
+            var json = new JavaScriptSerializer();
+            var data = json.DeserializeObject(raw) as Dictionary<string, object>;
+            if (data == null || !data.ContainsKey("exe") || data["exe"] == null) return null;
+            string candidate = Path.GetFullPath(Convert.ToString(data["exe"]));
+            string programsRoot = Path.GetFullPath(
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "LixiStudy")
+            ).TrimEnd('\\') + "\\";
+            if (!candidate.StartsWith(programsRoot, StringComparison.OrdinalIgnoreCase)) return null;
+            if (!String.Equals(Path.GetFileName(candidate), "理析学情.exe", StringComparison.OrdinalIgnoreCase)) return null;
+            string parentDir = Path.GetFileName(Path.GetDirectoryName(candidate));
+            if (String.IsNullOrEmpty(parentDir) || !parentDir.StartsWith("build-", StringComparison.OrdinalIgnoreCase)) return null;
+            return File.Exists(candidate) ? candidate : null;
+        }
+        catch
+        {
+            return null;
         }
     }
 }

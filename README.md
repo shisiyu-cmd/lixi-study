@@ -1,10 +1,19 @@
-# 理析学情（LixiStudy · v1.2.0）
+# 理析学情（LixiStudy · v1.2.1）
 
 面向个人家教和学校班级的初高中数理化生全功能三端学情诊断、教材知识图谱、智能出卷与 Windows/macOS 桌面工作台。后端采用 FastAPI + SQLAlchemy（单机 SQLite 与生产级 PostgreSQL 16/pgvector + Redis 编排），前端采用 React + TypeScript + Vite + Tailwind，并同步提供 Windows WebView2 / macOS WKWebView 原生桌面端、手机端移动伴侣体验与微信小程序端。
 
 > **源码可用许可与隐私说明**：本项目原创源码、人教版 252 节点知识库、全部原创母题/创新题与矢量配图引擎采用 [LixiStudy Non-Commercial + NO CLAUDE License (NC-NO-CLAUDE-1.0)](./LICENSE)（基于 `MIT + NO CLAUDE / No Capture License` 改写，**源码可用、禁止一切未经书面授权的商业用途，并明确禁止 Anthropic / Claude 及相关爬虫/模型抓取、训练、蒸馏或评测**）。仓库**不包含**任何 API Key、`.env`、学生档案、原卷图片或真实数据库；首次运行请复制 `backend/.env.example` 为 `backend/.env` 后在本机填写所需配置。
 >
 > **第三方公开题包许可与免责声明**：仓库 `backend/app/seeds/open_bank/` 内随附了 11 份整理后的公开外部题包（共 107,012 题，用于「网络题库」开箱检索；正式组卷与换题默认不自动抽入，教师可在工作台显式开启「联动本地题包」按需引入并标示「待核对」，含未核对外部题的答卷交卷后强制进入教师待复核队列），各题包仍**沿用各自上游原始许可协议**（如 `C-MHChem` 为 MIT、`GAOKAO-Bench`/`GAOKAO-MM` 为 Apache-2.0、`CMID`/`ARC-ZH` 为 CC BY-SA 4.0）；其中整理自公开数据集 `zhenliuu/k12-multidisciplinary` 的 `K12-*` 题包上游未明确商用授权，仅作非商用教学研究与本地备课参考。商业再分发前请务必自行核实上游权利归属；如涉及版权异议请提交 Issue，我们将及时核查并移除对应数据。完整来源、版本与校验和见 [backend/app/seeds/open_bank/SOURCES.md](./backend/app/seeds/open_bank/SOURCES.md)。
+
+## v1.2.1 更新（桌面端流式更新、双向 MCP 与实时脱敏日志）
+
+[下载 Windows x64 或 macOS Apple Silicon 版](https://github.com/shisiyu-cmd/lixi-study/releases/tag/v1.2.1)。已安装本版后，后续更新可直接在应用内「账号与设置 / 关于理析学情」点击**流式下载并安装**（自动备份旧库、SHA-256 强制校验、并排安装保留回滚与一键重启）。
+
+- **桌面端在线流式更新与回滚**：仅允许官方 GitHub Release HTTPS 源；流式推送 7 阶段实时进度（版本核验 → SQLite 在线快照备份 → 分片流式下载与速率显示 → 强制 SHA-256 校验 → 防 Zip-Slip 并排解压 → 新版自带运行时隔离自检 → 切换入口），支持未保存草稿保护下的一键重启切换与随时回退上一版本。
+- **实时 SSE 日志与 Agent 协作队列流**：新增内存发布/订阅与脱敏轮转 JSONL 日志（上限 6 MB 自动回滚，落盘前强制脱敏令牌/API Key/JWT），设置页支持实时滚屏、按级别/分类/关键词过滤、一键只读自检与复制诊断摘要；Agent 协作队列变更即时推送。
+- **双向 24 工具 MCP 接入**：新增 `lixi_list_drafts`、`lixi_list_submissions`、`lixi_get_submission_detail`、`lixi_grade_preview`（无副作用理科判分引擎试判）、`lixi_run_self_check`、`lixi_tail_logs` 与桌面端 `desktop-runtime.json` 端口自动发现；同步补齐 `agent-bridge/cli.py` 对应命令。
+- **两轮陌生素材盲测加固与协议升级**：加固 OMR 读卡、桌面拍照版面切分、数理化生判断引擎与母题干扰项去重；Windows/macOS 打包自动清理旧构建并随包附带新 `LICENSE`（`NC-NO-CLAUDE-1.0`，禁止商用 + No Claude / No Capture）。
 
 ## v1.2.0 从组卷到派发
 

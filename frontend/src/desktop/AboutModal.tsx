@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { SponsorMilkTeaContent } from '../components/SponsorMilkTeaModal'
 import { Button, Modal, SegmentedControl } from '../components/ui'
+import { DesktopUpdaterCard, type UpdateCheckInfo } from './DesktopUpdaterCard'
 
 export interface BuildInfoData {
   product_name: string
@@ -44,9 +45,11 @@ interface Props {
   initialTab?: AboutModalTab
   onClose: () => void
   buildInfo: BuildInfoData | null
+  canUpdate?: boolean
+  onUpdateFound?: (info: UpdateCheckInfo) => void
 }
 
-export function AboutModal({ open, initialTab = 'about', onClose, buildInfo }: Props) {
+export function AboutModal({ open, initialTab = 'about', onClose, buildInfo, canUpdate = true, onUpdateFound }: Props) {
   const [tab, setTab] = useState<AboutModalTab>(initialTab)
 
   useEffect(() => {
@@ -113,6 +116,7 @@ export function AboutModal({ open, initialTab = 'about', onClose, buildInfo }: P
                 </span>
               </div>
             </div>
+            <DesktopUpdaterCard compact canInstall={canUpdate} onUpdateFound={onUpdateFound} />
             <p className="text-xs text-slate-500 leading-5">
               本地数据优先存储于本机受控目录。外联多模态视觉识别或 AI 命题仅在您主动发起时调用所选供应商。
             </p>

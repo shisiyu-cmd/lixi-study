@@ -102,6 +102,8 @@ def _classify_request_category(path: str) -> str:
         return "knowledge"
     if "/auth/" in path:
         return "auth"
+    if "/system/update" in path:
+        return "updater"
     if "/system/" in path or "/maintenance" in path:
         return "system"
     return "http"

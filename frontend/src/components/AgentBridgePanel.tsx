@@ -17,8 +17,9 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../lib/api'
+import { streamSSE } from '../lib/sse'
 import { SUBJECT_META, type SubjectType } from '../types'
 import { Button, Card, Input, Pressable, Select, Switch } from './ui'
 
@@ -46,6 +47,7 @@ const LOG_CATEGORY_OPTIONS: { value: string; label: string }[] = [
   { value: 'omr', label: 'OMR 读卡' },
   { value: 'paper', label: '组卷与草稿' },
   { value: 'self_check', label: '系统自检' },
+  { value: 'updater', label: '桌面流式更新' },
   { value: 'auth', label: '登录与权限' },
   { value: 'desktop', label: '桌面服务' },
   { value: 'http', label: 'HTTP 接口' },
@@ -99,6 +101,11 @@ export function AgentBridgePanel({
   const [expandedLogIds, setExpandedLogIds] = useState<Record<number, boolean>>({})
   const [selfCheck, setSelfCheck] = useState<SelfCheckReport | null>(null)
   const [checkingSelf, setCheckingSelf] = useState(false)
+  const [liveStreamEnabled, setLiveStreamEnabled] = useState(true)
+  const [logStreamConnected, setLogStreamConnected] = useState(false)
+  const [jobStreamConnected, setJobStreamConnected] = useState(false)
+  const logQueryCommittedRef = useRef('')
+  const [committedLogQuery, setCommittedLogQuery] = useState('')
 
   const loadLogs = async (
     opts?: {
@@ -207,6 +214,126 @@ export function AgentBridgePanel({
   useEffect(() => {
     void loadAll()
   }, [])
+
+  // Real-time SSE stream for runtime diagnostics logs (auto-reconnects when filters change)
+  useEffect(() => {
+    if (!liveStreamEnabled) {
+      setLogStreamConnected(false)
+      return
+    }
+    const ctrl = new AbortController()
+    let alive = true
+    const qs = new URLSearchParams()
+    qs.set('level', logLevel)
+    if (logCategory && logCategory !== 'all') qs.set('category', logCategory)
+    if (committedLogQuery.trim()) qs.set('q', committedLogQuery.trim())
+    qs.set('limit', '80')
+
+    void streamSSE(`/api/v1/system/logs/stream?${qs.toString()}`, {
+      signal: ctrl.signal,
+      onOpen: () => {
+        if (alive) setLogStreamConnected(true)
+      },
+      onEvent: (eventName, data) => {
+        if (!alive || !data || typeof data !== 'object') return
+        if (eventName === 'snapshot') {
+          setLogsData(data as SystemLogsResponse)
+        } else if (eventName === 'log') {
+          const entry = data as SystemLogsResponse['items'][number]
+          setLogsData((prev) => {
+            if (!prev) {
+              return {
+                items: [entry],
+                returned: 1,
+                error_count: entry.level === 'ERROR' || entry.level === 'CRITICAL' ? 1 : 0,
+                warning_count: entry.level === 'WARNING' ? 1 : 0,
+                last_error:
+                  entry.level === 'ERROR' || entry.level === 'CRITICAL'
+                    ? {
+                        id: entry.id,
+                        ts: entry.ts,
+                        category: entry.category,
+                        event: entry.event,
+                        message: entry.message,
+                        path: entry.path,
+                      }
+                    : null,
+                categories: [entry.category],
+                log_file: '',
+                can_clear: false,
+              }
+            }
+            if (prev.items.some((r) => r.id === entry.id)) return prev
+            const nextItems = [entry, ...prev.items].slice(0, 80)
+            const isErr = entry.level === 'ERROR' || entry.level === 'CRITICAL'
+            const isWarn = entry.level === 'WARNING'
+            return {
+              ...prev,
+              items: nextItems,
+              returned: nextItems.length,
+              error_count: prev.error_count + (isErr ? 1 : 0),
+              warning_count: prev.warning_count + (isWarn ? 1 : 0),
+              last_error: isErr
+                ? {
+                    id: entry.id,
+                    ts: entry.ts,
+                    category: entry.category,
+                    event: entry.event,
+                    message: entry.message,
+                    path: entry.path,
+                  }
+                : prev.last_error,
+            }
+          })
+        }
+      },
+    })
+      .catch(() => {
+        // Closed or aborted cleanly
+      })
+      .finally(() => {
+        if (alive) setLogStreamConnected(false)
+      })
+
+    return () => {
+      alive = false
+      ctrl.abort()
+    }
+  }, [liveStreamEnabled, logLevel, logCategory, committedLogQuery])
+
+  // Real-time SSE stream for Agent collaboration jobs queue
+  useEffect(() => {
+    if (!liveStreamEnabled) {
+      setJobStreamConnected(false)
+      return
+    }
+    const ctrl = new AbortController()
+    let alive = true
+    void streamSSE('/api/v1/agent-bridge/jobs/stream?status=all&limit=12', {
+      signal: ctrl.signal,
+      onOpen: () => {
+        if (alive) setJobStreamConnected(true)
+      },
+      onEvent: (eventName, data) => {
+        if (!alive || eventName !== 'jobs' || !data || typeof data !== 'object') return
+        const payload = data as { jobs?: BridgeJob[] }
+        if (Array.isArray(payload.jobs)) {
+          setJobs(payload.jobs)
+        }
+      },
+    })
+      .catch(() => {
+        // Closed or aborted cleanly
+      })
+      .finally(() => {
+        if (alive) setJobStreamConnected(false)
+      })
+
+    return () => {
+      alive = false
+      ctrl.abort()
+    }
+  }, [liveStreamEnabled])
 
   const copyText = async (key: string, text: string) => {
     try {
@@ -902,11 +1029,19 @@ export function AgentBridgePanel({
       {/* 5. Recent Collaboration Jobs */}
       {jobs.length > 0 && (
         <div className="space-y-2 rounded-2xl bg-white border border-slate-200/90 p-4">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-800">
-              最近 Agent 协作任务（待处理 {pendingJobs.length} 条）
-            </span>
-            <span className="text-[11px] text-slate-500">工作台派发后会自动同步验算结果</span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-800">
+                最近 Agent 协作任务（待处理 {pendingJobs.length} 条）
+              </span>
+              {jobStreamConnected && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 text-[10px] font-medium">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  实时推送
+                </span>
+              )}
+            </div>
+            <span className="text-[11px] text-slate-500">工作台派发与 Agent 回写实时同步</span>
           </div>
           <div className="space-y-1.5">
             {jobs.slice(0, 5).map((j) => (
@@ -1005,6 +1140,29 @@ export function AgentBridgePanel({
                 >
                   告警 {logsData?.warning_count ?? 0}
                 </span>
+                <button
+                  type="button"
+                  onClick={() => setLiveStreamEnabled((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold border transition-colors ${
+                    liveStreamEnabled && logStreamConnected
+                      ? 'bg-teal-50 text-teal-800 border-teal-200'
+                      : liveStreamEnabled
+                        ? 'bg-sky-50 text-sky-800 border-sky-200'
+                        : 'bg-slate-100 text-slate-500 border-slate-200'
+                  }`}
+                  title="开启或暂停 SSE 实时日志与任务推送流"
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      liveStreamEnabled && logStreamConnected
+                        ? 'bg-emerald-500 animate-pulse'
+                        : liveStreamEnabled
+                          ? 'bg-sky-500'
+                          : 'bg-slate-400'
+                    }`}
+                  />
+                  {liveStreamEnabled ? (logStreamConnected ? '实时流已连接' : '连接实时流…') : '实时流已暂停'}
+                </button>
               </div>
               <p className="text-[11px] text-slate-500 mt-0.5">
                 自动记录 HTTP 异常、MCP 工具调用与系统告警，令牌/API Key/密码落盘前强制脱敏；外部 Agent 也可通过{' '}
@@ -1135,12 +1293,25 @@ export function AgentBridgePanel({
               value={logQuery}
               onChange={(e) => setLogQuery(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') void loadLogs({ q: logQuery })
+                if (e.key === 'Enter') {
+                  logQueryCommittedRef.current = logQuery
+                  setCommittedLogQuery(logQuery)
+                  void loadLogs({ q: logQuery })
+                }
               }}
               placeholder="搜报错、接口路径或 request_id…"
               className="w-full text-xs"
             />
-            <Button variant="glass" size="sm" type="button" onClick={() => void loadLogs({ q: logQuery })}>
+            <Button
+              variant="glass"
+              size="sm"
+              type="button"
+              onClick={() => {
+                logQueryCommittedRef.current = logQuery
+                setCommittedLogQuery(logQuery)
+                void loadLogs({ q: logQuery })
+              }}
+            >
               检索
             </Button>
           </div>

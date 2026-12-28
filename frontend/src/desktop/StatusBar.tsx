@@ -5,6 +5,7 @@ export type SaveIndicatorState = 'saved' | 'dirty' | 'saving' | 'error'
 interface Props {
   runtimeMode: 'desktop' | 'web'
   buildVersion: string
+  updateAvailableVersion?: string | null
   saveState: SaveIndicatorState
   saveDetail: string
   activeTasksCount: number
@@ -20,6 +21,7 @@ interface Props {
 export function StatusBar({
   runtimeMode,
   buildVersion,
+  updateAvailableVersion,
   saveState,
   saveDetail,
   activeTasksCount,
@@ -103,11 +105,24 @@ export function StatusBar({
         <button
           type="button"
           onClick={onOpenAbout}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full hover:bg-slate-100 text-slate-400 hover:text-slate-800 transition-colors font-mono text-[11px]"
-          title="查看版本与构建信息"
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full transition-colors font-mono text-[11px] ${
+            updateAvailableVersion
+              ? 'bg-teal-50 text-teal-800 border border-teal-200 hover:bg-teal-100'
+              : 'hover:bg-slate-100 text-slate-400 hover:text-slate-800'
+          }`}
+          title={
+            updateAvailableVersion
+              ? `发现新版本 v${updateAvailableVersion}，点击流式更新`
+              : '查看版本、检查流式更新与构建信息'
+          }
         >
-          <Info className="w-3 h-3" />
+          {updateAvailableVersion ? (
+            <span className="w-1.5 h-1.5 rounded-full bg-teal-600 animate-pulse" />
+          ) : (
+            <Info className="w-3 h-3" />
+          )}
           v{buildVersion}
+          {updateAvailableVersion ? <span className="font-sans font-semibold text-[10px]">· 可更新</span> : null}
         </button>
       </div>
     </footer>
