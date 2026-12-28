@@ -322,6 +322,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if 200 <= status < 300:
         sys.stdout.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        if isinstance(data, dict):
+            if data.get("error"):
+                return 1
+            res_obj = data.get("result")
+            if isinstance(res_obj, dict) and res_obj.get("isError") is True:
+                return 1
         return 0
     sys.stderr.write(json.dumps({"status": status, "error": data}, ensure_ascii=False, indent=2) + "\n")
     return 1

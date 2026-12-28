@@ -65,5 +65,11 @@ $newState = @{
 } | ConvertTo-Json -Depth 4
 [IO.File]::WriteAllText($stateFile, $newState, [Text.Encoding]::UTF8)
 
+$currentLink = Join-Path $programs "current"
+if (Test-Path -LiteralPath $currentLink) {
+    try { [IO.Directory]::Delete($currentLink, $false) } catch { cmd /c rmdir "$currentLink" | Out-Null }
+}
+New-Item -ItemType Junction -Path $currentLink -Target $targetDir | Out-Null
+
 Write-Output "已回退桌面与开始菜单入口至：$exe"
 Write-Output "提示：如新版本曾进行数据库结构升级，可在 %LOCALAPPDATA%\LixiStudy\backups\ 中找到升级前自动快照。"

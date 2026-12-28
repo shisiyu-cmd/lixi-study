@@ -21,6 +21,11 @@
 | **Claude Code / Desktop** | MCP (stdio) + MCP Apps | `mcp_server.py` |
 
 ## 文件说明
-- `mcp_server.py`：零依赖 Python 标准库 MCP stdio 桥接器，转发所有 MCP 协议请求到本地 `/mcp`。
-- `cli.py`：零依赖 JSON CLI（`heartbeat` / `jobs` / `claim` / `submit` / `tools-schema` / `openapi` / `mcp-call`），方便脚本与 Harness 调用。
+- `mcp_server.py`：零依赖 Python 标准库 MCP stdio 桥接器，转发所有 24 个双向 MCP 协议工具到本地 `/mcp`（自动发现运行中的桌面版端口）。
+- `cli.py`：零依赖 JSON CLI（`heartbeat` / `jobs` / `claim` / `submit` / `self-check` / `logs` / `grade-preview` / `drafts` / `submissions` / `mcp-call`），遇到 HTTP、JSON-RPC 或工具级 `isError` 时均返回非零退出码。
+- `worker.py`：零依赖常驻自动接单消费进程（自动维持心跳在线状态、轮询待办队列、原子认领、受控拉图至临时目录、调用本机 Agent CLI 或自定义处理器、提交本地验算回写并自动清理临时图片）。示例：
+  ```powershell
+  python agent-bridge/worker.py --url auto --token <你的_lxag_令牌> --runner codex
+  python agent-bridge/worker.py --url auto --token <你的_lxag_令牌> --exec "python my_handler.py" --once
+  ```
 - `skills/lixi-studio/SKILL.md`：跨 Agent 通用教学与验算规范，保证变式题通过本地 SymPy/互异/去重核验、拍卷批改严格进入 `review_needed` 待复核队列。

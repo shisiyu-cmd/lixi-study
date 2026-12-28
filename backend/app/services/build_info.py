@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 PRODUCT_NAME = "理析学情"
-PRODUCT_VERSION = "1.2.1"
+PRODUCT_VERSION = "1.2.2"
 SCHEMA_VERSION = 8
 COMPATIBLE_APP_MIN = "1.1.0"
 

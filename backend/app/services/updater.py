@@ -377,6 +377,37 @@ def safe_extract_zip(zip_path: Path, dest_dir: Path, *, progress_cb=None) -> int
     return extracted_files
 
 
+def repoint_current_junction(programs_dir: Path, target_dir: Path) -> Path:
+    """Atomically point ``<programs_dir>/current`` to ``target_dir`` so Agent configs survive upgrades/pruning."""
+    link = programs_dir / "current"
+    if link.exists() or link.is_symlink():
+        if sys.platform == "win32":
+            # Removing a directory junction via os.rmdir removes ONLY the junction link, never target files.
+            try:
+                os.rmdir(link)
+            except OSError:
+                subprocess.run(
+                    ["cmd", "/c", "rmdir", str(link)],
+                    capture_output=True,
+                    check=False,
+                    timeout=15,
+                )
+        else:
+            link.unlink()
+    if sys.platform == "win32":
+        res = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target_dir)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"创建稳定入口目录联接失败：{(res.stderr or res.stdout).strip()[:200]}")
+    else:
+        link.symlink_to(target_dir, target_is_directory=True)
+    return link
+
+
 def _update_windows_shortcuts_and_state(
     *,
     programs_dir: Path,
@@ -480,6 +511,7 @@ if (Test-Path -LiteralPath $uninstallScript) {
         "backup_dir": str(backup_dir) if backup_dir else "",
     }
     state_file.write_text(json.dumps(new_state, ensure_ascii=False, indent=2), encoding="utf-8")
+    repoint_current_junction(programs_dir, new_dir)
 
     # Auto-prune older build-* directories while preserving new_build, previous_build, AND currently running build
     keep = {new_build_id}

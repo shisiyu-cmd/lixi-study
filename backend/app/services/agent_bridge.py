@@ -28,7 +28,7 @@ from threading import Lock
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import and_, or_, update
+from sqlalchemy import and_, event, or_, update
 from sqlalchemy.orm import Session
 
 from app.api.deps import SUBJECTS, allowed, check_subject
@@ -103,6 +103,21 @@ def _push_job_signal(q: asyncio.Queue[int], tid: int) -> None:
             q.put_nowait(tid)
     except Exception:
         pass
+
+
+def _on_session_after_commit(session: Session) -> None:
+    pending = session.info.pop("_pending_job_notify_tenants", None)
+    if pending:
+        for tid in list(pending):
+            notify_agent_jobs_changed(int(tid))
+
+
+def _on_session_after_rollback(session: Session) -> None:
+    session.info.pop("_pending_job_notify_tenants", None)
+
+
+event.listen(Session, "after_commit", _on_session_after_commit)
+event.listen(Session, "after_rollback", _on_session_after_rollback)
 
 AGENT_CATALOG: tuple[dict[str, Any], ...] = (
     {
@@ -556,6 +571,8 @@ def enqueue_agent_job(
         notify_agent_jobs_changed(tenant.id)
     else:
         db.flush()
+        # Notify SSE subscribers ONLY when the enclosing transaction commits cleanly (never on rollback).
+        db.info.setdefault("_pending_job_notify_tenants", set()).add(int(tenant.id))
     return job
 
 
@@ -586,6 +603,23 @@ def serialize_token(row: AgentToken) -> dict[str, Any]:
     }
 
 
+def _sanitize_job_payload_for_external(raw_payload: dict[str, Any] | None, job_type: str) -> dict[str, Any]:
+    """Strip host absolute paths from serialized job payloads; Agents should fetch images via lixi_get_job_image."""
+    p = dict(raw_payload or {})
+    local_list = p.pop("local_image_paths", None)
+    local_one = p.pop("local_image_path", None)
+    if job_type in ("grade_submission", "step_check"):
+        raw_imgs = p.get("raw_images") or []
+        if job_type == "grade_submission":
+            img_count = len(raw_imgs) if raw_imgs else (len(local_list) if isinstance(local_list, list) else 0)
+        else:
+            img_count = 1 if (p.get("step_image_url") or local_one) else 0
+        p["image_count"] = img_count
+        p["image_indices"] = list(range(img_count))
+        p["image_access_tool"] = "lixi_get_job_image"
+    return p
+
+
 def serialize_job(row: AgentJob) -> dict[str, Any]:
     return {
         "id": row.id,
@@ -600,7 +634,7 @@ def serialize_job(row: AgentJob) -> dict[str, Any]:
         "resource_id": row.resource_id,
         "slot_index": row.slot_index,
         "expected_revision": row.expected_revision,
-        "payload": row.payload or {},
+        "payload": _sanitize_job_payload_for_external(row.payload, row.job_type),
         "result": row.result,
         "validation_error": row.validation_error or "",
         "created_at": row.created_at.isoformat() if row.created_at else None,
@@ -1118,15 +1152,35 @@ def _resolve_agent_bridge_script(filename: str) -> str:
     return str(candidates[0])
 
 
+def _resolve_stable_desktop_bridge_paths(filename: str) -> tuple[str, str]:
+    """Prefer upgrade-safe ``Programs/LixiStudy/current/...`` paths on Windows desktop so pruning old builds never breaks Agent configs."""
+    import os
+
+    if os.environ.get("LIXI_DESKTOP_MODE") == "1" and sys.platform == "win32":
+        prog_override = (os.environ.get("LIXI_PROGRAMS_DIR") or "").strip()
+        if prog_override:
+            programs_dir = Path(prog_override)
+        else:
+            local_app = (os.environ.get("LOCALAPPDATA") or "").strip()
+            programs_dir = Path(local_app) / "Programs" / "LixiStudy" if local_app else None
+        if programs_dir is not None:
+            cur_dir = programs_dir / "current"
+            cur_py = cur_dir / "runtime" / "python.exe"
+            cur_script = cur_dir / "agent-bridge" / filename
+            if cur_py.is_file() and cur_script.is_file():
+                return str(cur_py), str(cur_script)
+    return sys.executable or "python", _resolve_agent_bridge_script(filename)
+
+
 def build_agent_setup_snippets(base_url: str, token_placeholder: str = "<你的_LIXI_AGENT_TOKEN>") -> dict[str, Any]:
-    """Generate ready-to-paste config snippets with absolute interpreter & script paths."""
+    """Generate ready-to-paste config snippets with stable upgrade-safe interpreter & script paths."""
     import os
 
     clean_base = (base_url or "http://127.0.0.1:8000").rstrip("/")
     stdio_base = "auto" if os.environ.get("LIXI_DESKTOP_MODE") == "1" else clean_base
-    py_cmd = sys.executable or "python"
-    mcp_path = _resolve_agent_bridge_script("mcp_server.py")
-    cli_path = _resolve_agent_bridge_script("cli.py")
+    py_cmd, mcp_path = _resolve_stable_desktop_bridge_paths("mcp_server.py")
+    _, cli_path = _resolve_stable_desktop_bridge_paths("cli.py")
+    _, worker_path = _resolve_stable_desktop_bridge_paths("worker.py")
     return {
         "antigravity": {
             "title": "Antigravity 插件 / MCP 配置",
@@ -1197,13 +1251,14 @@ def build_agent_setup_snippets(base_url: str, token_placeholder: str = "<你的_
             ),
         },
         "deepseek_harness": {
-            "title": "DeepSeek Harness（Tools Schema + CLI / HTTP Bridge）",
+            "title": "DeepSeek Harness（Tools Schema + CLI / 常驻自动接单 Worker）",
             "format": "json",
             "snippet": json.dumps(
                 {
                     "tools_schema_url": f"{clean_base}/api/v1/agent-bridge/tools-schema",
                     "mcp_http_url": f"{clean_base}/mcp",
                     "cli_example": f'"{py_cmd}" "{cli_path}" --url {stdio_base} --token {token_placeholder} jobs',
+                    "worker_example": f'"{py_cmd}" "{worker_path}" --url {stdio_base} --token {token_placeholder} --runner codex',
                     "headers": {"Authorization": f"Bearer {token_placeholder}"},
                 },
                 ensure_ascii=False,
@@ -1797,6 +1852,8 @@ def verify_and_apply_grading_job(
     parsed_items: list[dict[str, Any]] = []
     total_obt = 0.0
     total_max = 0.0
+    total_uploaded_pages = len(sub.raw_images or [])
+    max_allowed_page = total_uploaded_pages if total_uploaded_pages > 0 else 20
     for i, rq in enumerate(raw_qs, 1):
         if not isinstance(rq, dict):
             raise HTTPException(422, f"第 {i} 题格式无效")
@@ -1804,21 +1861,57 @@ def verify_and_apply_grading_job(
         if not qno or qno in seen_qnos:
             raise HTTPException(422, f"题号 {qno!r} 为空或重复")
         seen_qnos.add(qno)
-        max_sc = float(rq.get("max_score") or 5.0)
-        obt_sc = float(rq.get("obtained_score") if rq.get("obtained_score") is not None else 0.0)
+        raw_max = rq.get("max_score")
+        if raw_max is None:
+            raise HTTPException(422, f"第 {i} 题（题号 {qno}）缺少满分 max_score")
+        try:
+            max_sc = float(raw_max)
+            obt_sc = float(rq.get("obtained_score") if rq.get("obtained_score") is not None else 0.0)
+        except (TypeError, ValueError):
+            raise HTTPException(422, f"第 {i} 题（题号 {qno}）分值不是有效数字")
         if max_sc <= 0 or obt_sc < 0 or obt_sc > max_sc + 1e-6:
-            raise HTTPException(422, f"第 {i} 题分值不合法（得分 {obt_sc} / 满分 {max_sc}）")
-        is_ok = bool(rq.get("is_correct")) if rq.get("is_correct") is not None else (obt_sc >= max_sc - 1e-6)
+            raise HTTPException(422, f"第 {i} 题（题号 {qno}）分值不合法（得分 {obt_sc} / 满分 {max_sc}）")
+        if rq.get("is_correct") is not None:
+            declared_ok = bool(rq["is_correct"])
+            if declared_ok and obt_sc < max_sc - 1e-6:
+                raise HTTPException(
+                    422,
+                    f"第 {i} 题（题号 {qno}）得分 {obt_sc}/{max_sc} 未达满分，不可同时标记 is_correct=true",
+                )
+            if (not declared_ok) and obt_sc >= max_sc - 1e-6:
+                raise HTTPException(
+                    422,
+                    f"第 {i} 题（题号 {qno}）已得满分 {obt_sc}/{max_sc}，不可同时标记 is_correct=false",
+                )
+            is_ok = declared_ok
+        else:
+            is_ok = obt_sc >= max_sc - 1e-6
+
         raw_nids = rq.get("knowledge_node_ids") or []
         raw_codes = rq.get("knowledge_codes") or []
+        if not isinstance(raw_nids, list) or not isinstance(raw_codes, list):
+            raise HTTPException(422, f"第 {i} 题（题号 {qno}）知识点字段必须为列表")
         linked_ids: list[int] = []
+        invalid_refs: list[str] = []
         for nid in raw_nids:
-            if isinstance(nid, int) and nid in valid_nodes and nid not in linked_ids:
-                linked_ids.append(nid)
+            if isinstance(nid, int) and nid in valid_nodes:
+                if nid not in linked_ids:
+                    linked_ids.append(nid)
+            else:
+                invalid_refs.append(f"node_id={nid}")
         for code in raw_codes:
-            nid = valid_codes.get(str(code).strip())
-            if nid and nid not in linked_ids:
-                linked_ids.append(nid)
+            c_str = str(code).strip()
+            nid = valid_codes.get(c_str)
+            if nid:
+                if nid not in linked_ids:
+                    linked_ids.append(nid)
+            elif c_str:
+                invalid_refs.append(c_str)
+        if invalid_refs:
+            raise HTTPException(
+                422,
+                f"第 {i} 题（题号 {qno}）包含不属于当前试卷学段/学科（{exam.stage}/{exam.subject}）的知识点：{', '.join(invalid_refs[:6])}",
+            )
         # Preserve Agent-submitted step rubric, bounding box, page, and red_score so the teacher review desk
         # and grading_audit Fold-1 (red_score vs rubric sum) operate identically to direct VLM grading.
         raw_rubric = rq.get("rubric") if isinstance(rq.get("rubric"), list) else rq.get("rubric_hits")
@@ -1861,19 +1954,24 @@ def verify_and_apply_grading_job(
         if raw_page is not None:
             try:
                 pg = int(raw_page)
-                if 1 <= pg <= 20:
-                    clean_page = pg
             except (TypeError, ValueError):
-                clean_page = None
+                raise HTTPException(422, f"第 {i} 题（题号 {qno}）页码格式无效：{raw_page!r}")
+            if not (1 <= pg <= max_allowed_page):
+                raise HTTPException(
+                    422,
+                    f"第 {i} 题（题号 {qno}）页码 {pg} 超出原卷页数范围（1~{max_allowed_page} 页）",
+                )
+            clean_page = pg
         raw_red = rq.get("red_score")
         clean_red: float | None = None
         if raw_red is not None:
             try:
                 rv = round(float(raw_red), 2)
-                if 0 <= rv <= max_sc + 1e-6:
-                    clean_red = rv
             except (TypeError, ValueError):
-                clean_red = None
+                raise HTTPException(422, f"第 {i} 题（题号 {qno}）红笔分格式无效：{raw_red!r}")
+            if not (0 <= rv <= max_sc + 1e-6):
+                raise HTTPException(422, f"第 {i} 题（题号 {qno}）红笔分 {rv} 超出满分 {max_sc}")
+            clean_red = rv
 
         parsed_items.append(
             {
@@ -2581,13 +2679,41 @@ MCP_TOOLS_SPEC: list[dict[str, Any]] = [
                             "question_no": {"type": "string"},
                             "question_type": {"type": "string"},
                             "stem_latex": {"type": "string"},
+                            "figure_desc": {"type": "string"},
                             "student_answer_summary": {"type": "string"},
-                            "max_score": {"type": "number"},
-                            "obtained_score": {"type": "number"},
-                            "is_correct": {"type": "boolean"},
+                            "max_score": {"type": "number", "exclusiveMinimum": 0},
+                            "obtained_score": {"type": "number", "minimum": 0},
+                            "is_correct": {"type": "boolean", "description": "必须与 obtained_score/max_score 一致"},
                             "error_type": {"type": "string"},
                             "ai_analysis": {"type": "string"},
-                            "knowledge_codes": {"type": "array", "items": {"type": "string"}},
+                            "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                            "page": {"type": "integer", "minimum": 1, "description": "所属原卷页码（1-based，不得超过原卷总页数）"},
+                            "box": {
+                                "type": "array",
+                                "items": {"type": "integer"},
+                                "minItems": 4,
+                                "maxItems": 4,
+                                "description": "归一化坐标框 [x1, y1, x2, y2] (0~1000)",
+                            },
+                            "red_score": {"type": "number", "minimum": 0, "description": "可选：卷面红笔手写给分"},
+                            "rubric": {
+                                "type": "array",
+                                "description": "分步采分点命中证据列表",
+                                "items": {
+                                    "type": "object",
+                                    "required": ["name", "points", "status"],
+                                    "properties": {
+                                        "name": {"type": "string"},
+                                        "points": {"type": "number"},
+                                        "status": {"type": "string", "enum": ["hit", "partial", "miss", "pending"]},
+                                        "evidence": {"type": "string"},
+                                    },
+                                },
+                            },
+                            "knowledge_codes": {"type": "array", "items": {"type": "string"}, "description": "必须属于当前试卷学段与学科的考点编码"},
+                            "knowledge_node_ids": {"type": "array", "items": {"type": "integer"}},
+                            "slot_id": {"type": "string"},
+                            "family_id": {"type": "string"},
                         },
                     },
                 },

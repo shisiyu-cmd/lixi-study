@@ -1451,7 +1451,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
 
         <StatusBar
           runtimeMode={buildInfo?.runtime_mode || (shell.connected ? 'desktop' : 'web')}
-          buildVersion={buildInfo?.product_version || '1.2.1'}
+          buildVersion={buildInfo?.product_version || '1.2.2'}
           updateAvailableVersion={updateAvailableVersion}
           saveState={computedSaveState}
           saveDetail={computedSaveDetail}

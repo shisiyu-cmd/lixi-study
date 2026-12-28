@@ -832,6 +832,8 @@ export const api = {
         last_seen_at: string | null
         created_at: string | null
       }[]
+      configured_agent_kinds?: string[]
+      online_agent_kinds?: string[]
       connected_agent_kinds: string[]
       pending_jobs_count: number
       mcp_tool_count?: number

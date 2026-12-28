@@ -33,7 +33,12 @@ _SUBSCRIBERS: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]
 
 _LEVEL_RANK = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
 
-# Redaction patterns applied to EVERY message / detail / traceback before storage
+_SENSITIVE_KEY_RE = re.compile(
+    r"(?i)(?:api[_-]?key|secret[_-]?key|password|hashed[_-]?password|^pin$|_pin$|access[_-]?token|refresh[_-]?token|agent[_-]?token|authorization|cookie|private[_-]?key|bearer)"
+)
+
+# Redaction patterns applied to EVERY message / detail / traceback before storage.
+# Handles plain key=val, JSON {"pin": "123456"}, and Python dict {'password': 'secret'} forms.
 _REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._\-+/=]{8,}"), r"\1 [REDACTED]"),
     (re.compile(r"\blxag_[A-Za-z0-9_\-]{6,}"), "lxag_[REDACTED]"),
@@ -42,17 +47,42 @@ _REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bAIza[0-9A-Za-z_\-]{20,}"), "AIza[REDACTED]"),
     (
         re.compile(
-            r'(?i)(api[_-]?key|secret[_-]?key|password|pin|access[_-]?token|authorization)\s*([:=])\s*["\']?[^\s"\',;}\]]{4,}["\']?'
+            r"""(?i)(["']?(?:api[_-]?key|secret[_-]?key|password|hashed[_-]?password|pin|access[_-]?token|refresh[_-]?token|agent[_-]?token|authorization|cookie)["']?\s*[:=]\s*)(["']?)([^\s"',;}\]]{2,})\2"""
         ),
-        r"\1\2[REDACTED]",
+        r"\1\2[REDACTED]\2",
     ),
     (re.compile(r"\beyJ[A-Za-z0-9_\-]{12,}\.[A-Za-z0-9_\-]{12,}\.[A-Za-z0-9_\-]{8,}\b"), "[JWT_REDACTED]"),
 )
 
 
+def redact_sensitive_data(obj: Any, *, depth: int = 0) -> Any:
+    """Recursively redact sensitive fields in dicts/lists and scrub secrets from all string leaves."""
+    if depth > 8:
+        return "[TRUNCATED]"
+    if isinstance(obj, dict):
+        out: dict[str, Any] = {}
+        for k, v in obj.items():
+            ks = str(k)
+            if _SENSITIVE_KEY_RE.search(ks):
+                out[ks] = "[REDACTED]"
+            else:
+                out[ks] = redact_sensitive_data(v, depth=depth + 1)
+        return out
+    if isinstance(obj, (list, tuple)):
+        return [redact_sensitive_data(v, depth=depth + 1) for v in obj]
+    if isinstance(obj, str):
+        return redact_sensitive_text(obj)
+    return obj
+
+
 def redact_sensitive_text(text: Any, *, max_len: int = 1200) -> str:
-    """Scrub tokens, API keys, JWTs, passwords, and secrets from any log text."""
-    s = "" if text is None else str(text)
+    """Scrub tokens, API keys, JWTs, passwords, and secrets from any log text or structured object."""
+    if text is None:
+        return ""
+    if isinstance(text, (dict, list, tuple)):
+        s = json.dumps(redact_sensitive_data(text), ensure_ascii=False)
+    else:
+        s = str(text)
     if not s:
         return ""
     for pat, repl in _REDACT_PATTERNS:

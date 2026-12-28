@@ -94,7 +94,7 @@ def _interval_endpoint(raw: str) -> sp.Expr:
     return v
 
 
-def _parse_single_interval(piece: str) -> sp.Interval:
+def _parse_single_interval(piece: str) -> tuple[sp.Interval, str | None]:
     s = piece.strip()
     # Bracketed interval: [a, b], (a, +∞), (-∞, b], etc.
     m = re.fullmatch(r"([\[(])([^,]+),([^,]+)([\])])", s)
@@ -107,66 +107,66 @@ def _parse_single_interval(piece: str) -> sp.Interval:
         right_closed = right == "]"
         if (lo == -sp.oo and left_closed) or (hi == sp.oo and right_closed):
             raise ValueError
-        return sp.Interval(lo, hi, left_open=not left_closed, right_open=not right_closed)
+        return sp.Interval(lo, hi, left_open=not left_closed, right_open=not right_closed), None
 
     # Double inequality: a <= x < b (any single variable letter)
     m = re.fullmatch(r"([^<>]+)(<=?)([a-zA-Z])(<=?)([^<>]+)", s)
     if m:
-        a_s, op1, _, op2, b_s = m.groups()
+        a_s, op1, var_name, op2, b_s = m.groups()
         lo, hi = _interval_endpoint(a_s), _interval_endpoint(b_s)
         if lo >= hi:
             raise ValueError
-        return sp.Interval(lo, hi, left_open=(op1 == "<"), right_open=(op2 == "<"))
+        return sp.Interval(lo, hi, left_open=(op1 == "<"), right_open=(op2 == "<")), var_name
 
     # Reversed double inequality: b > x >= a
     m = re.fullmatch(r"([^<>]+)(>=?)([a-zA-Z])(>=?)([^<>]+)", s)
     if m:
-        b_s, op1, _, op2, a_s = m.groups()
+        b_s, op1, var_name, op2, a_s = m.groups()
         lo, hi = _interval_endpoint(a_s), _interval_endpoint(b_s)
         if lo >= hi:
             raise ValueError
-        return sp.Interval(lo, hi, left_open=(op2 == ">"), right_open=(op1 == ">"))
+        return sp.Interval(lo, hi, left_open=(op2 == ">"), right_open=(op1 == ">")), var_name
 
     # Single-sided inequality: x >= a, x > a, x <= b, x < b
     m = re.fullmatch(r"([a-zA-Z])(>=|<=|>|<)([^<>]+)", s)
     if m:
-        _, op, bound_s = m.groups()
+        var_name, op, bound_s = m.groups()
         val = _interval_endpoint(bound_s)
         if val in (-sp.oo, sp.oo):
             raise ValueError
         if op == ">=":
-            return sp.Interval(val, sp.oo, left_open=False, right_open=True)
+            return sp.Interval(val, sp.oo, left_open=False, right_open=True), var_name
         if op == ">":
-            return sp.Interval(val, sp.oo, left_open=True, right_open=True)
+            return sp.Interval(val, sp.oo, left_open=True, right_open=True), var_name
         if op == "<=":
-            return sp.Interval(-sp.oo, val, left_open=True, right_open=False)
-        return sp.Interval(-sp.oo, val, left_open=True, right_open=True)
+            return sp.Interval(-sp.oo, val, left_open=True, right_open=False), var_name
+        return sp.Interval(-sp.oo, val, left_open=True, right_open=True), var_name
 
     # Reversed single-sided inequality: a <= x, b > x
     m = re.fullmatch(r"([^<>]+)(>=|<=|>|<)([a-zA-Z])", s)
     if m:
-        bound_s, op, _ = m.groups()
+        bound_s, op, var_name = m.groups()
         val = _interval_endpoint(bound_s)
         if val in (-sp.oo, sp.oo):
             raise ValueError
         if op == "<=":
-            return sp.Interval(val, sp.oo, left_open=False, right_open=True)
+            return sp.Interval(val, sp.oo, left_open=False, right_open=True), var_name
         if op == "<":
-            return sp.Interval(val, sp.oo, left_open=True, right_open=True)
+            return sp.Interval(val, sp.oo, left_open=True, right_open=True), var_name
         if op == ">=":
-            return sp.Interval(-sp.oo, val, left_open=True, right_open=False)
-        return sp.Interval(-sp.oo, val, left_open=True, right_open=True)
+            return sp.Interval(-sp.oo, val, left_open=True, right_open=False), var_name
+        return sp.Interval(-sp.oo, val, left_open=True, right_open=True), var_name
 
     raise ValueError
 
 
 def interval(raw):
     """Parse finite, unbounded (±∞), inequality, set-builder, and union real intervals into a SymPy Set."""
+    pre = normalized(str(raw or "")).strip().strip("$")
+    # Convert word-delimited English 'or' to union BEFORE stripping spaces (so 'x<=1 or x>=3' stays intact!)
+    pre = re.sub(r"(?i)\s+or\s+", "∪", pre)
     s = (
-        normalized(str(raw or ""))
-        .strip()
-        .strip("$")
-        .replace(" ", "")
+        pre.replace(" ", "")
         .replace("≤", "<=")
         .replace("≥", ">=")
         .replace("⩽", "<=")
@@ -180,6 +180,8 @@ def interval(raw):
         .replace("］", "]")
         .replace(r"\leqslant", "<=")
         .replace(r"\geqslant", ">=")
+        .replace(r"\leq", "<=")
+        .replace(r"\geq", ">=")
         .replace(r"\le", "<=")
         .replace(r"\ge", ">=")
         .replace(r"\cup", "∪")
@@ -189,21 +191,34 @@ def interval(raw):
     s = s.replace(r"\mathbb{R}", "R")
     if not s:
         raise ValueError
-    # Strip set-builder wrapper like '{x|1<=x<3}' or '{a|a>=2}'
-    m_set = re.fullmatch(r"\{[a-zA-Z][|:](.+)\}", s)
+    bound_var: str | None = None
+    # Strip set-builder wrapper like '{x|1<=x<3}' or '{a|a>=2}' while binding the declared variable
+    m_set = re.fullmatch(r"\{([a-zA-Z])[|:](.+)\}", s)
     if m_set:
-        s = m_set.group(1)
+        bound_var = m_set.group(1)
+        s = m_set.group(2)
     # Strip membership prefix like 'x∈[1,3)' or 'a∈(-∞,0)∪(2,+∞)' or 'x∈R'
-    s = re.sub(r"^[a-zA-Z]∈", "", s)
+    m_mem = re.fullmatch(r"([a-zA-Z])∈(.+)", s)
+    if m_mem:
+        if bound_var and m_mem.group(1) != bound_var:
+            raise ValueError
+        bound_var = m_mem.group(1)
+        s = m_mem.group(2)
     if s in ("R", "全体实数"):
         return sp.Interval(-sp.oo, sp.oo, left_open=True, right_open=True)
     # Support comma-separated union of bracketed intervals like '(-∞,0),(2,+∞)'
     s = re.sub(r"([\]\)])\s*,\s*([\[\(])", r"\1∪\2", s)
-    # Split union on ∪ / 或 / or
-    parts = [p for p in re.split(r"(?:∪|或|\bor\b)", s) if p]
-    if not parts or len(parts) > 6:
+    # Split union strictly — reject trailing/leading/empty union operands like '[1,3)∪'
+    raw_parts = re.split(r"(?:∪|或)", s)
+    if not raw_parts or len(raw_parts) > 6 or any(not p for p in raw_parts):
         raise ValueError
-    parsed = [_parse_single_interval(p) for p in parts]
+    parsed_pairs = [_parse_single_interval(p) for p in raw_parts]
+    vars_used = {v for _, v in parsed_pairs if v is not None}
+    if len(vars_used) > 1:
+        raise ValueError("区间不等式不可混用多个不同自变量")
+    if bound_var is not None and vars_used and vars_used != {bound_var}:
+        raise ValueError("集合代表元素与不等式自变量不一致")
+    parsed = [iv for iv, _ in parsed_pairs]
     return parsed[0] if len(parsed) == 1 else sp.Union(*parsed)
 
 
@@ -299,10 +314,40 @@ _PLUS_SENTINEL = "\uE000"
 
 
 _REACTION_ARROW_RE = re.compile(
-    r"\s*(?:\\xrightarrow(?:\[[^\]]*\])?\{[^{}]*\}|\\xlongequal(?:\[[^\]]*\])?\{[^{}]*\}|"
-    r"===|==|--[^->\n]{0,16}-->|-->|->|→|⇌|⇄|<=>|="
-    r"(?:点燃|加热|高温|通电|催化剂|光照|△|Δ|浓硫酸|稀硫酸|水浴|[A-Z][A-Za-z0-9·,，△Δ\s]{0,14})[^=\n]{0,12}=)\s*"
+    r"\s*(?:"
+    r"\\xrightarrow(?:\[[^\]]*\])?\{(?P<cond_tex1>[^{}]*)\}|"
+    r"\\xlongequal(?:\[[^\]]*\])?\{(?P<cond_tex2>[^{}]*)\}|"
+    r"--(?P<cond_dash>[^->\n+]{1,18})-->|"
+    r"=(?P<cond_eq>[^=\n+]{1,18})=|"
+    r"===|==|-->|->|→|⇌|⇄|<=>"
+    r")\s*"
 )
+
+
+def _normalize_reaction_condition(raw_cond: str) -> str:
+    """Normalize reaction condition / catalyst annotations while preserving distinct chemicals (e.g. MnO2 vs NaCl)."""
+    c = normalized(str(raw_cond or "")).strip()
+    if not c:
+        return ""
+    c = c.translate(_SUBSCRIPT_TRANS)
+    c = re.sub(r"\\(?:text|mathrm|ce)\{([^{}]+)\}", r"\1", c)
+    c = re.sub(r"_\{(\d{1,3})\}", r"\1", c)
+    c = re.sub(r"_(\d{1,3})", r"\1", c)
+    c = re.sub(r"[\s,，、·]+", "", c)
+    aliases = {
+        "△": "加热",
+        "Δ": "加热",
+        "加热": "加热",
+        "二氧化锰": "mno2",
+        "mno2": "mno2",
+        "点燃": "点燃",
+        "高温": "高温",
+        "通电": "通电",
+        "光照": "光照",
+        "常温": "常温",
+        "催化剂": "催化剂",
+    }
+    return aliases.get(c.lower(), aliases.get(c, c.lower()))
 
 
 def _canonical_formula_key(formula: str) -> str:
@@ -315,10 +360,10 @@ def _canonical_formula_key(formula: str) -> str:
     }.get(condensed, condensed)
 
 
-def reaction(raw):
+def reaction_with_condition(raw) -> tuple[dict, str]:
     # Supports Ca^2+, Ca^{2+}, Ca2+, Ca²⁺, OH-, OH^-, ->, →, ⇌, =, ===, conditions (=点燃=, =MnO2=, --△-->),
     # LaTeX \text{}/\mathrm{}, state symbols (s)/(l)/(g)/(aq), hydrates (CuSO4·5H2O), organic bonds, and trailing ↑/↓.
-    # Strictly preserves exact stoichiometric ratios so unreduced coefficients (e.g. 4H2+2O2=4H2O) are NOT silently accepted!
+    # Strictly preserves exact stoichiometric ratios AND extracts any reaction condition / catalyst for verification.
     s = normalized(raw).replace("−", "-")
     # Strip surrounding LaTeX text/math wrappers WITHOUT leaving dangling closing braces '}'
     s = s.strip("$")
@@ -328,8 +373,17 @@ def reaction(raw):
         if s == prev:
             break
     # Split into LHS and RHS using explicit arrow / condition first (preserves organic '=' double bonds!)
-    if _REACTION_ARROW_RE.search(s):
-        sides = _REACTION_ARROW_RE.split(s, maxsplit=1)
+    cond_raw = ""
+    m_arr = _REACTION_ARROW_RE.search(s)
+    if m_arr:
+        cond_raw = (
+            m_arr.group("cond_tex1")
+            or m_arr.group("cond_tex2")
+            or m_arr.group("cond_dash")
+            or m_arr.group("cond_eq")
+            or ""
+        )
+        sides = [s[: m_arr.start()], s[m_arr.end() :]]
     else:
         sides = s.split("=")
     if len(sides) != 2 or not sides[0].strip() or not sides[1].strip():
@@ -371,7 +425,11 @@ def reaction(raw):
             balance["charge"] += factor * z
     if any(balance.values()):
         raise ValueError("原子数或总电荷不守恒")
-    return dict(species)
+    return dict(species), _normalize_reaction_condition(cond_raw)
+
+
+def reaction(raw):
+    return reaction_with_condition(raw)[0]
 
 
 _SAFE_FUNCS = {
@@ -670,10 +728,51 @@ def split_multi_answer(raw, count: int) -> list[str] | None:
 
 def _norm_choice_letters(raw: str) -> str:
     cleaned = normalized(raw).upper()
-    # Strip benign Chinese choice phrasing/punctuation wrappers while keeping invalid symbols detectable
-    cleaned = re.sub(r"^(?:答案|选项|选择|全选|选|为|是)[:：\s]*", "", cleaned)
+    # Strip benign Chinese choice phrasing/punctuation wrappers while keeping invalid symbols (e.g. 'A或B') detectable
+    cleaned = re.sub(r"^(?:(?:参考)?答案(?:是|为)?|选项(?:是|为)?|选择|全选|选|为|是)[:：\s]*", "", cleaned)
     cleaned = re.sub(r"[\s,，、;；.。()（）\[\]【】和与及]+", "", cleaned)
     return "".join(sorted(set(cleaned)))
+
+
+_DIRECTION_TOKENS: tuple[tuple[str, str], ...] = (
+    ("垂直纸面向里", "垂直纸面向里"),
+    ("垂直纸面向外", "垂直纸面向外"),
+    ("水平向右", "向右"),
+    ("水平向左", "向左"),
+    ("竖直向上", "向上"),
+    ("竖直向下", "向下"),
+    ("沿斜面向上", "沿斜面向上"),
+    ("沿斜面向下", "沿斜面向下"),
+    ("顺时针", "顺时针"),
+    ("逆时针", "逆时针"),
+    ("向右", "向右"),
+    ("向左", "向左"),
+    ("向上", "向上"),
+    ("向下", "向下"),
+    ("向东", "向东"),
+    ("向西", "向西"),
+    ("向北", "向北"),
+    ("向南", "向南"),
+)
+
+
+def _extract_direction(text: str) -> str | None:
+    s = str(text or "")
+    for pat, canon in _DIRECTION_TOKENS:
+        if pat in s:
+            return canon
+    return None
+
+
+def _extract_expected_direction(key: str, stem: str) -> str | None:
+    d = _extract_direction(key)
+    if d:
+        return d
+    # Extract direction only from explicit answer/direction declarations in stem (never from sign-convention prefix '取向右为正')
+    m = re.search(r"(?:标准答案|参考答案|答案(?:为|是)?)\s*[:：]?\s*([^，。；\n]{1,24})", str(stem or ""))
+    if m:
+        return _extract_direction(m.group(1))
+    return None
 
 
 def _norm_text_answer(raw: str) -> str:
@@ -879,6 +978,16 @@ def _evaluate_single_detailed(item: dict, answer: str) -> tuple[bool, str | None
             abs_tol = float(item.get("abs_tol") or 0.0)
             ok = equal(a, item["key"], item.get("unit", ""), rel_tol=rel_tol, abs_tol=abs_tol)
             if ok:
+                stem_str = str(item.get("stem") or "")
+                stu_dir = _extract_direction(a)
+                exp_dir = _extract_expected_direction(str(item.get("key") or ""), stem_str)
+                if exp_dir:
+                    if stu_dir and stu_dir != exp_dir:
+                        return False, f"方向错误（应为{exp_dir}，作答为{stu_dir}）", "符号错误"
+                    if stu_dir is None and ("方向" in stem_str):
+                        return False, f"缺少方向说明（应注明{exp_dir}）", "符号错误"
+                elif stu_dir and ("大小和方向" in stem_str or "及方向" in stem_str):
+                    return False, "题干考查矢量方向但未设结构化方向键，请教师复核", "待阅卷"
                 return True, None, None
             err_type, err_msg = diagnose_numeric_error(a, item["key"], item.get("unit", ""))
             return False, err_msg, err_type
@@ -907,8 +1016,16 @@ def _evaluate_single_detailed(item: dict, answer: str) -> tuple[bool, str | None
             ok = polynomial(a) == polynomial(item["key"])
             return ok, (None if ok else "多项式化简或系数有误"), (None if ok else "代数变形与计算失误")
         if kind == "reaction":
-            ok = reaction(a) == reaction(item["key"])
-            return ok, (None if ok else "反应物、生成物或计量数不符"), (None if ok else "化学用语/配平错误")
+            a_spec, a_cond = reaction_with_condition(a)
+            k_spec, k_cond = reaction_with_condition(item["key"])
+            if a_spec != k_spec:
+                return False, "反应物、生成物或计量数不符", "化学用语/配平错误"
+            if k_cond and a_cond and a_cond != k_cond:
+                return False, f"反应条件或催化剂标注有误（应为 {k_cond}，作答为 {a_cond}）", "化学用语/配平错误"
+            stem_str = str(item.get("stem") or "")
+            if k_cond and not a_cond and re.search(r"(?:标注|注明|写出).*条件", stem_str):
+                return False, f"漏标反应条件（应标注 {k_cond}）", "化学用语/配平错误"
+            return True, None, None
         return False, "等待老师按步骤评分", "待阅卷"
     except ValueError as exc:
         msg = str(exc)

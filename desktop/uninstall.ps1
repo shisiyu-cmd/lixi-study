@@ -29,6 +29,10 @@ if (Test-Path -LiteralPath $startMenuDir) {
 if (Test-Path -LiteralPath $regPath) {
     Remove-Item -Path $regPath -Recurse -Force
 }
+$currentLink = Join-Path $programs "current"
+if (Test-Path -LiteralPath $currentLink) {
+    try { [IO.Directory]::Delete($currentLink, $false) } catch { cmd /c rmdir "$currentLink" | Out-Null }
+}
 if (Test-Path -LiteralPath $programs) {
     Remove-Item -LiteralPath $programs -Recurse -Force
 }

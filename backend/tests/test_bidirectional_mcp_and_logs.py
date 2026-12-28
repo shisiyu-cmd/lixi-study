@@ -368,7 +368,8 @@ def test_self_check_runtime_logs_redaction_and_tenant_isolation(client):
     assert check_ids["knowledge_graph"] == "pass"
     assert check_ids["judgment_engine"] == "pass"
     assert check_ids["vision_omr_runtime"] == "pass"
-    assert check_ids["agent_bridge"] == "pass"
+    # Before any Agent token is online, agent_bridge honestly warns instead of falsely passing
+    assert check_ids["agent_bridge"] == "warn"
 
     tok_a = _issue_agent_token(client, hdr_a, agent_kind="antigravity", subjects=["math"], can_write=False)
     tok_b = _issue_agent_token(client, hdr_b, agent_kind="codex", can_write=False)
@@ -378,6 +379,8 @@ def test_self_check_runtime_logs_redaction_and_tenant_isolation(client):
     )
     assert not sc_mcp["result"].get("isError")
     assert sc_mcp["result"]["structuredContent"]["ok"] is True
+    mcp_checks = {c["id"]: c["status"] for c in sc_mcp["result"]["structuredContent"]["checks"]}
+    assert mcp_checks["agent_bridge"] == "pass"
 
     # 3. Secret redaction in BOTH memory ring buffer AND rotating JSONL file on disk
     secret_lxag = "lxag_" + "DummyProbeTokenValue1234567890"

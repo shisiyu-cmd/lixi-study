@@ -266,10 +266,20 @@ def read_bubbles(
             ), axis=1)
             bg_level = float(np.median(side))
             ink_cutoff = min(bg_level * 0.72, bg_level - 26.0)
-            density.append(float(np.mean(patch < ink_cutoff)))
-            # A visible mark below the binarization threshold is not a confident blank.
-            if density[-1] < 0.15 and bg_level - float(np.median(patch)) >= 18:
-                faint = True
+            dens = float(np.mean(patch < ink_cutoff))
+            density.append(dens)
+            # Detect faint shading, erasures, AND fine 1px pen/pencil ticks inside the bubble
+            # (a 1px checkmark keeps the median white while darkening the 5th/10th percentiles sharply).
+            if dens < 0.15:
+                med_drop = bg_level - float(np.median(patch))
+                p05_drop = bg_level - float(np.percentile(patch, 5))
+                p10_drop = bg_level - float(np.percentile(patch, 10))
+                if (
+                    med_drop >= 18.0
+                    or (dens >= 0.03 and p05_drop >= 45.0)
+                    or (p05_drop >= 55.0 and p10_drop >= 28.0)
+                ):
+                    faint = True
         faint_marks.append(faint)
         row_densities.append(density)
 
@@ -291,7 +301,8 @@ def read_bubbles(
         hit = [j for j, v in enumerate(density) if v > hit_thresh]
         has_mid_gray = any(0.15 <= v <= hit_thresh for v in density)
         is_multi = idx in multi_set
-        ambiguous = faint_marks[idx] or has_mid_gray or (not is_multi and len(hit) > 1) or (is_multi and len(hit) == 0)
+        # Never auto-confirm a blank OMR row or any row with faint/fine-stroke/erasure ink or multi-bubble conflict.
+        ambiguous = faint_marks[idx] or has_mid_gray or (len(hit) == 0) or (not is_multi and len(hit) > 1)
         answers.append("".join("ABCD"[j] for j in hit))
         confidence.append(0.45 if ambiguous else 0.99)
     if not any(answers):

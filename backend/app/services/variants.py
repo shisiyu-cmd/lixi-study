@@ -751,6 +751,8 @@ _CN_DIGITS = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五":
 def _parse_cn_int(word: str) -> int | None:
     if not word:
         return None
+    if word == "零":
+        return 0
     if word == "十":
         return 10
     total = 0
@@ -777,27 +779,56 @@ def _clean_student_numeric(raw: str, *, has_unit: bool) -> str:
     s = (raw or "").strip()
     if not s:
         return ""
-    s = s.replace("－", "-").replace("−", "-").replace("–", "-").replace("：", ":").replace("，", ",")
+    s = (
+        s.replace("－", "-")
+        .replace("−", "-")
+        .replace("–", "-")
+        .replace("：", ":")
+        .replace("，", ",")
+        .replace("％", "%")
+        .replace("／", "/")
+    )
     # Strip trailing benign Chinese sentence punctuation (e.g. '5。')
     s = re.sub(r"[。；;]+$", "", s).strip()
-    # Strip benign leading wrappers like '答：12', '答案: 5', 'x = 5'
-    s = re.sub(r"^(?:答案|答|结果|解得|解|为|是)\s*:?\s*", "", s).strip()
+    # Strip benign leading wrappers like '答：12', '答案是3', '结果为 5', 'x = 5'
+    s = re.sub(r"^(?:(?:参考)?答案(?:是|为)?|答(?:是|为)?|结果(?:是|为)?|解得|解|为|是)\s*:?\s*", "", s).strip()
     s = re.sub(r"^[a-zA-Z]\s*=\s*", "", s).strip()
-    # Strip trailing direction clause on physics vector quantities (e.g. '5N，方向向右')
+    # Strip trailing direction clause on physics vector quantities (direction conflict is checked separately in grading.py)
     if has_unit:
         s = re.sub(r"[\s,]+方向(?:水平|竖直|沿斜面|垂直)?[\u4e00-\u9fffA-Za-z0-9°]+$", "", s).strip()
-    # Handle Chinese spoken fractions like '二分之三', '负三分之二', and spoken percentages like '百分之二十五'
+    # Handle mixed fractions like '3又1/4' or '-2又3/5'
+    m_mix = re.fullmatch(r"([+-])?\s*(\d+)\s*又\s*(\d+)\s*/\s*(\d+)", s)
+    if m_mix and int(m_mix.group(4)) != 0:
+        sign = "-" if m_mix.group(1) == "-" else ""
+        return f"{sign}({m_mix.group(2)}+{m_mix.group(3)}/{m_mix.group(4)})"
+    # Handle Chinese spoken fractions ('二分之三', '七分之零') and percentages ('百分之二十五', '百分之零')
     m_cnpct = re.fullmatch(r"(负)?百分之([一二两三四五六七八九十百零]+)", s)
     if m_cnpct and not has_unit:
         num = _parse_cn_int(m_cnpct.group(2))
-        if num:
+        if num is not None:
             return f"({'-' if m_cnpct.group(1) else ''}{num}/100)"
     m_cn = re.fullmatch(r"(负)?([一二两三四五六七八九十百零]+)分之([一二两三四五六七八九十百零]+)", s)
     if m_cn:
         den = _parse_cn_int(m_cn.group(2))
         num = _parse_cn_int(m_cn.group(3))
-        if den and num:
+        if den and den > 0 and num is not None:
             return f"{'-' if m_cn.group(1) else ''}{num}/{den}"
+    # Handle Chinese '成' / '折' ratio notation (e.g., '一成' -> 1/10, '三成五' -> 35/100, '八折' -> 8/10)
+    if not has_unit:
+        if s == "半成":
+            return "(5/100)"
+        m_cheng = re.fullmatch(r"([一二两三四五六七八九十])成([一二三四五六七八九])?", s)
+        if m_cheng:
+            tens = _parse_cn_int(m_cheng.group(1))
+            ones = _parse_cn_int(m_cheng.group(2)) if m_cheng.group(2) else 0
+            if tens is not None and ones is not None:
+                return f"({tens * 10 + ones}/100)"
+        m_zhe = re.fullmatch(r"([一二三四五六七八九])(?:点)?([一二三四五六七八九])?折", s)
+        if m_zhe:
+            tens = _parse_cn_int(m_zhe.group(1))
+            ones = _parse_cn_int(m_zhe.group(2)) if m_zhe.group(2) else 0
+            if tens is not None and ones is not None:
+                return f"({tens * 10 + ones}/100)"
     # Handle dimensionless percentage '50%' or ratio '1:2'
     if not has_unit:
         m_pct = re.fullmatch(r"([+-]?\d+(?:\.\d+)?)\s*%", s)

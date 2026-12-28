@@ -1,10 +1,19 @@
-# 理析学情（LixiStudy · v1.2.1）
+# 理析学情（LixiStudy · v1.2.2）
 
 面向个人家教和学校班级的初高中数理化生全功能三端学情诊断、教材知识图谱、智能出卷与 Windows/macOS 桌面工作台。后端采用 FastAPI + SQLAlchemy（单机 SQLite 与生产级 PostgreSQL 16/pgvector + Redis 编排），前端采用 React + TypeScript + Vite + Tailwind，并同步提供 Windows WebView2 / macOS WKWebView 原生桌面端、手机端移动伴侣体验与微信小程序端。
 
 > **源码可用许可与隐私说明**：本项目原创源码、人教版 252 节点知识库、全部原创母题/创新题与矢量配图引擎采用 [LixiStudy Non-Commercial + NO CLAUDE License (NC-NO-CLAUDE-1.0)](./LICENSE)（基于 `MIT + NO CLAUDE / No Capture License` 改写，**源码可用、禁止一切未经书面授权的商业用途，并明确禁止 Anthropic / Claude 及相关爬虫/模型抓取、训练、蒸馏或评测**）。仓库**不包含**任何 API Key、`.env`、学生档案、原卷图片或真实数据库；首次运行请复制 `backend/.env.example` 为 `backend/.env` 后在本机填写所需配置。
 >
 > **第三方公开题包许可与免责声明**：仓库 `backend/app/seeds/open_bank/` 内随附了 11 份整理后的公开外部题包（共 107,012 题，用于「网络题库」开箱检索；正式组卷与换题默认不自动抽入，教师可在工作台显式开启「联动本地题包」按需引入并标示「待核对」，含未核对外部题的答卷交卷后强制进入教师待复核队列），各题包仍**沿用各自上游原始许可协议**（如 `C-MHChem` 为 MIT、`GAOKAO-Bench`/`GAOKAO-MM` 为 Apache-2.0、`CMID`/`ARC-ZH` 为 CC BY-SA 4.0）；其中整理自公开数据集 `zhenliuu/k12-multidisciplinary` 的 `K12-*` 题包上游未明确商用授权，仅作非商用教学研究与本地备课参考。商业再分发前请务必自行核实上游权利归属；如涉及版权异议请提交 Issue，我们将及时核查并移除对应数据。完整来源、版本与校验和见 [backend/app/seeds/open_bank/SOURCES.md](./backend/app/seeds/open_bank/SOURCES.md)。
+
+## v1.2.2 更新（读卡与理科判分加固、稳定桥接路径与常驻自动接单）
+
+[下载 Windows x64 或 macOS Apple Silicon 版](https://github.com/shisiyu-cmd/lixi-study/releases/tag/v1.2.2)。已安装 `v1.2.1` 及以上版本可直接从应用内「账号与设置 / 关于理析学情」点击**流式下载并安装**完成原地升级。
+
+- **OMR 答题卡防误确认加固**：新增低分位暗像素检测（捕获 1px/2px 细勾与淡擦痕）且所有未检测到填涂的空白题均以 `0.45` 置信度转入 `review_needed` 人工复核，杜绝漏读细笔迹被高置信度直接确认；规范填涂仍自动满分确认。
+- **数理化生判分引擎 52 项边界加固**：拦截双变量区间、绑定变量错配、残缺并集、物理矢量方向相反与化学催化剂/反应条件错误 5 类误放；兼容中文「零/成/折」、全角百分号、带分数、`答案是…` 前缀、`\leq` 与英文 `or` 等 9 类合法表达。
+- **Agent 批改严格校验、实时推送与隐私脱敏**：补齐 `lixi_submit_grading` 全证据 Schema 并拒绝 `max_score=0`、得分与对错矛盾、页码越界及跨科知识点编码；注册 SQLAlchemy `after_commit` 钩子确保拍卷上传后 SSE 立即推送（回滚不误推）；支持 JSON/Python 字典结构化日志递归脱敏，对外任务负载隐藏宿主机绝对路径。
+- **稳定桥接路径与零依赖常驻自动接单**：Windows 安装/流式更新/回滚全程维护稳定目录联接 `%LOCALAPPDATA%\Programs\LixiStudy\current`，升级清理旧版本后既有 Agent 配置永久有效；新增 `agent-bridge/worker.py` 支持心跳保活、原子抢单、临时拉图清理与本机官方 CLI（`codex`/`gemini`/`claude`）或自定义命令接单；桥接自检与状态明确区分「已签发」与「真实在线」，CLI 遇 MCP 工具错误返回非零退出码。
 
 ## v1.2.1 更新（桌面端流式更新、双向 MCP 与实时脱敏日志）
 

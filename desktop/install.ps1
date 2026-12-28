@@ -117,6 +117,14 @@ $installState = @{
 } | ConvertTo-Json -Depth 4
 [IO.File]::WriteAllText($stateFile, $installState, [Text.Encoding]::UTF8)
 
+# Maintain stable upgrade-safe directory junction (Programs\LixiStudy\current -> active build)
+# so external Agent MCP/CLI configs never break when older build-* folders are pruned.
+$currentLink = Join-Path $programs "current"
+if (Test-Path -LiteralPath $currentLink) {
+    try { [IO.Directory]::Delete($currentLink, $false) } catch { cmd /c rmdir "$currentLink" | Out-Null }
+}
+New-Item -ItemType Junction -Path $currentLink -Target $dest | Out-Null
+
 # Create Start Menu shortcut.
 New-Item -ItemType Directory -Path $startMenuDir -Force | Out-Null
 $smLink = $shell.CreateShortcut($startMenuShortcut)

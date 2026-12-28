@@ -192,6 +192,24 @@ def run_non_destructive_self_check(
             "online_tokens": online_n,
             "mcp_tool_count": len(MCP_TOOLS_SPEC),
         }
+        if mode == "agent_only" and len(tokens) == 0:
+            return (
+                "fail",
+                f"当前为「仅用 Agent」模式，但尚未签发任何有效令牌（首选 {pref_name}），AI 任务将无法认领",
+                metrics,
+            )
+        if mode in ("agent_first", "agent_only") and len(tokens) == 0:
+            return (
+                "warn",
+                f"双向 MCP 已暴露 {len(MCP_TOOLS_SPEC)} 个工具，但有效令牌为 0（{mode} 模式下暂无外部 Agent 可接单）",
+                metrics,
+            )
+        if mode in ("agent_first", "agent_only") and online_n == 0:
+            return (
+                "warn",
+                f"已签发 {len(tokens)} 个有效令牌，但当前在线 Agent 为 0（无常驻 worker.py 或客户端连接，上传将停留在待接单队列）",
+                metrics,
+            )
         return (
             "pass",
             f"双向 MCP 已暴露 {len(MCP_TOOLS_SPEC)} 个工具；当前模式 {mode}（首选 {pref_name}），有效令牌 {len(tokens)} 个（在线 {online_n} 个）",
