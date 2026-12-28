@@ -77,7 +77,7 @@ export function StudentTaskCenter(
           folded={model.folded}
           onToggleWidth={model.onToggleWidth}
           paper={opened}
-          onDownload={(kind, layout, expectedRevision) => files(opened, kind, layout, expectedRevision)}
+          onDownload={(kind, layout, expectedRevision, spacing) => files(opened, kind, layout, expectedRevision, spacing)}
           onClose={() => {
             current.current++
             open(undefined)

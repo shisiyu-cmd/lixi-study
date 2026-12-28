@@ -12,6 +12,7 @@ export interface WorkspaceTab {
   stage?: StageType
   title: string
   layout?: 'a4_single' | 'a4_double' | 'a3_double'
+  spacing?: 'writing' | 'compact'
   viewMode?: 'student' | 'key' | 'sheet' | 'spec'
   previewMode?: 'edit' | 'proof'
   selectedIndex?: number
@@ -47,6 +48,7 @@ function normalizeTab(raw: Record<string, unknown>): WorkspaceTab | null {
     stage: raw.stage ? (String(raw.stage) as StageType) : undefined,
     title: String(raw.title || '未命名文档'),
     layout: (raw.layout as WorkspaceTab['layout']) || undefined,
+    spacing: raw.spacing === 'compact' ? 'compact' : raw.spacing === 'writing' ? 'writing' : undefined,
     viewMode: (raw.viewMode as WorkspaceTab['viewMode']) || undefined,
     previewMode: (raw.previewMode as WorkspaceTab['previewMode']) || undefined,
     selectedIndex: Number(raw.selectedIndex || 0),

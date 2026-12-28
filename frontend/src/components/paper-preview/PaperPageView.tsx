@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Props } from '../ExamPaperPreview'
 import type { PaperItem, ReplaceMode } from '../../features/exam-studio/models'
-import { face, paperSpec, type Layout } from '../../features/exam-studio/paperSpecs'
+import { face, paperSpec, type Layout, type SpacingMode } from '../../features/exam-studio/paperSpecs'
 import { paginatePaper } from '../../features/exam-studio/paginatePaper'
 import { PaperCover } from './PaperCover'
 import { QuestionBlock, type SectionInfo } from './QuestionBlock'
@@ -11,6 +11,7 @@ import { SlideStage } from './SlideStage'
 type PageProps = Props & {
   sectionSummary: SectionInfo[]
   layout: Layout
+  spacing: SpacingMode
   viewMode: 'student' | 'key'
   bookLabelOf: (item: PaperItem) => string
   onOpenCandidates?: (idx: number, mode: ReplaceMode, tier?: string) => void
@@ -28,6 +29,7 @@ export function PaperPageView(props: PageProps) {
   const {
     paper,
     layout,
+    spacing,
     sectionSummary,
     viewMode,
     editable,
@@ -47,11 +49,11 @@ export function PaperPageView(props: PageProps) {
   const close = useCallback(() => pick(undefined), [])
   const ruler = useRef<HTMLDivElement>(null)
   const [sizes, measure] = useState<number[]>([])
-  const [a3Density, setA3Density] = useState<0 | 1 | 2 | 3>(0)
-  const effectiveDensity: 0 | 1 | 2 | 3 = wide ? a3Density : 0
+  const [a3Density, setA3Density] = useState<0 | 1>(0)
+  const effectiveDensity: 0 | 1 = wide ? a3Density : 0
   useLayoutEffect(() => {
     setA3Density(0)
-  }, [paper.id, paper.revision, paper.items.length, layout, viewMode])
+  }, [paper.id, paper.revision, paper.items.length, layout, spacing, viewMode])
   const blocks = useMemo(
     () =>
       paper.items.map((item, i) => (
@@ -63,16 +65,17 @@ export function PaperPageView(props: PageProps) {
           isStudentSheet={student}
           layout={layout}
           density={effectiveDensity}
+          spacing={spacing}
         />
       )),
-    [paper.items, sectionSummary, student, layout, effectiveDensity],
+    [paper.items, sectionSummary, student, layout, effectiveDensity, spacing],
   )
   const cover = (
     <PaperCover
       paper={paper}
       sections={sectionSummary.length}
       isStudentSheet={student}
-      compact={wide && effectiveDensity >= 1}
+      compact={spacing === 'compact' || (wide && effectiveDensity >= 1)}
     />
   )
   useLayoutEffect(() => {
@@ -94,8 +97,8 @@ export function PaperPageView(props: PageProps) {
   }, [blocks, paper, effectiveDensity])
   const pages = useMemo(() => paginatePaper(layout, sizes[0] || 0, sizes.slice(1)), [layout, sizes])
   useLayoutEffect(() => {
-    if (wide && sizes.length === paper.items.length + 1 && pages.length > 2 && a3Density < 3) {
-      setA3Density((d) => (d < 3 ? ((d + 1) as 0 | 1 | 2 | 3) : d))
+    if (wide && sizes.length === paper.items.length + 1 && pages.length > 2 && a3Density < 1) {
+      setA3Density(1)
     }
   }, [wide, sizes.length, paper.items.length, pages.length, a3Density])
   useLayoutEffect(close, [paper, close])
@@ -104,6 +107,7 @@ export function PaperPageView(props: PageProps) {
     <>
       <div
         className="stage-ruler physical-page"
+        data-spacing={spacing}
         data-a3-density={wide ? effectiveDensity : undefined}
         aria-hidden="true"
         inert
@@ -127,6 +131,7 @@ export function PaperPageView(props: PageProps) {
           return (
             <div
               className="physical-page stage-face"
+              data-spacing={spacing}
               data-a3-density={wide ? effectiveDensity : undefined}
               style={{ width, height }}
             >

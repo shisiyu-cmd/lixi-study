@@ -12,7 +12,7 @@ import pypdfium2 as pdfium
 import qrcode
 import typst
 
-from app.services.print_layout import page_setup, resolve_sheet_size
+from app.services.print_layout import normalize_spacing, page_setup, resolve_sheet_size
 
 _SHEET_PDFIUM_LOCK = Lock()
 
@@ -242,7 +242,7 @@ def _components(rule_h: float = 10.0, short_h: float = 15.0) -> str:
 """
 
 
-def compile_answer_sheet_typst_pdf(paper, sid: str, layout: str = "a4_single") -> bytes:
+def compile_answer_sheet_typst_pdf(paper, sid: str, layout: str = "a4_single", spacing: str = "writing") -> bytes:
     choices, blanks, essays = [], [], []
     for i, item in enumerate(paper.items, 1):
         if item.get("choices"):
@@ -256,74 +256,100 @@ def compile_answer_sheet_typst_pdf(paper, sid: str, layout: str = "a4_single") -
             blanks.append((i, item))
 
     is_a3 = resolve_sheet_size(layout) == "a3"
-    # On A3 answer sheets, progressively proportion essay boxes so standard full-subject
-    # exams fit cleanly onto one double-sided A3 sheet (2 pages / 4 panels).
+    spacing_mode = normalize_spacing(spacing)
+    # Two-tier sheet spacing: writing preserves generous answering boxes (never collapsing sketch/lines unnecessarily);
+    # compact trims box heights to minimize total physical sheets while preserving exact OMR bubble dimensions.
     if is_a3:
-        profiles = [
-            dict(essay_scale=1.0, min_essay=82, line_gap=9.5, sketch_h=26, fill_scale=1.0, rule_h=10.0, short_h=15.0, gap_mm=2.5, gutter_mm=16),
-            dict(essay_scale=0.72, min_essay=72, line_gap=8.5, sketch_h=20, fill_scale=0.88, rule_h=8.8, short_h=13.5, gap_mm=2.0, gutter_mm=14),
-            dict(essay_scale=0.56, min_essay=62, line_gap=7.8, sketch_h=16, fill_scale=0.80, rule_h=8.0, short_h=12.5, gap_mm=1.6, gutter_mm=12),
-            dict(essay_scale=0.45, min_essay=54, line_gap=7.2, sketch_h=12, fill_scale=0.72, rule_h=7.4, short_h=11.5, gap_mm=1.3, gutter_mm=11),
-            dict(essay_scale=0.35, min_essay=46, line_gap=6.6, sketch_h=0, fill_scale=0.66, rule_h=6.8, short_h=10.5, gap_mm=1.0, gutter_mm=10),
-        ]
+        if spacing_mode == "writing":
+            profiles = [
+                dict(essay_scale=1.0, min_essay=84, line_gap=9.5, sketch_h=26, fill_scale=1.0, rule_h=10.0, short_h=15.0, gap_mm=2.5, gutter_mm=16),
+                dict(essay_scale=0.80, min_essay=74, line_gap=8.8, sketch_h=22, fill_scale=0.92, rule_h=9.0, short_h=14.0, gap_mm=2.2, gutter_mm=14.5),
+                dict(essay_scale=0.64, min_essay=64, line_gap=8.0, sketch_h=18, fill_scale=0.84, rule_h=8.2, short_h=13.0, gap_mm=1.8, gutter_mm=13),
+                dict(essay_scale=0.50, min_essay=56, line_gap=7.4, sketch_h=14, fill_scale=0.76, rule_h=7.6, short_h=12.0, gap_mm=1.4, gutter_mm=11.5),
+                dict(essay_scale=0.38, min_essay=48, line_gap=6.8, sketch_h=0, fill_scale=0.68, rule_h=7.0, short_h=11.0, gap_mm=1.1, gutter_mm=10.5),
+            ]
+        else:
+            profiles = [
+                dict(essay_scale=0.68, min_essay=64, line_gap=8.2, sketch_h=18, fill_scale=0.84, rule_h=8.4, short_h=13.0, gap_mm=1.8, gutter_mm=13),
+                dict(essay_scale=0.52, min_essay=54, line_gap=7.4, sketch_h=12, fill_scale=0.76, rule_h=7.6, short_h=12.0, gap_mm=1.4, gutter_mm=11.5),
+                dict(essay_scale=0.38, min_essay=46, line_gap=6.8, sketch_h=0, fill_scale=0.68, rule_h=6.8, short_h=10.8, gap_mm=1.1, gutter_mm=10),
+            ]
     else:
-        profiles = [
-            dict(essay_scale=1.0, min_essay=85, line_gap=9.5, sketch_h=26, fill_scale=1.0, rule_h=10.0, short_h=15.0, gap_mm=2.5, gutter_mm=18),
-        ]
+        if spacing_mode == "writing":
+            profiles = [
+                dict(essay_scale=1.0, min_essay=88, line_gap=9.5, sketch_h=26, fill_scale=1.0, rule_h=10.0, short_h=15.0, gap_mm=2.6, gutter_mm=18),
+                dict(essay_scale=0.84, min_essay=76, line_gap=8.8, sketch_h=22, fill_scale=0.90, rule_h=9.0, short_h=13.8, gap_mm=2.1, gutter_mm=16),
+            ]
+        else:
+            profiles = [
+                dict(essay_scale=0.72, min_essay=66, line_gap=8.2, sketch_h=18, fill_scale=0.84, rule_h=8.4, short_h=13.0, gap_mm=1.8, gutter_mm=16),
+                dict(essay_scale=0.56, min_essay=56, line_gap=7.4, sketch_h=12, fill_scale=0.76, rule_h=7.6, short_h=11.8, gap_mm=1.4, gutter_mm=14),
+            ]
+
+    def _compile_sheet(root: Path, hdr: str, prof: dict) -> tuple[bytes, int]:
+        blocks = [hdr]
+        numbers = iter("一二三")
+        if choices:
+            blocks.append(
+                f"#heading[{next(numbers)}、选择题　#text(size: 8pt)[单选、多选均用 2B 铅笔规范填涂，标“多”为多选题]]"
+            )
+            for start in range(0, len(choices), 10):
+                groups = [_choice_group(choices[start : start + 5])]
+                if start + 5 < len(choices):
+                    groups.append(_choice_group(choices[start + 5 : start + 10]))
+                blocks.append(
+                    "#block(width: 100%, breakable: false)[#grid(columns: (1fr, 1fr), gutter: 5mm, "
+                    + ", ".join("[" + g + "]" for g in groups)
+                    + ")]"
+                )
+        if blanks:
+            blocks.append(
+                f"#heading[{next(numbers)}、填空与实验探究题　#text(size: 8pt)[请在对应题号横线上规范书写公式、单位或结论]]"
+            )
+            blocks.extend(_fill_rows(blanks, fill_scale=float(prof["fill_scale"])))
+        if essays:
+            blocks.append(
+                f"#heading[{next(numbers)}、解答题　#text(size: 8pt)[请在黑色矩形边框内写出必要的文字说明、方程式和重要演算步骤，超出边框无效]]"
+            )
+            blocks.extend(
+                _essay(
+                    i,
+                    item,
+                    essay_scale=float(prof["essay_scale"]),
+                    min_essay=int(prof["min_essay"]),
+                    line_gap=float(prof["line_gap"]),
+                    sketch_h=int(prof["sketch_h"]),
+                )
+                for i, item in essays
+            )
+        body = f"\n#v({prof['gap_mm']}mm)\n".join(blocks)
+        if is_a3:
+            body = f"#columns(2, gutter: {prof['gutter_mm']}mm)[\n" + body + "\n]"
+        path = root / "sheet.typ"
+        path.write_text(
+            page_setup(layout, sheet=True)
+            + _components(float(prof["rule_h"]), float(prof["short_h"]))
+            + body,
+            encoding="utf-8",
+        )
+        pdf_bytes = typst.compile(str(path))
+        return pdf_bytes, _sheet_page_count(pdf_bytes)
 
     with TemporaryDirectory() as folder:
         root = Path(folder)
         hdr = _header(paper, sid, root)
-        path = root / "sheet.typ"
-        last_pdf = b""
-        for idx, prof in enumerate(profiles):
-            blocks = [hdr]
-            numbers = iter("一二三")
-            if choices:
-                blocks.append(
-                    f"#heading[{next(numbers)}、选择题　#text(size: 8pt)[单选、多选均用 2B 铅笔规范填涂，标“多”为多选题]]"
-                )
-                for start in range(0, len(choices), 10):
-                    groups = [_choice_group(choices[start : start + 5])]
-                    if start + 5 < len(choices):
-                        groups.append(_choice_group(choices[start + 5 : start + 10]))
-                    blocks.append(
-                        "#block(width: 100%, breakable: false)[#grid(columns: (1fr, 1fr), gutter: 5mm, "
-                        + ", ".join("[" + g + "]" for g in groups)
-                        + ")]"
-                    )
-            if blanks:
-                blocks.append(
-                    f"#heading[{next(numbers)}、填空与实验探究题　#text(size: 8pt)[请在对应题号横线上规范书写公式、单位或结论]]"
-                )
-                blocks.extend(_fill_rows(blanks, fill_scale=float(prof["fill_scale"])))
-            if essays:
-                blocks.append(
-                    f"#heading[{next(numbers)}、解答题　#text(size: 8pt)[请在黑色矩形边框内写出必要的文字说明、方程式和重要演算步骤，超出边框无效]]"
-                )
-                blocks.extend(
-                    _essay(
-                        i,
-                        item,
-                        essay_scale=float(prof["essay_scale"]),
-                        min_essay=int(prof["min_essay"]),
-                        line_gap=float(prof["line_gap"]),
-                        sketch_h=int(prof["sketch_h"]),
-                    )
-                    for i, item in essays
-                )
-            body = f"\n#v({prof['gap_mm']}mm)\n".join(blocks)
-            if is_a3:
-                body = f"#columns(2, gutter: {prof['gutter_mm']}mm)[\n" + body + "\n]"
-            path.write_text(
-                page_setup(layout, sheet=True)
-                + _components(float(prof["rule_h"]), float(prof["short_h"]))
-                + body,
-                encoding="utf-8",
-            )
-            last_pdf = typst.compile(str(path))
-            if not is_a3 or idx == len(profiles) - 1:
-                return last_pdf
-            if _sheet_page_count(last_pdf) <= 2:
-                return last_pdf
-        return last_pdf
+        if is_a3:
+            last_pdf = b""
+            for idx, prof in enumerate(profiles):
+                pdf_bytes, pages = _compile_sheet(root, hdr, prof)
+                last_pdf = pdf_bytes
+                if idx == len(profiles) - 1 or pages <= 2:
+                    return last_pdf
+            return last_pdf
+        # A4 answer sheet: if base profile hits an odd page count >= 3, check if gentler step-down saves a physical sheet
+        pdf0, p0 = _compile_sheet(root, hdr, profiles[0])
+        if p0 >= 3 and p0 % 2 == 1 and len(profiles) > 1:
+            pdf1, p1 = _compile_sheet(root, hdr, profiles[1])
+            if p1 <= p0 - 1:
+                return pdf1
+        return pdf0

@@ -26,6 +26,7 @@ export interface ExportHistoryItem {
   fileName: string
   kind: string
   layout?: string
+  spacing?: string
   paperId?: number
   paperMode?: string
   paperTitle?: string
@@ -106,6 +107,7 @@ const exportHistoryListeners = new Set<Listener<ExportHistoryItem[]>>()
 let pendingDownloadMeta: {
   kind: string
   layout?: string
+  spacing?: string
   paperId?: number
   paperMode?: string
   paperTitle?: string
@@ -148,6 +150,7 @@ function emitExportHistory() {
 export function markPendingDownload(meta: {
   kind: string
   layout?: string
+  spacing?: string
   paperId?: number
   paperMode?: string
   paperTitle?: string
@@ -267,6 +270,7 @@ export function initDesktopBridge(): void {
             fileName: fileName || meta?.fileName || '导出文件',
             kind: meta?.kind || 'file',
             layout: meta?.layout,
+            spacing: meta?.spacing,
             paperId: meta?.paperId,
             paperMode: meta?.paperMode,
             paperTitle: meta?.paperTitle,

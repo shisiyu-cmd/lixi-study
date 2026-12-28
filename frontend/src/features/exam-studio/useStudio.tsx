@@ -606,8 +606,8 @@ export function useStudio({
       wait(false)
     }
   }
-  const files = (p: Paper, kind: string, layout?: string, expectedRevision?: string) => {
-    const meta = { kind, layout, paperId: p.id, paperMode: p.mode, paperTitle: p.title }
+  const files = (p: Paper, kind: string, layout?: string, expectedRevision?: string, spacing?: string) => {
+    const meta = { kind, layout, spacing, paperId: p.id, paperMode: p.mode, paperTitle: p.title }
     if (kind === 'spec') {
       return download(paperPath(p) + '/spec.xlsx', p.title + '-' + p.id + '-双向细目表.xlsx', meta).catch(
         (e) => notify(e.message),
@@ -615,12 +615,13 @@ export function useStudio({
     }
     const qs = new URLSearchParams()
     if (layout && ['student', 'key', 'word', 'answers', 'sheet', 'zip'].includes(kind)) qs.set('layout', layout)
+    if (spacing && ['student', 'key', 'word', 'answers', 'sheet', 'zip'].includes(kind)) qs.set('spacing', spacing)
     if (expectedRevision && ['student', 'key', 'sheet'].includes(kind)) qs.set('expected_revision', expectedRevision)
     const suffix = qs.toString() ? '?' + qs.toString() : ''
     const ext = kind === 'zip' ? '.zip' : ['word', 'answers'].includes(kind) ? '.docx' : '.pdf'
     return download(
       paperPath(p) + '/pdf/' + kind + suffix,
-      p.title + '-' + p.id + '-' + kind + (layout ? '-' + layout : '') + ext,
+      p.title + '-' + p.id + '-' + kind + (layout ? '-' + layout : '') + (spacing ? '-' + spacing : '') + ext,
       meta,
     ).catch((e) => notify(e.message))
   }

@@ -98,7 +98,7 @@ export function action<T = unknown>(path: string, data?: unknown, method = 'POST
 export async function download(
   path: string,
   name: string,
-  meta?: { kind?: string; layout?: string; paperId?: number; paperMode?: string; paperTitle?: string },
+  meta?: { kind?: string; layout?: string; spacing?: string; paperId?: number; paperMode?: string; paperTitle?: string },
 ) {
   const res = await authorized('/api/v1' + path)
   const blob = await res.blob()
@@ -106,6 +106,7 @@ export async function download(
     markPendingDownload({
       kind: meta?.kind || 'file',
       layout: meta?.layout,
+      spacing: meta?.spacing,
       paperId: meta?.paperId,
       paperMode: meta?.paperMode,
       paperTitle: meta?.paperTitle,
@@ -121,6 +122,7 @@ export async function download(
       fileName: name,
       kind: meta?.kind || 'file',
       layout: meta?.layout,
+      spacing: meta?.spacing,
       paperId: meta?.paperId,
       paperMode: meta?.paperMode,
       paperTitle: meta?.paperTitle,

@@ -351,6 +351,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
       if (!workspace.activeKey) return
       workspace.updateTabMeta(workspace.activeKey, {
         layout: vp.layout,
+        spacing: vp.spacing,
         viewMode: vp.viewMode,
         previewMode: vp.previewMode,
         selectedIndex: vp.selectedIndex,
@@ -1354,6 +1355,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
                   (workspace.activeTab.kind === 'paper_draft' || workspace.activeTab.kind === 'paper')
                     ? {
                         layout: workspace.activeTab.layout,
+                        spacing: workspace.activeTab.spacing,
                         viewMode: workspace.activeTab.viewMode,
                         previewMode: workspace.activeTab.previewMode,
                         selectedIndex: workspace.activeTab.selectedIndex,
@@ -1451,7 +1453,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
 
         <StatusBar
           runtimeMode={buildInfo?.runtime_mode || (shell.connected ? 'desktop' : 'web')}
-          buildVersion={buildInfo?.product_version || '1.2.2'}
+          buildVersion={buildInfo?.product_version || '1.2.3'}
           updateAvailableVersion={updateAvailableVersion}
           saveState={computedSaveState}
           saveDetail={computedSaveDetail}
@@ -1508,10 +1510,15 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
           if (!item.paperId) return
           const base = item.paperMode === 'draft' ? `/paper-drafts/${item.paperId}` : `/papers/${item.paperId}`
           const kind = item.kind || 'student'
-          const path = kind === 'spec' ? `${base}/spec.xlsx` : `${base}/pdf/${kind}${item.layout ? '?layout=' + item.layout : ''}`
+          const qs = new URLSearchParams()
+          if (item.layout) qs.set('layout', item.layout)
+          if (item.spacing) qs.set('spacing', item.spacing)
+          const suffix = qs.toString() ? '?' + qs.toString() : ''
+          const path = kind === 'spec' ? `${base}/spec.xlsx` : `${base}/pdf/${kind}${suffix}`
           void download(path, item.fileName, {
             kind,
             layout: item.layout,
+            spacing: item.spacing,
             paperId: item.paperId,
             paperMode: item.paperMode,
             paperTitle: item.paperTitle,

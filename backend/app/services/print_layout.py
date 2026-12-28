@@ -4,6 +4,11 @@ from typing import Literal
 
 Layout = Literal["a4_single", "a4_double", "a3_double"]
 PreviewKind = Literal["student", "key", "sheet"]
+SpacingMode = Literal["writing", "compact"]
+
+
+def normalize_spacing(spacing: str | None) -> SpacingMode:
+    return "compact" if spacing == "compact" else "writing"
 
 
 def resolve_sheet_size(layout: str | None) -> str:

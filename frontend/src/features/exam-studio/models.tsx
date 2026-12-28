@@ -277,6 +277,7 @@ export type Paper = {
 export type Role = 'teacher' | 'parent' | 'student'
 export type PaperViewportState = {
   layout?: 'a4_single' | 'a4_double' | 'a3_double'
+  spacing?: 'writing' | 'compact'
   viewMode?: 'student' | 'key' | 'sheet' | 'spec'
   previewMode?: 'edit' | 'proof'
   selectedIndex?: number

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Bot, Check, Copy, Expand, Monitor, PanelLeftClose, PanelLeftOpen, PanelRight, Redo2, RefreshCw, Shrink, Trash2, Undo2 } from 'lucide-react'
 import { ExportMenu } from '../features/exam-studio/ExportMenu'
-import { layoutOptions, paperSpec, type Layout, type Kind } from '../features/exam-studio/paperSpecs'
+import { layoutOptions, paperSpec, spacingOptions, type Layout, type Kind, type SpacingMode } from '../features/exam-studio/paperSpecs'
 import {
   bookTitleOf,
   type CandidateCard,
@@ -21,7 +21,7 @@ import { ProofPageView } from './paper-preview/ProofPageView'
 
 export interface Props {
   paper: Paper
-  onDownload: (kind: string, layout?: string, expectedRevision?: string) => Promise<void> | void
+  onDownload: (kind: string, layout?: string, expectedRevision?: string, spacing?: SpacingMode) => Promise<void> | void
   onClose: () => void
   editable?: boolean
   busy?: boolean
@@ -114,14 +114,34 @@ export function ExamPaperPreview(props: Props) {
     onStartPresentation,
   } = props
   const [layout, chooseLayout] = useState<Layout>(initialViewport?.layout || 'a4_single')
+  const [spacing, setSpacingState] = useState<SpacingMode>(() => {
+    if (initialViewport?.spacing === 'compact' || initialViewport?.spacing === 'writing') {
+      return initialViewport.spacing
+    }
+    try {
+      const saved = localStorage.getItem('lixi_preview_spacing')
+      if (saved === 'compact' || saved === 'writing') return saved
+    } catch {
+      // ignore storage errors
+    }
+    return 'writing'
+  })
+  const chooseSpacing = (next: SpacingMode) => {
+    setSpacingState(next)
+    try {
+      localStorage.setItem('lixi_preview_spacing', next)
+    } catch {
+      // ignore storage errors
+    }
+  }
   const [mode, setMode] = useState<'edit' | 'proof'>(initialViewport?.previewMode || 'edit')
   const spec = paperSpec(layout)
   const [download, setDownload] = useState('')
-  async function runDownload(kind: string, layoutArg?: string, expectedRevision?: string) {
+  async function runDownload(kind: string, layoutArg?: string, expectedRevision?: string, spacingArg?: SpacingMode) {
     if (download) return
     setDownload(kind)
     try {
-      await onDownload(kind, layoutArg, expectedRevision)
+      await onDownload(kind, layoutArg, expectedRevision, spacingArg ?? spacing)
     } finally {
       setDownload('')
     }
@@ -268,13 +288,14 @@ export function ExamPaperPreview(props: Props) {
   useEffect(() => {
     onViewportChange?.({
       layout,
+      spacing,
       viewMode,
       previewMode: mode,
       selectedIndex,
       pageIndex,
       zoom,
     })
-  }, [layout, viewMode, mode, selectedIndex, pageIndex, zoom, onViewportChange])
+  }, [layout, spacing, viewMode, mode, selectedIndex, pageIndex, zoom, onViewportChange])
 
   const selectedItem = paper.items[selectedIndex]
   const ptsDirty = Boolean(selectedItem && draftPts !== Number(selectedItem.points ?? 5))
@@ -420,6 +441,7 @@ export function ExamPaperPreview(props: Props) {
             <ExportMenu
               paper={paper}
               activeLayout={layout}
+              activeSpacing={spacing}
               omr={paper.mode !== 'draft' && (paper.omr_available ?? paper.choice)}
               download={download}
               externalOpen={preflightOpen}
@@ -457,10 +479,16 @@ export function ExamPaperPreview(props: Props) {
                 change={chooseLayout}
                 options={layoutOptions}
               />
+              <SegmentedControl<SpacingMode>
+                label="布局空间"
+                value={spacing}
+                change={chooseSpacing}
+                options={spacingOptions}
+              />
             </div>
             <span className="stage-format">
               {spec.name} 配套（{spec.dimensions}
-              {spec.wide ? ' 对折' : ''}）
+              {spec.wide ? ' 对折' : ''}） · {spacing === 'writing' ? '留白作答（含大题手写区）' : '省纸紧凑（控页省纸）'}
             </span>
             {viewMode !== 'sheet' && (
               <SegmentedControl<'edit' | 'proof'>
@@ -766,11 +794,12 @@ export function ExamPaperPreview(props: Props) {
         </div>
       ) : viewMode === 'sheet' || mode === 'proof' ? (
         <ProofPageView
-          key={layout + viewMode}
+          key={layout + ':' + spacing + ':' + viewMode}
           kind={viewMode}
           layout={layout}
+          spacing={spacing}
           paper={paper}
-          onSheet={() => runDownload('sheet', layout)}
+          onSheet={() => runDownload('sheet', layout, undefined, spacing)}
           busy={!!download}
           initialPage={pageIndex}
           onPageChange={setPageIndex}
@@ -796,10 +825,11 @@ export function ExamPaperPreview(props: Props) {
           >
             <div className="min-w-0">
               <PaperPageView
-                key={layout + viewMode}
+                key={layout + ':' + spacing + ':' + viewMode}
                 {...props}
                 onOpenCandidates={onPreviewCandidates ? (i, m, t) => openCandidateCompare(i, m, t) : undefined}
                 layout={layout}
+                spacing={spacing}
                 viewMode={viewMode}
                 sectionSummary={sectionSummary}
                 bookLabelOf={bookLabelOf}

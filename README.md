@@ -1,10 +1,18 @@
-# 理析学情（LixiStudy · v1.2.2）
+# 理析学情（LixiStudy · v1.2.3）
 
 面向个人家教和学校班级的初高中数理化生全功能三端学情诊断、教材知识图谱、智能出卷与 Windows/macOS 桌面工作台。后端采用 FastAPI + SQLAlchemy（单机 SQLite 与生产级 PostgreSQL 16/pgvector + Redis 编排），前端采用 React + TypeScript + Vite + Tailwind，并同步提供 Windows WebView2 / macOS WKWebView 原生桌面端、手机端移动伴侣体验与微信小程序端。
 
 > **源码可用许可与隐私说明**：本项目原创源码、人教版 252 节点知识库、全部原创母题/创新题与矢量配图引擎采用 [LixiStudy Non-Commercial + NO CLAUDE License (NC-NO-CLAUDE-1.0)](./LICENSE)（基于 `MIT + NO CLAUDE / No Capture License` 改写，**源码可用、禁止一切未经书面授权的商业用途，并明确禁止 Anthropic / Claude 及相关爬虫/模型抓取、训练、蒸馏或评测**）。仓库**不包含**任何 API Key、`.env`、学生档案、原卷图片或真实数据库；首次运行请复制 `backend/.env.example` 为 `backend/.env` 后在本机填写所需配置。
 >
 > **第三方公开题包许可与免责声明**：仓库 `backend/app/seeds/open_bank/` 内随附了 11 份整理后的公开外部题包（共 107,012 题，用于「网络题库」开箱检索；正式组卷与换题默认不自动抽入，教师可在工作台显式开启「联动本地题包」按需引入并标示「待核对」，含未核对外部题的答卷交卷后强制进入教师待复核队列），各题包仍**沿用各自上游原始许可协议**（如 `C-MHChem` 为 MIT、`GAOKAO-Bench`/`GAOKAO-MM` 为 Apache-2.0、`CMID`/`ARC-ZH` 为 CC BY-SA 4.0）；其中整理自公开数据集 `zhenliuu/k12-multidisciplinary` 的 `K12-*` 题包上游未明确商用授权，仅作非商用教学研究与本地备课参考。商业再分发前请务必自行核实上游权利归属；如涉及版权异议请提交 Issue，我们将及时核查并移除对应数据。完整来源、版本与校验和见 [backend/app/seeds/open_bank/SOURCES.md](./backend/app/seeds/open_bank/SOURCES.md)。
+
+## v1.2.3 更新（两档可调布局空间与 A3/A4 高整张利用率排版）
+
+[下载 Windows x64 或 macOS Apple Silicon 版](https://github.com/shisiyu-cmd/lixi-study/releases/tag/v1.2.3)。已安装 `v1.2.1` 及以上桌面版可直接在应用内「账号与设置 / 关于理析学情」点击**流式下载并安装**原地升级。
+
+- **新增「留白作答 / 省纸紧凑」两档可调布局空间**：试卷预览工具栏新增「布局空间」切换开关，交互编题、印前真页、PDF 试卷、配套答题卡、Word（`.docx`）、整套 ZIP 及工作区标签状态全程同步记忆。
+- **留白作答（默认）**：修复旧版 A3 过度压缩导致题目拥挤与大题作答框消失的问题。按题型、分值和小问数自动配足带淡虚线引导线的手写框与双栏多空填答留白；A3/A4 均按双面整张高利用率自动调度（如全科标准卷在 A3 下自然铺满正反 4 版且不超 1 张 A3，A4 自动规避只多出几行的残页与背面大片闲置）。
+- **省纸紧凑**：面向搭配答题卡打印或少纸练习场景，A4 单栏可将多数全真卷收束至单张双面（2 页），同时保证清晰可读字号、明确题距与基础作答框，绝不挤压成微缩字或删去作答区。
 
 ## v1.2.2 更新（读卡与理科判分加固、稳定桥接路径与常驻自动接单）
 

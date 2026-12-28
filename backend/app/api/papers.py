@@ -36,7 +36,7 @@ from app.models.entities import (
 from app.models.learning import Enrollment, Evidence, Paper, PaperDraft, Publication
 from app.schemas.schemas import StageType, SubjectType
 from app.services import omr, preview_render
-from app.services.print_layout import Layout, PreviewKind
+from app.services.print_layout import Layout, PreviewKind, SpacingMode
 from app.services.grading import evaluate_score, explanation
 from app.services.ai_variant import VariantUnavailable, supports_ai_variant
 from app.services.catalog import lookup
@@ -523,22 +523,22 @@ def _preview_access(db, user, tid, pid, kind):
 def preview_meta(
     response: Response, pid: int, user=Depends(get_current_user), tid: int | None = tenant_header,
     db: Session = Depends(get_db),
-    kind: PreviewKind = "student", layout: Layout = "a4_single",
+    kind: PreviewKind = "student", layout: Layout = "a4_single", spacing: SpacingMode = "writing",
 ):
     p, sid = _preview_access(db, user, tid, pid, kind)
     response.headers["Cache-Control"] = "private, no-store"
-    return preview_render.metadata(p, sid, kind, layout)
+    return preview_render.metadata(p, sid, kind, layout, spacing=spacing)
 
 
 @router.get("/papers/{pid}/preview-pages/{page_no}.png")
 def preview_page(
     page_no: int, pid: int, user=Depends(get_current_user), tid: int | None = tenant_header,
     db: Session = Depends(get_db),
-    kind: PreviewKind = "student", layout: Layout = "a4_single",
+    kind: PreviewKind = "student", layout: Layout = "a4_single", spacing: SpacingMode = "writing",
     scale: float = Query(1.6, ge=0.5, le=2.5), revision: str | None = None,
 ):
     p, sid = _preview_access(db, user, tid, pid, kind)
-    return preview_render.png(p, sid, kind, layout, page_no, scale, revision)
+    return preview_render.png(p, sid, kind, layout, page_no, scale, revision, spacing=spacing)
 
 
 @router.get("/papers/{pid}/presentation")
@@ -575,6 +575,7 @@ def download(
     pid: int,
     kind: Literal["student", "key", "card", "sheet", "zip", "word", "answers"],
     layout: Layout | None = None,
+    spacing: SpacingMode = "writing",
     expected_revision: str | None = None,
     user=Depends(get_current_user),
     tid: int | None = tenant_header,
@@ -585,13 +586,13 @@ def download(
         raise HTTPException(403, "仅老师可下载解析和答题卡")
     sid = db.get(Enrollment, p.student_id).sid
     if kind in ("student", "key", "sheet"):
-        rev, data = preview_render.document(p, sid, kind, layout or "a4_single")
+        rev, data = preview_render.document(p, sid, kind, layout or "a4_single", spacing=spacing)
         if expected_revision and expected_revision != rev:
             raise HTTPException(409, "试卷内容已变动，请刷新印前真页核对后再导出")
         return Response(data, media_type="application/pdf", headers={"X-Document-Revision": rev})
     if kind in ("word", "answers"):
         return Response(
-            omr.word(p, sid, kind == "answers", layout=layout or "a4_double"),
+            omr.word(p, sid, kind == "answers", layout=layout or "a4_double", spacing=spacing),
             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         )
     if kind == "card" and not omr.supports_card(p.items):
@@ -605,13 +606,13 @@ def download(
                     raise HTTPException(403, "无权导出该试卷")
                 sid = db.get(Enrollment, item.student_id).sid
                 for part in ("student", "key", "sheet"):
-                    _, data = preview_render.document(item, sid, part, layout or "a4_single")
+                    _, data = preview_render.document(item, sid, part, layout or "a4_single", spacing=spacing)
                     suffix = "-" + (layout or "a4_single") if part == "sheet" else ""
                     z.writestr(f"{sid}-{item.id}-{part}{suffix}.pdf", data)
                 if omr.supports_card(item.items):
                     z.writestr(f"{sid}-{item.id}-card.pdf", omr.pdf(item, sid, "card"))
         return Response(buf.getvalue(), media_type="application/zip")
-    return Response(omr.pdf(p, sid, kind, layout=layout or "a4_single"), media_type="application/pdf")
+    return Response(omr.pdf(p, sid, kind, layout=layout or "a4_single", spacing=spacing), media_type="application/pdf")
 
 
 class ReplaceItemBody(BaseModel):

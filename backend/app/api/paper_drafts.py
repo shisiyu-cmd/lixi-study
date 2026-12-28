@@ -34,7 +34,7 @@ from app.models.learning import AgentJob, Paper, PaperDraft, WorkspaceCheckpoint
 from app.schemas.paper_requests import DraftRequest
 from app.schemas.schemas import StageType, SubjectType
 from app.services import omr, preview_render
-from app.services.print_layout import Layout, PreviewKind
+from app.services.print_layout import Layout, PreviewKind, SpacingMode
 
 router = APIRouter(prefix="/api/v1/paper-drafts")
 
@@ -354,39 +354,40 @@ def spec(draft=Depends(draft_by_id), db: Session = Depends(get_db)):
 @router.get("/{pid}/preview-meta")
 def preview_meta(
     response: Response, draft=Depends(draft_by_id),
-    kind: PreviewKind = "student", layout: Layout = "a4_single",
+    kind: PreviewKind = "student", layout: Layout = "a4_single", spacing: SpacingMode = "writing",
 ):
     p, sid = draft, "________"
     response.headers["Cache-Control"] = "private, no-store"
-    return preview_render.metadata(p, sid, kind, layout)
+    return preview_render.metadata(p, sid, kind, layout, spacing=spacing)
 
 
 @router.get("/{pid}/preview-pages/{page_no}.png")
 def preview_page(
     page_no: int, draft=Depends(draft_by_id),
-    kind: PreviewKind = "student", layout: Layout = "a4_single",
+    kind: PreviewKind = "student", layout: Layout = "a4_single", spacing: SpacingMode = "writing",
     scale: float = Query(1.6, ge=0.5, le=2.5), revision: str | None = None,
 ):
     p, sid = draft, "________"
-    return preview_render.png(p, sid, kind, layout, page_no, scale, revision)
+    return preview_render.png(p, sid, kind, layout, page_no, scale, revision, spacing=spacing)
 
 
 @router.get("/{pid}/pdf/{kind}")
 def export(
     kind: Literal["student", "key", "sheet", "zip", "word", "answers"],
     layout: Layout | None = None,
+    spacing: SpacingMode = "writing",
     expected_revision: str | None = None,
     draft=Depends(draft_by_id),
 ):
     sid = "________"
     if kind in ("student", "key", "sheet"):
-        rev, data = preview_render.document(draft, sid, kind, layout or "a4_single")
+        rev, data = preview_render.document(draft, sid, kind, layout or "a4_single", spacing=spacing)
         if expected_revision and expected_revision != rev:
             raise HTTPException(409, "试卷内容已变动，请刷新印前真页核对后再导出")
         return Response(data, media_type="application/pdf", headers={"X-Document-Revision": rev})
     if kind in ("word", "answers"):
         return Response(
-            omr.word(draft, sid, kind == "answers", layout=layout or "a4_double"),
+            omr.word(draft, sid, kind == "answers", layout=layout or "a4_double", spacing=spacing),
             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         )
     if kind == "zip":
@@ -394,7 +395,7 @@ def export(
         with ZipFile(buf, "w", ZIP_DEFLATED) as archive:
             # Older clients expect two entries when they omit the layout.
             for part in (("student", "key", "sheet") if layout else ("student", "key")):
-                _, data = preview_render.document(draft, sid, part, layout or "a4_single")
+                _, data = preview_render.document(draft, sid, part, layout or "a4_single", spacing=spacing)
                 suffix = "-" + layout if part == "sheet" else ""
                 archive.writestr(f"draft-{draft.id}-{part}{suffix}.pdf", data)
         return Response(buf.getvalue(), media_type="application/zip")

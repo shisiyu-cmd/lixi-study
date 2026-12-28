@@ -1,5 +1,5 @@
 import type { PaperItem } from '../../features/exam-studio/models'
-import { figureWidthPx, type Layout } from '../../features/exam-studio/paperSpecs'
+import { figureWidthPx, type Layout, type SpacingMode } from '../../features/exam-studio/paperSpecs'
 import { VectorFigure } from '../FigureBox'
 import { MathText } from '../MathText'
 import { TierBadge } from '../ui'
@@ -20,6 +20,7 @@ export function QuestionBlock({
   isStudentSheet,
   layout,
   density = 0,
+  spacing = 'writing',
 }: {
   item: PaperItem
   idx: number
@@ -27,38 +28,62 @@ export function QuestionBlock({
   isStudentSheet: boolean
   layout: Layout
   density?: 0 | 1 | 2 | 3
+  spacing?: SpacingMode
 }) {
   const sec = secInfo?.title
   const narrow = layout === 'a4_double'
   const a3 = layout === 'a3_double'
+  const compact = spacing === 'compact'
   const isLongChoice = (item.choices || []).some((c) => String(c).length > (narrow ? 7 : 14))
-  const figWidth = item.figure_svg ? figureWidthPx(item, layout, density) : 0
-  const stemCls = a3
-    ? [
-        'text-[13.5px] leading-[1.48] text-slate-900',
-        'text-[12.6px] leading-[1.4] text-slate-900',
-        'text-[11.8px] leading-[1.34] text-slate-900',
-        'text-[11px] leading-[1.28] text-slate-900',
-      ][density]
-    : 'text-[14.5px] leading-relaxed text-slate-900'
-  const subCls = a3
-    ? [
-        'pl-4 space-y-0.5 text-[13px] leading-[1.42] text-slate-800',
-        'pl-4 space-y-0.5 text-[12.2px] leading-[1.36] text-slate-800',
-        'pl-4 space-y-0.5 text-[11.5px] leading-[1.3] text-slate-800',
-        'pl-3.5 space-y-0 text-[10.8px] leading-[1.24] text-slate-800',
-      ][density]
-    : 'pl-5 space-y-1 text-[14px] text-slate-800'
-  const choiceCls = a3
-    ? [
-        'pl-4 grid gap-x-5 gap-y-1 text-[13px]',
-        'pl-4 grid gap-x-4 gap-y-0.5 text-[12.2px]',
-        'pl-4 grid gap-x-4 gap-y-0.5 text-[11.5px]',
-        'pl-3.5 grid gap-x-3 gap-y-0 text-[10.8px]',
-      ][density]
-    : 'pl-5 grid gap-x-6 gap-y-1.5 text-[14px]'
-  const secHeadCls = a3 && density >= 1 ? 'pt-1.5 pb-0.5 border-b border-slate-200' : 'pt-2.5 pb-1 border-b border-slate-200'
-  const secTitleCls = a3 && density >= 2 ? 'text-[13px] font-bold text-slate-950' : a3 ? 'text-[14px] font-bold text-slate-950' : 'text-[15px] font-bold text-slate-950'
+  const figWidth = item.figure_svg ? figureWidthPx(item, layout, density, spacing) : 0
+  const stemCls = compact
+    ? a3
+      ? density >= 1
+        ? 'text-[12.6px] leading-[1.44] text-slate-900'
+        : 'text-[13px] leading-[1.48] text-slate-900'
+      : 'text-[13.5px] leading-[1.5] text-slate-900'
+    : a3
+      ? density >= 1
+        ? 'text-[13.2px] leading-[1.52] text-slate-900'
+        : 'text-[13.8px] leading-[1.56] text-slate-900'
+      : 'text-[14.5px] leading-relaxed text-slate-900'
+  const subCls = compact
+    ? 'pl-4 space-y-0.5 text-[12.4px] leading-[1.42] text-slate-800'
+    : a3
+      ? 'pl-4 space-y-1 text-[13px] leading-[1.48] text-slate-800'
+      : 'pl-5 space-y-1 text-[14px] leading-[1.52] text-slate-800'
+  const choiceCls = compact
+    ? 'pl-4 pb-1 grid gap-x-4 gap-y-1 text-[12.4px]'
+    : a3
+      ? 'pl-4 pb-1.5 grid gap-x-5 gap-y-1.5 text-[13px]'
+      : 'pl-5 pb-1.5 grid gap-x-6 gap-y-1.5 text-[14px]'
+  const secHeadCls = compact ? 'pt-2 pb-0.5 border-b border-slate-200' : 'pt-3 pb-1 border-b border-slate-200'
+  const secTitleCls = compact ? 'text-[13.5px] font-bold text-slate-950' : a3 ? 'text-[14.2px] font-bold text-slate-950' : 'text-[15px] font-bold text-slate-950'
+  const pts = Number(item.points ?? 10)
+  const nSubs = (item.sub_questions || []).length
+  const answerBoxHeightPx = compact
+    ? pts >= 14 || nSubs >= 3
+      ? 74
+      : pts >= 10 || nSubs >= 2
+        ? 64
+        : 54
+    : a3
+      ? density >= 1
+        ? pts >= 14 || nSubs >= 3
+          ? 124
+          : pts >= 10 || nSubs >= 2
+            ? 104
+            : 84
+        : pts >= 14 || nSubs >= 3
+          ? 162
+          : pts >= 10 || nSubs >= 2
+            ? 134
+            : 106
+      : pts >= 14 || nSubs >= 3
+        ? 182
+        : pts >= 10 || nSubs >= 2
+          ? 148
+          : 112
   return (
     <div className="stage-question">
       {secInfo && sec && (
@@ -71,7 +96,7 @@ export function QuestionBlock({
         </div>
       )}
 
-      <div className={a3 && density >= 2 ? 'space-y-1' : a3 ? 'space-y-1.5' : 'space-y-2'}>
+      <div className={compact ? 'space-y-1.5' : 'space-y-2'}>
         <div className={stemCls}>
           <span className="font-bold mr-1">{idx + 1}.</span>
           {!isStudentSheet && item.is_innovation && (
@@ -159,7 +184,7 @@ export function QuestionBlock({
             }`}
           >
             {item.choices.map((opt, j) => (
-              <div key={j} className={a3 && density >= 2 ? 'py-0' : 'py-0.5'}>
+              <div key={j} className="py-0.5">
                 <span className="font-semibold mr-1">{'ABCD'[j]}.</span>
                 <MathText text={opt} />
               </div>
@@ -168,36 +193,38 @@ export function QuestionBlock({
         )}
 
         {isStudentSheet && !item.choices?.length && item.kind === 'manual' && (
-          a3 && density >= 3 ? (
-            <div className="pl-4 text-[11px] text-slate-400 font-sans">解：</div>
+          <div
+            className={`ml-4 mt-1.5 px-3 py-2 border border-slate-300/90 rounded text-xs text-slate-400 font-sans ${
+              compact ? '' : 'stage-answer-box-lined'
+            }`}
+            style={{ minHeight: answerBoxHeightPx }}
+          >
+            解：
+          </div>
+        )}
+
+        {isStudentSheet && !item.choices?.length && item.kind === 'multi_blank' && (
+          compact ? (
+            <div className="pl-5 py-0.5 text-xs text-slate-500 font-sans">
+              答：
+              {(item.sub_questions || []).map((sub, k) => `${sub.label || `(${k + 1})`} __________`).join('　')}
+            </div>
           ) : (
-            <div
-              className={`ml-4 border border-slate-300/90 rounded text-xs text-slate-400 font-sans ${
-                a3
-                  ? [
-                      'mt-1 px-2.5 py-1.5 min-h-[46px]',
-                      'mt-1 px-2 py-1 min-h-[28px]',
-                      'mt-0.5 px-2 py-0.5 min-h-[18px]',
-                      'mt-0.5 px-2 py-0.5 min-h-[14px]',
-                    ][density]
-                  : 'mt-2 p-3 min-h-[84px]'
-              }`}
-            >
-              解：
+            <div className="pl-5 pt-1 pb-2 grid grid-cols-2 gap-x-6 gap-y-3 text-xs text-slate-600 font-sans">
+              {(item.sub_questions || [{ label: '(1)' }, { label: '(2)' }]).map((sub, k) => (
+                <div key={k} className="flex items-end gap-1.5">
+                  <span className="shrink-0">{sub.label || `(${k + 1})`}</span>
+                  <span className="flex-1 border-b border-slate-400/90 h-4" />
+                </div>
+              ))}
             </div>
           )
         )}
 
-        {isStudentSheet && !item.choices?.length && item.kind === 'multi_blank' && (
-          <div className="pl-5 text-xs text-slate-500 font-sans">
-            答：
-            {(item.sub_questions || []).map((_, k) => `(${k + 1}) __________`).join('　')}
-          </div>
-        )}
-
         {isStudentSheet && !item.choices?.length && item.kind !== 'manual' && item.kind !== 'multi_blank' && (
-          <div className="pl-5 text-xs text-slate-500 font-sans">
-            答：________________________________________
+          <div className={`pl-5 ${compact ? 'py-0.5' : 'pt-1 pb-2.5'} text-xs text-slate-500 font-sans flex items-end gap-1.5`}>
+            <span className="shrink-0">答：</span>
+            <span className="flex-1 border-b border-slate-400/90 h-4 max-w-[420px]" />
           </div>
         )}
 

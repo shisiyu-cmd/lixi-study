@@ -383,7 +383,7 @@ def exam_tag_for(paper):
     return f"{start}—{start+1} 学年度{label}"
 
 
-def pdf(paper, sid, kind, layout="a4_single"):
+def pdf(paper, sid, kind, layout="a4_single", spacing="writing"):
     if kind == "card":
         buf = io.BytesIO()
         card(paper, sid).save(buf, format="PDF", resolution=150)
@@ -432,14 +432,15 @@ def pdf(paper, sid, kind, layout="a4_single"):
             for s in item.get("rubric", []):
                 lines.append({"text": f"· 采分点：{s['name']}（{s['points']} 分）", "muted": True})
         elif not item.get("choices") and item.get("kind") == "manual":
-            lines.append({"answer_box": True, "height_pt": 96 if (item.get("points", 0) >= 12) else 72})
+            pts = int(item.get("points") or 10)
+            n_subs = len(sub_qs)
+            base_h = 156 if (pts >= 14 or n_subs >= 3) else 128 if (pts >= 10 or n_subs >= 2) else 96
+            lines.append({"answer_box": True, "height_pt": base_h})
         elif not item.get("choices") and item.get("kind") == "multi_blank":
-            blanks = "　".join(
-                f"{sub.get('label', f'({k + 1})')} ____________" for k, sub in enumerate(sub_qs)
-            )
-            lines.append({"text": f"答：{blanks}", "muted": True})
+            labels = [str(sub.get("label") or f"({k + 1})") for k, sub in enumerate(sub_qs)] or ["(1)", "(2)"]
+            lines.append({"multi_blank_labels": labels})
         elif not item.get("choices"):
-            lines.append({"text": "答：________________________________________", "muted": True})
+            lines.append({"fill_blank": True})
         if item.get("source_note") and item.get("external_id"):
             lines.append({"text": item["source_note"], "muted": True})
         lines.append({"spacer": True})
@@ -452,10 +453,11 @@ def pdf(paper, sid, kind, layout="a4_single"):
         is_key=is_key,
         section_names=section_names,
         layout=layout,
+        spacing=spacing,
     )
 
 
-def word(paper, sid, show_key, layout="a4_double"):
+def word(paper, sid, show_key, layout="a4_double", spacing="writing"):
     first_item = paper.items[0] if paper.items else {}
     exam_tag = exam_tag_for(paper)
     duration = first_item.get("duration_min") or (
@@ -470,11 +472,12 @@ def word(paper, sid, show_key, layout="a4_double"):
         show_key=show_key,
         layout=layout,
         exam_tag=exam_tag,
+        spacing=spacing,
     )
 
 
-def sheet_pdf(paper, sid: str, layout: str = "a4_single") -> bytes:
+def sheet_pdf(paper, sid: str, layout: str = "a4_single", spacing: str = "writing") -> bytes:
     """Printable answer booklet. The fixed-grid OMR card remains independent."""
     from app.services.typeset import compile_answer_sheet_typst_pdf
 
-    return compile_answer_sheet_typst_pdf(paper, sid, layout)
+    return compile_answer_sheet_typst_pdf(paper, sid, layout, spacing=spacing)

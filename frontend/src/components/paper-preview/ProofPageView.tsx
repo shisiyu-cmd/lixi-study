@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { authorized, request } from '../../lib/api'
 import type { Paper } from '../../features/exam-studio/models'
-import { face, paperPath, paperSpec, type Kind, type Layout } from '../../features/exam-studio/paperSpecs'
+import { face, paperPath, paperSpec, spacings, type Kind, type Layout, type SpacingMode } from '../../features/exam-studio/paperSpecs'
 import { Button } from '../ui'
 import { SlideStage } from './SlideStage'
 
@@ -82,6 +82,7 @@ interface Props {
   paper: Paper
   kind: Kind
   layout: Layout
+  spacing: SpacingMode
   onSheet: () => void
   busy: boolean
   initialPage?: number
@@ -95,6 +96,7 @@ interface Props {
 export function ProofPageView({
   paper,
   layout,
+  spacing,
   kind,
   onSheet,
   busy,
@@ -109,7 +111,8 @@ export function ProofPageView({
   const [error, fail] = useState('')
   const [attempt, refresh] = useState(0)
   const root = '/api/v1' + paperPath(paper)
-  const query = '?kind=' + kind + '&layout=' + layout
+  const query = '?kind=' + kind + '&layout=' + layout + '&spacing=' + spacing
+  const spacingLabel = spacings.find((s) => s.value === spacing)?.label || '留白作答'
   const { name, dimensions, wide } = paperSpec(layout)
   const retry = () => refresh((n) => n + 1)
   useEffect(() => {
@@ -143,7 +146,7 @@ export function ProofPageView({
       <div className="stage-proof-label no-print">
         <span>
           {kind === 'sheet' ? '配套 ' + name + (wide ? ' 横版' : ' 竖版') + '答题卡' : 'PDF 印前真页'}（
-          {dimensions}） · 共 {meta.page_count} 面，双面打印需 {meta.sheet_count} 张 {name} 纸
+          {dimensions} · {spacingLabel}） · 共 {meta.page_count} 面，双面打印需 {meta.sheet_count} 张 {name} 纸
           {kind === 'sheet' && ' · 与当前试卷尺寸一致'}
         </span>
         {kind === 'sheet' && (

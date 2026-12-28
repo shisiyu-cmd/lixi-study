@@ -20,8 +20,45 @@ def _pdf_page_count(pdf_bytes: bytes) -> int:
     with _TYPS_PDFIUM_LOCK, closing(pdfium.PdfDocument(pdf_bytes)) as doc:
         return len(doc)
 
+
+def _pdf_layout_metrics(pdf_bytes: bytes, *, landscape_two_col: bool = False) -> tuple[int, int]:
+    """Return (page_count, last_page_fill_pct 0..100) for smart whole-sheet utilization."""
+    import numpy as np
+
+    with _TYPS_PDFIUM_LOCK, closing(pdfium.PdfDocument(pdf_bytes)) as doc:
+        n_pages = len(doc)
+        if n_pages <= 0:
+            return 0, 0
+        page = doc[n_pages - 1]
+        try:
+            bmp = page.render(scale=0.35)
+            try:
+                arr = np.asarray(bmp.to_pil().convert("L"))
+            finally:
+                bmp.close()
+        finally:
+            page.close()
+    h, w = arr.shape
+    # Exclude top/bottom header-footer strips (footer sits at ~96% height) and left binding seal.
+    body = arr[int(h * 0.04) : int(h * 0.92), int(w * 0.07) : int(w * 0.97)]
+    if body.size == 0:
+        return n_pages, 0
+    if landscape_two_col and w > h:
+        mid = body.shape[1] // 2
+        left_col = body[:, : max(1, mid - 4)]
+        right_col = body[:, min(body.shape[1] - 1, mid + 6) :]
+        lys = np.where(np.min(left_col, axis=1) < 238)[0]
+        rys = np.where(np.min(right_col, axis=1) < 238)[0]
+        l_fill = (lys[-1] / left_col.shape[0]) if len(lys) else 0.0
+        r_fill = (rys[-1] / right_col.shape[0]) if len(rys) else 0.0
+        # Two panels on one A3 face: full left + 80% right => 90% face utilization.
+        return n_pages, int(round(((l_fill + r_fill) / 2.0) * 100))
+    ys = np.where(np.min(body, axis=1) < 238)[0]
+    fill = int(round((ys[-1] / body.shape[0]) * 100)) if len(ys) else 0
+    return n_pages, fill
+
 from app.services.diagrams import classify_figure_tier, figure_width_mm, figure_width_pct
-from app.services.print_layout import page_setup
+from app.services.print_layout import normalize_spacing, page_setup
 from app.services.answer_sheet import calc_essay_box_mm as calc_essay_box_mm, compile_answer_sheet_typst_pdf as compile_answer_sheet_typst_pdf
 from docx import Document
 from docx.enum.section import WD_SECTION, WD_ORIENT
@@ -426,17 +463,20 @@ def compile_exam_typst_pdf(
     is_key: bool = False,
     section_names: list[str] | None = None,
     layout: str = "a4_single",
+    spacing: str = "writing",
 ) -> bytes:
     """
     Compile an authentic Chinese Zhongkao/Gaokao exam PDF via Typst:
     - layout: a4_single (A4 单栏) | a4_double (A4 双栏) | a3_double (A3 横向双栏骑马钉)
+    - spacing: writing (留白作答：充足手写区 + 整张高利用率) | compact (省纸紧凑：控页省纸 + 清晰题距与基础作答框)
     - Left-margin vertical sealing line (密封线：装订线内不要答题 / 姓名 / 班级 / 准考证号) on student papers
     - Official top header (绝密★启用前 + 考试名称 + 学科大标题 + 满分/时长)
     - Score summary table (题号 | 一 | 二 | 三 | 四 | 总分) + 注意事项 box
-    - Aligned 2x2 / 4-column choice grids, crisp vector SVG diagrams, and clean boxed essay answer zones
+    - Aligned 2x2 / 4-column choice grids, crisp vector SVG diagrams, and clean lined/boxed essay answer zones
     - Never prints [基础]/[压轴] tags on student papers
     """
     layout = layout if layout in ("a4_single", "a4_double", "a3_double") else "a4_single"
+    spacing_mode = normalize_spacing(spacing)
     is_a3 = layout == "a3_double"
     is_double = layout in ("a4_double", "a3_double")
     sec_nums = ["一", "二", "三", "四"][: max(1, min(4, len(section_names or ["一"])))]
@@ -444,34 +484,140 @@ def compile_exam_typst_pdf(
     score_hdr = ", ".join([f"[*题号*]"] + [f"[*{c}*]" for c in sec_nums] + ["[*总分*]"])
     score_empty = ", ".join(["[得分]"] + ["[]"] * (len(sec_nums) + 1))
 
-    # A3 exams are printed on a single A3 sheet (front 1-2 + back 3-4 = 2 pages max).
-    # Start with comfortable Chinese exam proportions and progressively tighten only if
-    # the compiled paper overflows onto a second A3 sheet.
-    if is_a3:
-        profiles = [
-            dict(text_pt=9.8, leading=0.62, spacing=0.42, q_above=3.0, q_below=4.5,
-                 margins=(12, 13, 14 if is_key else 23, 12), gutter=15, fig_scale=0.94,
-                 box_scale=0.60, compact_cover=False, choice_rg=4, sec_above=5, sec_below=2.5),
-            dict(text_pt=9.2, leading=0.54, spacing=0.32, q_above=2.2, q_below=3.2,
-                 margins=(11, 12, 12 if is_key else 22, 11), gutter=13, fig_scale=0.80,
-                 box_scale=0.35, compact_cover=True, choice_rg=3.5, sec_above=4, sec_below=2),
-            dict(text_pt=8.7, leading=0.47, spacing=0.24, q_above=1.6, q_below=2.4,
-                 margins=(10, 11, 11 if is_key else 21, 10), gutter=11, fig_scale=0.68,
-                 box_scale=0.18, compact_cover=True, choice_rg=3, sec_above=3.2, sec_below=1.6),
-            dict(text_pt=8.2, leading=0.42, spacing=0.18, q_above=1.2, q_below=1.8,
-                 margins=(9, 10, 10 if is_key else 20, 9), gutter=9, fig_scale=0.58,
-                 box_scale=0.0, compact_cover=True, choice_rg=2.5, sec_above=2.5, sec_below=1.2),
+    # Two-tier spacing profiles calibrated for high whole-sheet utilization on BOTH A3 and A4
+    # without ever squeezing questions together or deleting student writing zones.
+    if is_key:
+        if is_a3:
+            key_profiles = (
+                [
+                    dict(text_pt=10.0, leading=0.66, spacing=0.44, q_above=4.2, q_below=6.0,
+                         margins=(12, 13, 14, 12), gutter=14, fig_scale=0.92,
+                         box_scale=0.0, min_box=0, blank_gap=4, compact_cover=False, choice_rg=4.5, sec_above=5.5, sec_below=2.8, lined_box=False),
+                    dict(text_pt=9.4, leading=0.58, spacing=0.34, q_above=3.2, q_below=4.6,
+                         margins=(11, 12, 12.5, 11), gutter=12.5, fig_scale=0.82,
+                         box_scale=0.0, min_box=0, blank_gap=3, compact_cover=True, choice_rg=3.8, sec_above=4.5, sec_below=2.2, lined_box=False),
+                    dict(text_pt=9.0, leading=0.52, spacing=0.26, q_above=2.4, q_below=3.4,
+                         margins=(10, 11, 11.5, 10), gutter=11, fig_scale=0.72,
+                         box_scale=0.0, min_box=0, blank_gap=2, compact_cover=True, choice_rg=3.2, sec_above=3.8, sec_below=1.8, lined_box=False),
+                ]
+                if spacing_mode == "writing"
+                else [
+                    dict(text_pt=9.4, leading=0.56, spacing=0.32, q_above=3.0, q_below=4.2,
+                         margins=(11, 12, 12, 11), gutter=12, fig_scale=0.80,
+                         box_scale=0.0, min_box=0, blank_gap=3, compact_cover=True, choice_rg=3.5, sec_above=4.2, sec_below=2.0, lined_box=False),
+                    dict(text_pt=8.9, leading=0.50, spacing=0.24, q_above=2.2, q_below=3.2,
+                         margins=(10, 11, 11, 10), gutter=10.5, fig_scale=0.70,
+                         box_scale=0.0, min_box=0, blank_gap=2, compact_cover=True, choice_rg=3.0, sec_above=3.5, sec_below=1.6, lined_box=False),
+                ]
+            )
+        elif layout == "a4_double":
+            key_profiles = (
+                [
+                    dict(text_pt=9.8, leading=0.66, spacing=0.44, q_above=4.5, q_below=6.5,
+                         margins=(13, 14, 15, 13), gutter=9.5, fig_scale=0.92,
+                         box_scale=0.0, min_box=0, blank_gap=4, compact_cover=False, choice_rg=4.2, sec_above=5.5, sec_below=2.8, lined_box=False),
+                ]
+                if spacing_mode == "writing"
+                else [
+                    dict(text_pt=9.3, leading=0.56, spacing=0.32, q_above=3.2, q_below=4.6,
+                         margins=(11.5, 12.5, 13.5, 11.5), gutter=8.5, fig_scale=0.84,
+                         box_scale=0.0, min_box=0, blank_gap=3, compact_cover=True, choice_rg=3.5, sec_above=4.2, sec_below=2.0, lined_box=False),
+                ]
+            )
+        else:
+            key_profiles = (
+                [
+                    dict(text_pt=10.4, leading=0.72, spacing=0.50, q_above=4.8, q_below=7.0,
+                         margins=(15, 16, 17, 15), gutter=9, fig_scale=0.96,
+                         box_scale=0.0, min_box=0, blank_gap=4, compact_cover=False, choice_rg=4.8, sec_above=6.0, sec_below=3.0, lined_box=False),
+                ]
+                if spacing_mode == "writing"
+                else [
+                    dict(text_pt=9.8, leading=0.60, spacing=0.36, q_above=3.4, q_below=5.0,
+                         margins=(13, 14, 15, 13), gutter=9, fig_scale=0.88,
+                         box_scale=0.0, min_box=0, blank_gap=3, compact_cover=True, choice_rg=3.8, sec_above=4.8, sec_below=2.2, lined_box=False),
+                ]
+            )
+    elif is_a3:
+        if spacing_mode == "writing":
+            a3_w_profiles = [
+                # W0: Extra-generous writing room — fills both sides of 1 A3 sheet richly!
+                dict(text_pt=10.5, leading=0.76, spacing=0.52, q_above=6.2, q_below=9.0,
+                     margins=(13, 14, 24, 13), gutter=15, fig_scale=1.00,
+                     box_scale=1.35, min_box=96, blank_gap=14, compact_cover=False, choice_rg=5.5, sec_above=7.0, sec_below=3.5, lined_box=True),
+                # W1: Standard generous writing room
+                dict(text_pt=10.3, leading=0.72, spacing=0.46, q_above=5.0, q_below=7.4,
+                     margins=(12.5, 13.5, 23.5, 12.5), gutter=14, fig_scale=0.96,
+                     box_scale=1.08, min_box=82, blank_gap=10, compact_cover=False, choice_rg=5.0, sec_above=6.0, sec_below=3.0, lined_box=True),
+                # W2: Balanced writing room for dense 19-22q papers
+                dict(text_pt=10.0, leading=0.66, spacing=0.40, q_above=4.2, q_below=6.2,
+                     margins=(12, 13, 23, 12), gutter=13, fig_scale=0.90,
+                     box_scale=0.86, min_box=68, blank_gap=8, compact_cover=False, choice_rg=4.4, sec_above=5.0, sec_below=2.5, lined_box=True),
+                # W3: Comfortable single-sheet floor for heavy 23q/8-essay papers (still keeps real lined boxes!)
+                dict(text_pt=9.6, leading=0.60, spacing=0.34, q_above=3.4, q_below=5.0,
+                     margins=(11, 12, 22, 11), gutter=12, fig_scale=0.84,
+                     box_scale=0.66, min_box=56, blank_gap=6, compact_cover=True, choice_rg=4.0, sec_above=4.5, sec_below=2.2, lined_box=True),
+            ]
+        else:
+            a3_c_profiles = [
+                # C0: Clean compact (readable 9.8pt, clear separation, compact usable writing box)
+                dict(text_pt=9.8, leading=0.60, spacing=0.36, q_above=3.4, q_below=5.0,
+                     margins=(11.5, 12.5, 22.5, 11.5), gutter=13, fig_scale=0.88,
+                     box_scale=0.52, min_box=46, blank_gap=5, compact_cover=True, choice_rg=4.0, sec_above=4.6, sec_below=2.2, lined_box=False),
+                # C1: Tighter compact when needed to save a sheet (never below 9.5pt or 40pt box)
+                dict(text_pt=9.5, leading=0.55, spacing=0.30, q_above=2.8, q_below=4.2,
+                     margins=(10.5, 11.5, 21.5, 10.5), gutter=12, fig_scale=0.80,
+                     box_scale=0.40, min_box=40, blank_gap=4, compact_cover=True, choice_rg=3.5, sec_above=4.0, sec_below=1.8, lined_box=False),
+                # C2: High-capacity compact floor for oversized custom papers (still readable & keeps box!)
+                dict(text_pt=9.2, leading=0.50, spacing=0.25, q_above=2.4, q_below=3.4,
+                     margins=(10, 11, 20.5, 10), gutter=11, fig_scale=0.72,
+                     box_scale=0.32, min_box=36, blank_gap=3, compact_cover=True, choice_rg=3.0, sec_above=3.5, sec_below=1.5, lined_box=False),
+            ]
+    elif layout == "a4_double":
+        a4_w_profiles = [
+            dict(text_pt=10.2, leading=0.74, spacing=0.48, q_above=5.6, q_below=8.2,
+                 margins=(13, 14, 23, 13), gutter=10, fig_scale=0.98,
+                 box_scale=1.28, min_box=92, blank_gap=12, compact_cover=False, choice_rg=5.0, sec_above=6.5, sec_below=3.0, lined_box=True),
+            dict(text_pt=9.9, leading=0.68, spacing=0.42, q_above=4.5, q_below=6.6,
+                 margins=(13, 14, 23, 13), gutter=9.5, fig_scale=0.94,
+                 box_scale=0.98, min_box=76, blank_gap=9, compact_cover=False, choice_rg=4.5, sec_above=5.5, sec_below=2.5, lined_box=True),
+            dict(text_pt=9.6, leading=0.62, spacing=0.36, q_above=3.6, q_below=5.4,
+                 margins=(12, 13, 22, 12), gutter=9, fig_scale=0.88,
+                 box_scale=0.72, min_box=60, blank_gap=6, compact_cover=True, choice_rg=4.0, sec_above=4.8, sec_below=2.2, lined_box=True),
+        ]
+        a4_c_profiles = [
+            dict(text_pt=9.6, leading=0.58, spacing=0.34, q_above=3.2, q_below=4.6,
+                 margins=(12, 13, 21.5, 12), gutter=8.5, fig_scale=0.86,
+                 box_scale=0.50, min_box=46, blank_gap=4.5, compact_cover=True, choice_rg=3.6, sec_above=4.5, sec_below=2.0, lined_box=False),
+            dict(text_pt=9.3, leading=0.53, spacing=0.28, q_above=2.6, q_below=3.8,
+                 margins=(11, 12, 20.5, 11), gutter=8.0, fig_scale=0.78,
+                 box_scale=0.38, min_box=40, blank_gap=3.5, compact_cover=True, choice_rg=3.2, sec_above=3.8, sec_below=1.6, lined_box=False),
         ]
     else:
-        profiles = [
-            dict(text_pt=10.5, leading=0.74, spacing=0.55, q_above=4.0, q_below=6.0,
-                 margins=None, gutter=9, fig_scale=1.0,
-                 box_scale=1.0, compact_cover=False, choice_rg=5, sec_above=6, sec_below=3),
+        # a4_single
+        a4_w_profiles = [
+            dict(text_pt=10.8, leading=0.80, spacing=0.58, q_above=6.6, q_below=9.8,
+                 margins=(15, 16, 25, 16), gutter=9, fig_scale=1.02,
+                 box_scale=1.35, min_box=100, blank_gap=14, compact_cover=False, choice_rg=6.0, sec_above=7.5, sec_below=3.5, lined_box=True),
+            dict(text_pt=10.5, leading=0.75, spacing=0.52, q_above=5.2, q_below=7.8,
+                 margins=(15, 16, 25, 16), gutter=9, fig_scale=1.00,
+                 box_scale=1.06, min_box=84, blank_gap=10, compact_cover=False, choice_rg=5.0, sec_above=6.2, sec_below=3.0, lined_box=True),
+            dict(text_pt=10.1, leading=0.68, spacing=0.44, q_above=4.0, q_below=6.0,
+                 margins=(13, 14, 23.5, 14), gutter=9, fig_scale=0.92,
+                 box_scale=0.78, min_box=66, blank_gap=7, compact_cover=True, choice_rg=4.2, sec_above=5.0, sec_below=2.4, lined_box=True),
+        ]
+        a4_c_profiles = [
+            dict(text_pt=10.0, leading=0.64, spacing=0.40, q_above=3.6, q_below=5.2,
+                 margins=(13, 14, 23, 14), gutter=9, fig_scale=0.90,
+                 box_scale=0.56, min_box=50, blank_gap=5, compact_cover=True, choice_rg=4.0, sec_above=5.0, sec_below=2.2, lined_box=False),
+            dict(text_pt=9.5, leading=0.56, spacing=0.32, q_above=2.8, q_below=4.2,
+                 margins=(11.5, 12.5, 21.5, 12), gutter=8.5, fig_scale=0.82,
+                 box_scale=0.42, min_box=42, blank_gap=3.5, compact_cover=True, choice_rg=3.5, sec_above=4.2, sec_below=1.8, lined_box=False),
         ]
 
     def _build_source(prof: dict[str, Any]) -> tuple[str, dict[str, str]]:
         compact = bool(prof["compact_cover"])
-        notice_sz = 7.8 if compact else 8.8
+        notice_sz = 8.0 if compact else 8.8
         notice_pad = "(x: 6pt, y: 4pt)" if compact else "(x: 8pt, y: 6pt)"
         tbl_pad = "(x: 8pt, y: 2.5pt)" if compact else "(x: 10pt, y: 4pt)"
         notice_block = (
@@ -483,7 +629,7 @@ def compile_exam_typst_pdf(
             '  ]\n'
             ']\n'
             f'#align(center, table(columns: ({score_cols}), inset: {tbl_pad}, align: center, stroke: 0.5pt + luma(140), {score_hdr}, {score_empty}))\n'
-            f'#v({2 if compact else 4}pt)\n'
+            f'#v({2.5 if compact else 4.5}pt)\n'
             if not is_key
             else '#line(length: 100%, stroke: 0.8pt + luma(150))\n#v(3pt)\n'
         )
@@ -500,15 +646,15 @@ def compile_exam_typst_pdf(
   block(width: 100%, breakable: h > 221mm, above: {prof["q_above"]}pt, below: {prof["q_below"]}pt, body)
 }})
 """
-        title_pt = 13.5 if compact else (15 if is_a3 else 16)
+        title_pt = 13.8 if compact else (15 if is_a3 else 16)
         tag_pt = 9.5 if compact else 11
-        sub_pt = 8.5 if compact else 9.5
+        sub_pt = 8.6 if compact else 9.5
         header_typst = (
             (f'#align(left, text(size: {8 if compact else 9}pt, weight: "bold", fill: luma(70))[绝密 ★ 启用前])\n' if not is_key else "")
             + f'#align(center, text(size: {tag_pt}pt, fill: luma(60))[{_line_to_typst(exam_tag)}])\n'
             + f'#align(center, text(size: {title_pt}pt, weight: "bold")[{_line_to_typst(title)}])\n'
             + f'#align(center, text(size: {sub_pt}pt, fill: luma(70))[{_line_to_typst(subtitle)}])\n'
-            + f'#v({1 if compact else 2}pt)\n'
+            + f'#v({1.5 if compact else 2.5}pt)\n'
             + notice_block
         )
 
@@ -523,9 +669,10 @@ def compile_exam_typst_pdf(
 
         fig_counter = 0
         sec_title_pt = round(float(prof["text_pt"]) + 0.9, 1)
-        sec_note_pt = round(max(7.6, float(prof["text_pt"]) - 1.1), 1)
-        muted_pt = round(max(7.6, float(prof["text_pt"]) - 0.9), 1)
-        cap_pt = round(max(7.2, float(prof["text_pt"]) - 1.7), 1)
+        sec_note_pt = round(max(7.8, float(prof["text_pt"]) - 1.1), 1)
+        muted_pt = round(max(7.8, float(prof["text_pt"]) - 0.9), 1)
+        cap_pt = round(max(7.4, float(prof["text_pt"]) - 1.6), 1)
+        blank_gap = float(prof.get("blank_gap", 6))
 
         for sec in sections:
             flush_question()
@@ -549,18 +696,50 @@ def compile_exam_typst_pdf(
                     limit = 7 if layout == "a4_double" else 14
                     cols = "1fr, " * (4 if max_len <= limit else 2 if max_len <= limit * 2 else 1)
                     cells = ", ".join(f"[{_line_to_typst(c)}]" for c in ch_list)
+                    ch_after = 3.5 if prof.get("lined_box") else 2.0
                     question.append(
-                        f'#pad(left: 1.2em, grid(columns: ({cols}), row-gutter: {prof["choice_rg"]}pt, column-gutter: 8pt, {cells}))'
+                        f'#pad(left: 1.2em, grid(columns: ({cols}), row-gutter: {prof["choice_rg"]}pt, column-gutter: 8pt, {cells}))\n#v({ch_after}pt)'
                     )
                 elif line.get("answer_box"):
                     box_scale = float(prof["box_scale"])
-                    if box_scale <= 0:
-                        question.append(f'#text(size: {muted_pt}pt, fill: luma(110))[解：] #parbreak()')
-                    else:
-                        h_pt = max(18, int(round(int(line.get("height_pt", 76)) * box_scale)))
-                        question.append(
-                            f'#rect(width: 100%, height: {h_pt}pt, stroke: 0.45pt + luma(195), radius: 2pt, inset: 4pt)[#text(size: {muted_pt}pt, fill: luma(110))[解：]]'
+                    min_box = int(prof.get("min_box", 40))
+                    raw_h = int(line.get("height_pt", 110))
+                    h_pt = max(min_box, min(240, int(round(raw_h * box_scale))))
+                    guide_lines: list[str] = []
+                    if prof.get("lined_box") and h_pt >= 64:
+                        step_pt = 21
+                        y_pt = 24
+                        while y_pt <= h_pt - 10:
+                            guide_lines.append(
+                                f'#place(left + top, dx: 4pt, dy: {y_pt}pt, line(length: 100% - 8pt, stroke: (paint: luma(224), thickness: 0.4pt, dash: "dotted")))'
+                            )
+                            y_pt += step_pt
+                    inner = f'#text(size: {muted_pt}pt, fill: luma(110))[解：]' + (
+                        "\n" + "\n".join(guide_lines) if guide_lines else ""
+                    )
+                    question.append(
+                        f'#v(2pt)\n#rect(width: 100%, height: {h_pt}pt, stroke: 0.45pt + luma(185), radius: 2.5pt, inset: 5pt)[{inner}]'
+                    )
+                elif line.get("multi_blank_labels"):
+                    labels = [str(lb) for lb in line["multi_blank_labels"]]
+                    if prof.get("lined_box") and len(labels) >= 2:
+                        # Spacious 2-column grid with real writing clearance for multi-blank / experiment answers
+                        cells = ", ".join(
+                            f'[#text(size: {muted_pt}pt, fill: luma(80))[{_line_to_typst(lb)}　#box(width: 1fr, baseline: 2pt, line(length: 100%, stroke: 0.5pt + luma(135)))]]'
+                            for lb in labels
                         )
+                        question.append(
+                            f'#v(2pt)\n#pad(left: 1.2em, grid(columns: (1fr, 1fr), row-gutter: {max(8, round(blank_gap * 0.9))}pt, column-gutter: 12pt, {cells}))\n#v({max(3, round(blank_gap * 0.45))}pt)'
+                        )
+                    else:
+                        blanks = "　".join(f"{lb} ____________" for lb in labels)
+                        question.append(
+                            f'#v(1.5pt)\n#text(size: {muted_pt}pt, fill: luma(80))[{_line_to_typst("答：" + blanks)}]\n#v({max(2, round(blank_gap * 0.4))}pt)'
+                        )
+                elif line.get("fill_blank"):
+                    question.append(
+                        f'#v({max(1.5, round(blank_gap * 0.35))}pt)\n#pad(left: 1.2em, grid(columns: (auto, 1fr), column-gutter: 4pt, align: bottom, [#text(size: {muted_pt}pt, fill: luma(80))[答：]], [#box(width: 100%, baseline: 2pt, line(length: 100%, stroke: 0.5pt + luma(135)))]))\n#v({max(2.5, round(blank_gap * 0.55))}pt)'
+                    )
                 elif line.get("svg"):
                     fig_counter += 1
                     fname = f"fig_{fig_counter}.svg"
@@ -571,7 +750,7 @@ def compile_exam_typst_pdf(
                         line.get("caption", ""),
                     )
                     base_pct = figure_width_pct(fig_tier, layout, line["svg"])
-                    width_pct = max(14, int(round(base_pct * float(prof["fig_scale"]))))
+                    width_pct = max(16, int(round(base_pct * float(prof["fig_scale"]))))
                     question.append(f'#align(center)[#image("{fname}", width: {width_pct}%, height: auto)]')
                     if line.get("caption"):
                         question.append(
@@ -617,17 +796,86 @@ def compile_exam_typst_pdf(
             main_typ.write_text(plain, encoding="utf-8")
             return typst.compile(str(main_typ))
 
+    def _render(root: Path, prof: dict[str, Any]) -> tuple[bytes, int, int]:
+        source, svg_assets = _build_source(prof)
+        pdf_bytes = _compile_source(root, source, svg_assets)
+        pages, fill = _pdf_layout_metrics(pdf_bytes, landscape_two_col=is_a3)
+        return pdf_bytes, pages, fill
+
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
-        last_pdf = b""
-        for idx, prof in enumerate(profiles):
-            source, svg_assets = _build_source(prof)
-            last_pdf = _compile_source(root, source, svg_assets)
-            if not is_a3 or idx == len(profiles) - 1:
+        if is_key:
+            last_pdf = b""
+            for idx, prof in enumerate(key_profiles):
+                pdf_bytes, pages, _ = _render(root, prof)
+                last_pdf = pdf_bytes
+                if not is_a3 or idx == len(key_profiles) - 1 or pages <= 2:
+                    return last_pdf
+            return last_pdf
+
+        if is_a3:
+            if spacing_mode == "writing":
+                # Pick the MOST spacious writing profile that fits comfortably on 1 A3 sheet (<= 2 pages).
+                # If even W3 overflows onto 2 A3 sheets (ultra-long custom exam), keep spacious W1!
+                pdf_w1, p_w1, fill_w1 = _render(root, a3_w_profiles[1])
+                if p_w1 <= 2:
+                    if p_w1 == 1 or fill_w1 < 68:
+                        pdf_w0, p_w0, _ = _render(root, a3_w_profiles[0])
+                        if p_w0 <= 2:
+                            return pdf_w0
+                    return pdf_w1
+                pdf_w2, p_w2, _ = _render(root, a3_w_profiles[2])
+                if p_w2 <= 2:
+                    return pdf_w2
+                pdf_w3, p_w3, _ = _render(root, a3_w_profiles[3])
+                if p_w3 <= 2:
+                    return pdf_w3
+                return pdf_w1
+            else:
+                last_pdf = b""
+                for idx, prof in enumerate(a3_c_profiles):
+                    pdf_bytes, pages, _ = _render(root, prof)
+                    last_pdf = pdf_bytes
+                    if idx == len(a3_c_profiles) - 1 or pages <= 2:
+                        return last_pdf
                 return last_pdf
-            if _pdf_page_count(last_pdf) <= 2:
-                return last_pdf
-        return last_pdf
+
+        # A4 single / A4 double: maximize double-sided sheet utilization (even page counts & balanced fill)
+        if spacing_mode == "writing":
+            pdf_w1, p_w1, fill_w1 = _render(root, a4_w_profiles[1])
+            if p_w1 == 1:
+                if fill_w1 < 72:
+                    pdf_w0, p_w0, _ = _render(root, a4_w_profiles[0])
+                    if p_w0 == 1:
+                        return pdf_w0
+                return pdf_w1
+            if p_w1 % 2 == 1:
+                # Odd page count (e.g. 3 or 5 pages -> blank back side): first see if gentle W2 saves an entire sheet.
+                pdf_w2, p_w2, _ = _render(root, a4_w_profiles[2])
+                if p_w2 <= p_w1 - 1:
+                    return pdf_w2
+                # Otherwise expand writing boxes cleanly with W0 to fill the paired even page (p_w1 + 1)!
+                pdf_w0, p_w0, _ = _render(root, a4_w_profiles[0])
+                if p_w0 <= p_w1 + 1:
+                    return pdf_w0
+                return pdf_w1
+            # Even page count (2, 4, ...): if final page still has spare room, expand writing boxes within same sheet count!
+            if fill_w1 < 74:
+                pdf_w0, p_w0, _ = _render(root, a4_w_profiles[0])
+                if p_w0 == p_w1:
+                    return pdf_w0
+            return pdf_w1
+
+        # A4 compact: pull odd trailing pages down to minimum even sheet count without ever over-squeezing pointlessly
+        pdf_c0, p_c0, fill_c0 = _render(root, a4_c_profiles[0])
+        if p_c0 <= 1:
+            return pdf_c0
+        target = (p_c0 - 1) if (p_c0 % 2 == 1) else (p_c0 - 2 if fill_c0 < 32 and p_c0 >= 4 else p_c0)
+        if target < p_c0:
+            pdf_c1, p_c1, _ = _render(root, a4_c_profiles[1])
+            if p_c1 <= target:
+                return pdf_c1
+        return pdf_c0
 
 
 # ==================== Word (.docx) Native OMML Math Renderer ====================
@@ -843,21 +1091,26 @@ def build_word_docx(
     show_key: bool = False,
     layout: str = "a4_double",
     exam_tag: str = "标准化测评",
+    spacing: str = "writing",
 ) -> bytes:
     document = Document()
     if layout not in {"a4_single", "a4_double", "a3_double"}:
         raise ValueError("未知 Word 版式")
+    spacing_mode = normalize_spacing(spacing)
+    compact = spacing_mode == "compact"
     wide = layout == "a3_double"
     columns = 1 if layout == "a4_single" else 2
     page = document.sections[0]
     page.orientation = WD_ORIENT.LANDSCAPE if wide else WD_ORIENT.PORTRAIT
     page.page_width, page.page_height = Mm(420 if wide else 210), Mm(297)
-    page.top_margin = page.bottom_margin = Mm(18)
-    page.left_margin, page.right_margin = Mm(22), Mm(16)
-    column_mm = ((420 if wide else 210) - 38 - 10 * (columns - 1)) / columns
+    page.top_margin = page.bottom_margin = Mm(13 if compact else 17)
+    page.left_margin, page.right_margin = Mm(19 if compact else 22), Mm(13 if compact else 16)
+    margin_sum = (19 + 13) if compact else (22 + 16)
+    column_mm = ((420 if wide else 210) - margin_sum - 10 * (columns - 1)) / columns
     normal = document.styles["Normal"]
     normal.font.name = "Times New Roman"
-    normal.font.size = Pt(10.5)
+    normal.font.size = Pt(9.5 if compact else 10.5)
+    normal.paragraph_format.space_after = Pt(3 if compact else 5.5)
     normal.element.rPr.rFonts.set(qn("w:eastAsia"), "宋体")
 
     if not show_key:
@@ -974,14 +1227,19 @@ def build_word_docx(
                     style="List Bullet",
                 )
         elif not item.get("choices") and item.get("kind") == "manual":
-            document.add_paragraph("解：\n\n\n\n")
+            pts = int(item.get("points") or 10)
+            n_subs = len(sub_qs)
+            blank_lines = (3 if pts < 12 else 4) if compact else (9 if (pts >= 14 or n_subs >= 3) else 7 if (pts >= 10 or n_subs >= 2) else 5)
+            document.add_paragraph("解：" + ("\n" * blank_lines))
         elif not item.get("choices") and item.get("kind") == "multi_blank":
             blanks = "　".join(
                 f"{sub.get('label', f'({k + 1})')} ____________" for k, sub in enumerate(sub_qs)
             )
-            document.add_paragraph(f"答：{blanks}")
+            p_mb = document.add_paragraph(f"答：{blanks}")
+            p_mb.paragraph_format.space_after = Pt(4 if compact else 10)
         elif not item.get("choices"):
-            document.add_paragraph("答：________________________________________")
+            p_fb = document.add_paragraph("答：________________________________________")
+            p_fb.paragraph_format.space_after = Pt(4 if compact else 10)
 
         if item.get("source_note") and item.get("external_id"):
             append_math_paragraph(document, item["source_note"], muted=True)

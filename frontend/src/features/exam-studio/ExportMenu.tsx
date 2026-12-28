@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { Button, Modal, Select } from '../../components/ui'
 import { request } from '../../lib/api'
 import type { Paper } from './models'
-import { layouts, paperPath, paperSpec, type Layout } from './paperSpecs'
+import { layouts, paperPath, paperSpec, spacings, type Layout, type SpacingMode } from './paperSpecs'
 
 interface PreflightMeta {
   revision: string
@@ -15,15 +15,17 @@ interface Props {
   paper?: Paper
   omr: boolean
   activeLayout: Layout
+  activeSpacing: SpacingMode
   download: string
   externalOpen?: boolean
   onExternalOpenChange?: (open: boolean) => void
-  onDownload: (kind: string, layout?: Layout, expectedRevision?: string) => Promise<void>
+  onDownload: (kind: string, layout?: Layout, expectedRevision?: string, spacing?: SpacingMode) => Promise<void>
 }
 
 export function ExportMenu({
   paper,
   activeLayout,
+  activeSpacing,
   download,
   externalOpen,
   onExternalOpenChange,
@@ -45,6 +47,7 @@ export function ExportMenu({
   }>({})
 
   const name = layouts.find((l) => l.value === activeLayout)?.label
+  const spacingName = spacings.find((s) => s.value === activeSpacing)?.label || '留白作答'
   const spec = paperSpec(activeLayout)
 
   useEffect(() => {
@@ -54,9 +57,9 @@ export function ExportMenu({
     setPreflightLoading(true)
     const root = '/api/v1' + paperPath(paper)
     Promise.allSettled([
-      request<PreflightMeta>(`${root}/preview-meta?kind=student&layout=${activeLayout}`),
-      request<PreflightMeta>(`${root}/preview-meta?kind=sheet&layout=${activeLayout}`),
-      request<PreflightMeta>(`${root}/preview-meta?kind=key&layout=${activeLayout}`),
+      request<PreflightMeta>(`${root}/preview-meta?kind=student&layout=${activeLayout}&spacing=${activeSpacing}`),
+      request<PreflightMeta>(`${root}/preview-meta?kind=sheet&layout=${activeLayout}&spacing=${activeSpacing}`),
+      request<PreflightMeta>(`${root}/preview-meta?kind=key&layout=${activeLayout}&spacing=${activeSpacing}`),
     ])
       .then(([s, sh, k]) => {
         if (!alive) return
@@ -72,7 +75,7 @@ export function ExportMenu({
     return () => {
       alive = false
     }
-  }, [open, paper?.id, paper?.revision, activeLayout])
+  }, [open, paper?.id, paper?.revision, activeLayout, activeSpacing])
 
   function save(kind: string, layout?: Layout) {
     const rev =
@@ -86,7 +89,7 @@ export function ExportMenu({
               : undefined
         : undefined
     setOpen(false)
-    void onDownload(kind, layout, rev)
+    void onDownload(kind, layout, rev, activeSpacing)
   }
 
   return (
@@ -104,7 +107,7 @@ export function ExportMenu({
         <Download size={15} />
         {download ? '正在导出…' : '印前检查 / 导出'}
       </Button>
-      <Modal open={open} title={'印前检查与规范导出（' + name + '）'} onClose={() => setOpen(false)} width="max-w-xl">
+      <Modal open={open} title={`印前检查与规范导出（${name} · ${spacingName}）`} onClose={() => setOpen(false)} width="max-w-xl">
         {paper && (
           <div className="mb-4 rounded-2xl border border-teal-200/80 bg-teal-50/50 p-3.5 space-y-2 text-xs">
             <div className="flex items-center justify-between gap-2 font-semibold text-teal-950">

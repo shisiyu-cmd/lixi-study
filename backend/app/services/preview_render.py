@@ -11,14 +11,15 @@ import pypdfium2 as pdfium
 from fastapi import HTTPException, Response
 
 from app.services import omr
-from app.services.print_layout import Layout, PreviewKind, resolve_sheet_size
+from app.services.print_layout import Layout, PreviewKind, SpacingMode, normalize_spacing, resolve_sheet_size
 
 _pdfs: OrderedDict[bytes, bytes] = OrderedDict()
 _cache_lock = Lock()
 _pdfium_lock = Lock()  # PDFium calls on different documents also need serialization.
 
 
-def document(paper, sid: str, kind: PreviewKind, layout: Layout):
+def document(paper, sid: str, kind: PreviewKind, layout: Layout, spacing: SpacingMode = "writing"):
+    sp = normalize_spacing(spacing)
     data = [
         type(paper).__name__,
         paper.exam.tenant_id,
@@ -33,6 +34,7 @@ def document(paper, sid: str, kind: PreviewKind, layout: Layout):
         paper.items,
         kind,
         layout,
+        sp,
     ]
     key = hashlib.sha256(
         json.dumps(data, ensure_ascii=False, sort_keys=True).encode()
@@ -42,9 +44,9 @@ def document(paper, sid: str, kind: PreviewKind, layout: Layout):
             _pdfs.move_to_end(key)
             return key.hex()[:12], _pdfs[key]
     pdf = (
-        omr.sheet_pdf(paper, sid, layout)
+        omr.sheet_pdf(paper, sid, layout, spacing=sp)
         if kind == "sheet"
-        else omr.pdf(paper, sid, kind, layout=layout)
+        else omr.pdf(paper, sid, kind, layout=layout, spacing=sp)
     )
     with _cache_lock:
         pdf = _pdfs.setdefault(key, pdf)
@@ -53,8 +55,9 @@ def document(paper, sid: str, kind: PreviewKind, layout: Layout):
     return key.hex()[:12], pdf
 
 
-def metadata(paper, sid, kind, layout):
-    revision, pdf = document(paper, sid, kind, layout)
+def metadata(paper, sid, kind, layout, spacing: SpacingMode = "writing"):
+    sp = normalize_spacing(spacing)
+    revision, pdf = document(paper, sid, kind, layout, spacing=sp)
     with _pdfium_lock, closing(pdfium.PdfDocument(pdf)) as doc:
         count = len(doc)
         w, h = (round(pt * 25.4 / 72) for pt in doc.get_page_size(0))
@@ -74,6 +77,7 @@ def metadata(paper, sid, kind, layout):
         "paper_id": paper.id,
         "kind": kind,
         "layout": layout,
+        "spacing": sp,
         "paper_size": resolve_sheet_size(layout),
         "orientation": "landscape" if w > h else "portrait",
         "width_mm": w,
@@ -85,8 +89,9 @@ def metadata(paper, sid, kind, layout):
     }
 
 
-def png(paper, sid, kind, layout, page_no, scale, revision):
-    current, pdf = document(paper, sid, kind, layout)
+def png(paper, sid, kind, layout, page_no, scale, revision, spacing: SpacingMode = "writing"):
+    sp = normalize_spacing(spacing)
+    current, pdf = document(paper, sid, kind, layout, spacing=sp)
     if revision and current != revision:
         raise HTTPException(409, "试卷已更新，请刷新预览")
     with _pdfium_lock, closing(pdfium.PdfDocument(pdf)) as doc:

@@ -2441,6 +2441,7 @@ def issue_draft_export_ticket(
     token_row: AgentToken | None,
     kind: str = "student",
     layout: str = "a3_double",
+    spacing: str = "writing",
     api_base_url: str = "http://127.0.0.1:8000",
 ) -> dict[str, Any]:
     """Create a short-lived, single-use download ticket for an owned private paper draft."""
@@ -2448,6 +2449,8 @@ def issue_draft_export_ticket(
         raise HTTPException(422, "kind 仅支持 student / word / sheet / key")
     if layout not in ("a3_double", "a4_single", "a4_double"):
         raise HTTPException(422, "layout 仅支持 a3_double / a4_single / a4_double")
+    if spacing not in ("writing", "compact"):
+        raise HTTPException(422, "spacing 仅支持 writing / compact")
     if (
         not draft
         or not draft.exam
@@ -2471,6 +2474,7 @@ def issue_draft_export_ticket(
             "subject": draft.exam.subject,
             "kind": kind,
             "layout": layout,
+            "spacing": spacing,
             "expires_at": now + _DRAFT_EXPORT_TTL_SECONDS,
         }
     clean_base = (api_base_url or "http://127.0.0.1:8000").rstrip("/")
@@ -2480,6 +2484,7 @@ def issue_draft_export_ticket(
         "revision": int(draft.revision or 1),
         "kind": kind,
         "layout": layout,
+        "spacing": spacing,
         "answers_included": kind == "key",
         "single_use": True,
         "expires_in_seconds": _DRAFT_EXPORT_TTL_SECONDS,
@@ -2533,19 +2538,20 @@ def consume_draft_export_ticket(db: Session, ticket_id: str) -> tuple[bytes, str
 
     kind = str(entry["kind"])
     layout = str(entry["layout"])
+    spacing = str(entry.get("spacing") or "writing")
     if kind == "word":
         from app.services import omr
 
-        data = omr.word(draft, "________", show_key=False, layout=layout)
+        data = omr.word(draft, "________", show_key=False, layout=layout, spacing=spacing)
         return (
             data,
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            f"lixi-draft-{draft.id}-{layout}.docx",
+            f"lixi-draft-{draft.id}-{layout}-{spacing}.docx",
         )
     from app.services import preview_render
 
-    _, data = preview_render.document(draft, "________", kind, layout)
-    return data, "application/pdf", f"lixi-draft-{draft.id}-{kind}-{layout}.pdf"
+    _, data = preview_render.document(draft, "________", kind, layout, spacing=spacing)
+    return data, "application/pdf", f"lixi-draft-{draft.id}-{kind}-{layout}-{spacing}.pdf"
 
 
 def _allowed_subjects_for_scope(
@@ -2875,6 +2881,7 @@ MCP_TOOLS_SPEC: list[dict[str, Any]] = [
                 "draft_id": {"type": "integer"},
                 "kind": {"type": "string", "enum": ["student", "word", "sheet", "key"], "default": "student"},
                 "layout": {"type": "string", "enum": ["a3_double", "a4_single", "a4_double"], "default": "a3_double"},
+                "spacing": {"type": "string", "enum": ["writing", "compact"], "default": "writing"},
             },
         },
     },
@@ -3769,6 +3776,7 @@ def execute_mcp_tool(
         did = int(args["draft_id"])
         kind = str(args.get("kind") or "student")
         layout = str(args.get("layout") or "a3_double")
+        spacing = str(args.get("spacing") or "writing")
         draft = db.get(PaperDraft, did)
         ticket = issue_draft_export_ticket(
             db,
@@ -3778,6 +3786,7 @@ def execute_mcp_tool(
             token_row=token_row,
             kind=kind,
             layout=layout,
+            spacing=spacing,
             api_base_url=api_base_url,
         )
         return {

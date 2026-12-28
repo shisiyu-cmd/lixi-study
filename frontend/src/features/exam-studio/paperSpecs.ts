@@ -6,9 +6,15 @@ export const layouts = [
   { value: 'a3_double', label: 'A3 双栏' },
 ] as const
 export type Layout = (typeof layouts)[number]['value']
+export const spacings = [
+  { value: 'writing', label: '留白作答' },
+  { value: 'compact', label: '省纸紧凑' },
+] as const
+export type SpacingMode = (typeof spacings)[number]['value']
 export type Kind = 'student' | 'key' | 'sheet'
 export type FigureTier = 'compact' | 'standard' | 'detailed'
 export const layoutOptions = [...layouts]
+export const spacingOptions = [...spacings]
 
 const COMPACT_FIGURE_TYPES = new Set([
   'triangle',
@@ -153,10 +159,12 @@ export function figureWidthPx(
   item: Pick<PaperItem, 'figure_spec' | 'figure_svg' | 'figure_caption'>,
   layout: Layout,
   density: 0 | 1 | 2 | 3 = 0,
+  spacing: SpacingMode = 'writing',
 ): number {
   const tier = classifyFigureTier(item)
   const colW = paperSpec(layout).columnWidth
-  const densityScale = layout === 'a3_double' ? [0.95, 0.82, 0.7, 0.6][density] : 1
+  const baseSpacingScale = spacing === 'compact' ? 0.88 : 1.0
+  const densityScale = (layout === 'a3_double' ? [0.96, 0.86, 0.78, 0.72][density] : 1) * baseSpacingScale
   const pct =
     layout === 'a4_double'
       ? { compact: 0.54, standard: 0.68, detailed: 0.86 }[tier]

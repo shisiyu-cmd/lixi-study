@@ -205,3 +205,59 @@ def test_delete_draft_denied_after_subject_revocation(client):
         db.close()
     assert client.delete(f"{DRAFTS}/{own_draft}", headers=colleague).status_code == 403
     assert client.delete(f"{DRAFTS}/{owner_draft}").status_code == 401
+
+
+def test_two_tier_spacing_modes_across_a3_a4_pdf_sheet_and_word(client):
+    """Verify writing (留白作答) vs compact (省纸紧凑) across A3/A4 PDF, answer sheets, Word, and cache isolation."""
+    from io import BytesIO
+    from docx import Document
+
+    teacher, _ = register(client, "spacing_tiers")
+    res = client.post(
+        DRAFTS,
+        headers=teacher,
+        json={"stage": "senior", "subject": "math", "blueprint": "gaokao_math_19"},
+    )
+    assert res.is_success, res.text
+    root = f"{DRAFTS}/{res.json()['id']}"
+
+    # Invalid spacing value rejected cleanly with 422
+    bad = client.get(f"{root}/preview-meta", params={"kind": "student", "layout": "a4_single", "spacing": "invalid"}, headers=teacher)
+    assert bad.status_code == 422
+
+    # A4 single: writing vs compact produce distinct revisions; compact uses <= pages of writing
+    m_a4_w = client.get(f"{root}/preview-meta", params={"kind": "student", "layout": "a4_single", "spacing": "writing"}, headers=teacher).json()
+    m_a4_c = client.get(f"{root}/preview-meta", params={"kind": "student", "layout": "a4_single", "spacing": "compact"}, headers=teacher).json()
+    assert m_a4_w["spacing"] == "writing" and m_a4_c["spacing"] == "compact"
+    assert m_a4_w["revision"] != m_a4_c["revision"]
+    assert m_a4_c["page_count"] <= m_a4_w["page_count"]
+    assert m_a4_c["page_count"] <= 2  # Compact pulls standard 19q math onto 1 A4 sheet (2 pages)
+
+    # A3 double: BOTH writing and compact fit cleanly on 1 A3 sheet (<= 2 pages) with answer separation & essay zones
+    for sp in ("writing", "compact"):
+        meta = client.get(f"{root}/preview-meta", params={"kind": "student", "layout": "a3_double", "spacing": sp}, headers=teacher).json()
+        assert meta["spacing"] == sp
+        assert meta["page_count"] <= 2 and meta["sheet_count"] == 1
+        pdf_res = client.get(f"{root}/pdf/student", params={"layout": "a3_double", "spacing": sp, "expected_revision": meta["revision"]}, headers=teacher)
+        assert pdf_res.is_success and pdf_res.content.startswith(b"%PDF")
+        with closing(pdfium.PdfDocument(pdf_res.content)) as doc:
+            assert len(doc) == meta["page_count"]
+            extracted = "\n".join(doc[i].get_textpage().get_text_bounded() for i in range(len(doc)))
+            assert "【参考答案与解析】" not in extracted
+            assert "采分点" not in extracted
+            assert "解：" in extracted  # Student essay writing zones are NEVER deleted even in compact mode
+
+        # Answer sheet supports both spacing modes cleanly on 1 A3 sheet
+        sh_meta = client.get(f"{root}/preview-meta", params={"kind": "sheet", "layout": "a3_double", "spacing": sp}, headers=teacher).json()
+        assert sh_meta["page_count"] <= 2 and sh_meta["sheet_count"] == 1
+
+    # Word (.docx) respects writing (more blank lines for essay answers) vs compact (tighter)
+    w_writing = client.get(f"{root}/pdf/word", params={"layout": "a4_single", "spacing": "writing"}, headers=teacher)
+    w_compact = client.get(f"{root}/pdf/word", params={"layout": "a4_single", "spacing": "compact"}, headers=teacher)
+    assert w_writing.is_success and w_compact.is_success
+    doc_w = Document(BytesIO(w_writing.content))
+    doc_c = Document(BytesIO(w_compact.content))
+    newlines_w = sum(p.text.count("\n") for p in doc_w.paragraphs if p.text.startswith("解："))
+    newlines_c = sum(p.text.count("\n") for p in doc_c.paragraphs if p.text.startswith("解："))
+    assert newlines_w > newlines_c >= 5
+    assert all("【解析】" not in p.text for p in doc_w.paragraphs)
