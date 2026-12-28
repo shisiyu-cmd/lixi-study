@@ -96,6 +96,82 @@ def sq(
     return out
 
 
+def _norm_dist_key(val: Any) -> str:
+    s = str(val).strip()
+    try:
+        import sympy as sp
+
+        v = sp.nsimplify(s.replace("×", "*").replace("−", "-"), rational=True)
+        if v.is_number and v.is_real:
+            return f"num:{sp.simplify(v)}"
+    except Exception:
+        pass
+    return f"str:{s.lower()}"
+
+
+def sanitize_distractors(answer: Any, distractors: Iterable[Any] | None) -> list[Any]:
+    """Eliminate distractor collisions with ``answer`` and duplicates, deterministically refilling numeric options."""
+    raw = list(distractors or [])
+    if not raw:
+        return []
+    ans_key = _norm_dist_key(answer)
+    seen = {ans_key}
+    clean: list[Any] = []
+    for d in raw:
+        dk = _norm_dist_key(d)
+        if dk not in seen:
+            seen.add(dk)
+            clean.append(d)
+    if len(clean) >= 3:
+        return clean
+
+    # Deterministically synthesize distinct numeric/fraction fallbacks when parameter collisions occur
+    if isinstance(answer, bool):
+        return clean
+    if isinstance(answer, int):
+        step = max(1, abs(answer) // 4) if abs(answer) >= 8 else 1
+        for delta in (step, -step, 2 * step, -2 * step, 3 * step, 1, -1, 2, 3, 5):
+            cand = answer + delta
+            if answer > 0 and cand <= 0:
+                continue
+            ck = _norm_dist_key(cand)
+            if ck not in seen:
+                seen.add(ck)
+                clean.append(cand)
+                if len(clean) >= 3:
+                    break
+    elif isinstance(answer, float):
+        step = round(max(0.5, abs(answer) * 0.2), 2) if abs(answer) >= 2 else 0.1
+        for mult in (1, -1, 2, -2, 3, 4):
+            cand = round(answer + mult * step, 2)
+            if answer > 0 and cand <= 0:
+                continue
+            ck = _norm_dist_key(cand)
+            if ck not in seen:
+                seen.add(ck)
+                clean.append(cand)
+                if len(clean) >= 3:
+                    break
+    elif isinstance(answer, str):
+        import re
+
+        m_frac = re.fullmatch(r"([+-]?\d+)/(\d+)", answer.strip())
+        if m_frac:
+            num, den = int(m_frac.group(1)), int(m_frac.group(2))
+            for dn, dd in ((1, 0), (-1, 0), (0, 1), (1, 1), (2, 0), (0, 2)):
+                nn, nd = num + dn, den + dd
+                if nd <= 1 or (num > 0 and nn <= 0):
+                    continue
+                cand = f"{nn}/{nd}"
+                ck = _norm_dist_key(cand)
+                if ck not in seen:
+                    seen.add(ck)
+                    clean.append(cand)
+                    if len(clean) >= 3:
+                        break
+    return clean
+
+
 def mk(
     stem: str,
     answer: Any,
@@ -112,7 +188,7 @@ def mk(
         "stem": stem.strip(),
         "answer": answer,
         "solution": solution.strip(),
-        "distractors": list(distractors or []),
+        "distractors": sanitize_distractors(answer, distractors),
         "rubric": norm_rubric(rubric if rubric is not None else DEFAULT_RUBRIC),
         "unit": unit,
         "competency_tags": list(tags or []),

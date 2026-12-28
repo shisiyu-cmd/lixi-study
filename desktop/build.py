@@ -249,12 +249,46 @@ def backend(folder):
         )
 
 
+def prune_old_builds(out_dir: Path, keep_names: set[str], keep_count: int = 2) -> list[str]:
+    """Keep the newest ``keep_count`` packaged build-* folders in output/desktop to avoid unbounded disk growth."""
+    if keep_count <= 0 or not out_dir.is_dir():
+        return []
+    builds = sorted(
+        (p for p in out_dir.iterdir() if p.is_dir() and p.name.startswith("build-")),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    retained = set(keep_names)
+    for b in builds:
+        if len(retained) >= keep_count:
+            break
+        retained.add(b.name)
+    removed: list[str] = []
+    for b in builds:
+        if b.name in retained:
+            continue
+        shutil.rmtree(b, ignore_errors=True)
+        if not b.exists():
+            removed.append(b.name)
+    for lnk in out_dir.glob("before-build-*.lnk"):
+        bname = lnk.stem.removeprefix("before-")
+        if bname not in retained:
+            lnk.unlink(missing_ok=True)
+    return removed
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--reuse-web",
         action="store_true",
         help="Use an existing desktop-mode web build",
+    )
+    parser.add_argument(
+        "--keep-builds",
+        type=int,
+        default=2,
+        help="Number of recent build-* folders to retain in output/desktop (default: 2, 0 to keep all)",
     )
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
@@ -286,6 +320,9 @@ def main():
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
         )
     runtime(folder / "runtime")
+    root_license = ROOT / "LICENSE"
+    if root_license.is_file():
+        shutil.copyfile(root_license, folder / "LICENSE")
     build_info = generate_build_info(folder)
     tools = folder / "tools"
     tools.mkdir(exist_ok=True)
@@ -301,6 +338,9 @@ def main():
     compile_shell(folder, build_info)
     subprocess.run([str(folder / "runtime/python.exe"), str(tools / "verify.py"), str(folder)], check=True)
     (OUT / "latest.txt").write_text(folder.name, encoding="ascii")
+    pruned = prune_old_builds(OUT, {folder.name}, keep_count=args.keep_builds)
+    if pruned:
+        print(f"Pruned {len(pruned)} older build(s) in {OUT}: {', '.join(pruned)}")
     print("Windows package ready:", folder)
 
 

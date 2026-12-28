@@ -71,19 +71,24 @@ def verify(folder: Path, profile: Path):
                 port = int(status.split()[1])
                 if occupied_bound:
                     assert port != 18647
+                rt_file = profile / "desktop-runtime.json"
+                assert rt_file.is_file(), "desktop-runtime.json should be published on startup"
+                rt_data = json.loads(rt_file.read_text(encoding="utf-8"))
+                assert rt_data["port"] == port and rt_data["url"] == f"http://127.0.0.1:{port}"
                 with httpx.Client(
                     base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=30
                 ) as client:
-                    check_http(client, token, folder, service_ready_ms)
+                    check_http(client, token, folder, service_ready_ms, profile)
             finally:
                 child.stdin.close()
                 child.wait(timeout=15)
             assert child.returncode == 0
+    assert not (profile / "desktop-runtime.json").exists(), "desktop-runtime.json should be cleaned on exit"
     assert (profile / "data/study_diag.db").is_file()
     assert not list((profile / "uploads").iterdir())
 
 
-def check_http(client: httpx.Client, token: str, folder: Path, service_ready_ms: int):
+def check_http(client: httpx.Client, token: str, folder: Path, service_ready_ms: int, profile: Path):
     t_http = time.perf_counter()
     assert client.get("/").status_code == 403
     # Verify private desktop session cookie auth (used by macOS WKWebView) also succeeds and enforces Origin/Sec-Fetch-Site
@@ -199,6 +204,92 @@ def check_http(client: httpx.Client, token: str, folder: Path, service_ready_ms:
         assert mcp_ok.status_code == 200 and mcp_ok.json()["result"]["serverInfo"]["name"] == "lixi-studio-mcp"
         # External Agent token must NEVER bypass desktop private isolation for non-bridge endpoints
         assert ext_agent.get("/", headers={"Authorization": f"Bearer {issued['token']}"}).status_code == 403
+
+        # Verify stdio auto-discovery + new read-only/draft/export MCP tools inside packaged desktop runtime
+        import importlib.util
+
+        mcp_bridge_path = folder / "agent-bridge" / "mcp_server.py"
+        if mcp_bridge_path.is_file():
+            old_home = os.environ.get("LIXI_DESKTOP_HOME")
+            os.environ["LIXI_DESKTOP_HOME"] = str(profile)
+            try:
+                spec = importlib.util.spec_from_file_location("_verify_mcp_bridge", mcp_bridge_path)
+                bridge_mod = importlib.util.module_from_spec(spec)
+                assert spec and spec.loader
+                spec.loader.exec_module(bridge_mod)
+                scope_res = bridge_mod.forward_jsonrpc(
+                    "auto",
+                    issued["token"],
+                    "antigravity",
+                    {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "lixi_teacher_scope", "arguments": {}}},
+                )
+                assert scope_res and scope_res["result"]["structuredContent"]["allowed_subjects"] == ["physics"]
+                exp_res = bridge_mod.forward_jsonrpc(
+                    "auto",
+                    issued["token"],
+                    "antigravity",
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {"name": "lixi_get_draft_export_url", "arguments": {"draft_id": draft["id"], "kind": "student", "layout": "a3_double"}},
+                    },
+                )
+                exp_url = exp_res["result"]["structuredContent"]["url"]
+                assert "/api/v1/agent-bridge/draft-exports/lxexp_" in exp_url
+                # Cross-site browser requests to one-time export URL must be blocked by PrivateApp (403)
+                assert ext_agent.get(exp_url, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+                # Direct one-time download succeeds with a valid PDF, then second attempt is rejected (404)
+                dl_ok = ext_agent.get(exp_url)
+                assert dl_ok.status_code == 200 and dl_ok.content.startswith(b"%PDF")
+                assert ext_agent.get(exp_url).status_code == 404
+
+                # Verify bidirectional Inbound MCP tools (self-check, grade-preview, tail-logs) & PrivateApp block
+                assert ext_agent.get("/api/v1/system/logs", headers={"Authorization": f"Bearer {issued['token']}"}).status_code == 403
+                sc_mcp = bridge_mod.forward_jsonrpc(
+                    "auto",
+                    issued["token"],
+                    "antigravity",
+                    {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "lixi_run_self_check", "arguments": {"include_bank_check": True}}},
+                )
+                assert sc_mcp and sc_mcp["result"]["structuredContent"]["ok"] is True
+                gp_mcp = bridge_mod.forward_jsonrpc(
+                    "auto",
+                    issued["token"],
+                    "antigravity",
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 5,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "lixi_grade_preview",
+                            "arguments": {"item": {"kind": "number", "key": "3/2", "unit": "m/s"}, "student_answer": "1.5 m/s", "subject": "physics"},
+                        },
+                    },
+                )
+                assert gp_mcp and gp_mcp["result"]["structuredContent"]["result"]["correct"] is True
+                lg_mcp = bridge_mod.forward_jsonrpc(
+                    "auto",
+                    issued["token"],
+                    "antigravity",
+                    {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "lixi_tail_logs", "arguments": {"level": "INFO", "limit": 20}}},
+                )
+                assert lg_mcp and lg_mcp["result"]["structuredContent"]["returned"] >= 1
+                assert issued["token"] not in json.dumps(lg_mcp, ensure_ascii=False)
+            finally:
+                if old_home is None:
+                    os.environ.pop("LIXI_DESKTOP_HOME", None)
+                else:
+                    os.environ["LIXI_DESKTOP_HOME"] = old_home
+
+    # Verify desktop UI self-check & redacted runtime logs endpoints + on-disk JSONL hygiene
+    ui_sc = client.post("/api/v1/system/self-check", json={"include_bank_check": True}).raise_for_status().json()
+    assert ui_sc["ok"] is True
+    ui_logs = client.get("/api/v1/system/logs?level=INFO&limit=30").raise_for_status().json()
+    assert ui_logs["returned"] >= 1
+    log_jsonl = profile / "logs" / "lixi-runtime.jsonl"
+    assert log_jsonl.is_file(), "Desktop runtime JSONL log should be written under profile/logs"
+    assert issued["token"] not in log_jsonl.read_text(encoding="utf-8")
     print(
         f"Packaged API, isolation, Agent bridge, shutdown and question bank checks passed "
         f"(build={build_meta.get('build_id')}, service_ready_ms={service_ready_ms}, http_ready_ms={http_ready_ms})."

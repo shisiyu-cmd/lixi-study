@@ -113,26 +113,121 @@ def _decode_qr_robust(crop: np.ndarray) -> str:
     return ""
 
 
+def _find_corner_marks(img: np.ndarray) -> list[tuple[float, float]]:
+    """Locate the 4 solid black square corner marks even on dark wooden desks, tilt, or lamp shadows."""
+    h, w = img.shape
+    block = max(31, (int(min(w, h) * 0.05) | 1))
+
+    # Build illumination-normalized image as a secondary source for heavy uneven shadows
+    blur = cv2.GaussianBlur(img, (3, 3), 0)
+    sh, sw = max(24, h // 6), max(24, w // 6)
+    small = cv2.resize(blur, (sw, sh), interpolation=cv2.INTER_AREA)
+    bg_k = max(15, (min(sh, sw) // 5) | 1)
+    small_bg = cv2.morphologyEx(small, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (bg_k, bg_k)))
+    bg = cv2.resize(small_bg, (w, h), interpolation=cv2.INTER_LINEAR)
+    norm = cv2.divide(blur, np.maximum(bg, 1), scale=255)
+
+    def _extract_candidates(gray_src: np.ndarray, bin_img: np.ndarray) -> list[tuple[float, float, float]]:
+        # Use RETR_LIST (never RETR_EXTERNAL!) so a dark desk border framing the paper
+        # never swallows the 4 alignment marks inside the white paper sheet.
+        contours, _ = cv2.findContours(bin_img, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        cands: list[tuple[float, float, float]] = []
+        for c in contours:
+            x, y, b, d = cv2.boundingRect(c)
+            if not (0.011 * w < b < 0.075 * w and 0.65 < b / max(d, 1) < 1.50):
+                continue
+            area = cv2.contourArea(c)
+            rect_fill = area / max(1.0, float(b * d))
+            if rect_fill < 0.72:
+                continue
+            roi_bin = bin_img[y : y + d, x : x + b]
+            if float(np.mean(roi_bin > 0)) < 0.68:
+                continue
+            # Verify the candidate sits on bright paper (clean bright halo around the solid square).
+            # This rejects dark desk speckles AND QR finder patterns surrounded by dense QR modules.
+            pad = max(6, int(max(b, d) * 0.35))
+            ox1, oy1 = max(0, x - pad), max(0, y - pad)
+            ox2, oy2 = min(w, x + b + pad), min(h, y + d + pad)
+            if ox2 - ox1 <= b + 2 or oy2 - oy1 <= d + 2:
+                continue
+            halo_mask = np.ones((oy2 - oy1, ox2 - ox1), dtype=bool)
+            ix1, iy1 = max(0, x - ox1 - 2), max(0, y - oy1 - 2)
+            ix2, iy2 = min(ox2 - ox1, x - ox1 + b + 2), min(oy2 - oy1, y - oy1 + d + 2)
+            halo_mask[iy1:iy2, ix1:ix2] = False
+            halo_gray = gray_src[oy1:oy2, ox1:ox2][halo_mask]
+            halo_bin = bin_img[oy1:oy2, ox1:ox2][halo_mask]
+            if halo_gray.size < 20:
+                continue
+            inner_med = float(np.median(gray_src[y : y + d, x : x + b]))
+            halo_p75 = float(np.percentile(halo_gray, 75))
+            halo_dark_ratio = float(np.mean(halo_bin > 0))
+            if halo_p75 - inner_med < 28.0 or halo_dark_ratio > 0.32:
+                continue
+            # Prefer squarer shapes over circles (squares have minAreaRect fill ~0.92 vs circles ~0.785)
+            (_, _), (rw, rh), _ = cv2.minAreaRect(c)
+            rot_fill = area / max(1.0, float(rw * rh))
+            if rot_fill < 0.76:
+                continue
+            cx, cy = x + b / 2.0, y + d / 2.0
+            cands.append((cx, cy, rot_fill))
+        return cands
+
+    def _pick_four(cands: list[tuple[float, float, float]]) -> list[tuple[float, float]] | None:
+        if len(cands) < 4:
+            return None
+        # Deduplicate near-identical nested contours (< 1.5% image width apart)
+        dedup: list[tuple[float, float, float]] = []
+        min_sep = max(10.0, w * 0.015)
+        for cx, cy, sc in sorted(cands, key=lambda t: t[2], reverse=True):
+            if all((cx - ox) ** 2 + (cy - oy) ** 2 > min_sep * min_sep for ox, oy, _ in dedup):
+                dedup.append((cx, cy, sc))
+        if len(dedup) < 4:
+            return None
+
+        # Prefer high-squareness candidates (rot_fill >= 0.83) first so filled circle bubbles cannot steal a corner
+        square_strict = [c for c in dedup if c[2] >= 0.83]
+        pool = square_strict if len(square_strict) >= 4 else dedup
+        pts = [(cx, cy) for cx, cy, _ in pool]
+        # Pick the 4 extreme corners by diagonal projections (handles perspective tilt cleanly)
+        tl = min(pts, key=lambda p: p[0] + p[1])
+        tr = max(pts, key=lambda p: p[0] - p[1])
+        br = max(pts, key=lambda p: p[0] + p[1])
+        bl = min(pts, key=lambda p: p[0] - p[1])
+        quad = [tl, tr, br, bl]
+        if len(set(quad)) != 4:
+            return None
+        top_w = float(np.hypot(tr[0] - tl[0], tr[1] - tl[1]))
+        bot_w = float(np.hypot(br[0] - bl[0], br[1] - bl[1]))
+        left_h = float(np.hypot(bl[0] - tl[0], bl[1] - tl[1]))
+        right_h = float(np.hypot(br[0] - tr[0], br[1] - tr[1]))
+        avg_w = 0.5 * (top_w + bot_w)
+        avg_h = 0.5 * (left_h + right_h)
+        if avg_w < w * 0.35 or avg_h < h * 0.40:
+            return None
+        aspect = avg_w / max(avg_h, 1.0)
+        # True CORNERS aspect is (1170-70)/(1684-70) = 1100/1614 = 0.681; tolerate heavy perspective tilt
+        if not (0.42 <= aspect <= 1.05):
+            return None
+        return quad
+
+    for gray_src, bin_img in (
+        (img, cv2.adaptiveThreshold(img, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, block, 14)),
+        (norm, cv2.adaptiveThreshold(norm, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, block, 12)),
+        (norm, cv2.threshold(norm, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1]),
+    ):
+        quad = _pick_four(_extract_candidates(gray_src, bin_img))
+        if quad is not None:
+            return quad
+    return []
+
+
 def _align_and_decode_token(data: bytes) -> tuple[str, np.ndarray]:
     img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
     if img is None:
         raise ValueError("无效图片")
-    h, w = img.shape
-    binary = cv2.adaptiveThreshold(img, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 61, 15)
-    contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    marks = []
-    for c in contours:
-        x, y, b, d = cv2.boundingRect(c)
-        if 0.012 * w < b < 0.065 * w and 0.7 < b / d < 1.4 and cv2.contourArea(c) > 0.7 * b * d:
-            marks.append((x + b / 2, y + d / 2))
-    if len(marks) < 4:
+    corners = _find_corner_marks(img)
+    if len(corners) != 4:
         raise ValueError("请保留四角定位块")
-    corners = [
-        min(marks, key=lambda pt: (pt[0] - x) ** 2 + (pt[1] - y) ** 2)
-        for x, y in [(0, 0), (w, 0), (w, h), (0, h)]
-    ]
-    if len(set(corners)) != 4:
-        raise ValueError("定位失败")
     mat = cv2.getPerspectiveTransform(np.float32(corners), np.float32(CORNERS))
     aligned = cv2.warpPerspective(img, mat, (W, H))
 

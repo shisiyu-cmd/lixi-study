@@ -1,7 +1,8 @@
 ﻿param(
     [string]$Source = "",
     [switch]$LinkRecognition,
-    [switch]$NoDesktopShortcut
+    [switch]$NoDesktopShortcut,
+    [int]$KeepBuilds = 2
 )
 
 $ErrorActionPreference = "Stop"
@@ -159,6 +160,37 @@ if (Test-Path -LiteralPath $uninstallScript) {
     Set-ItemProperty -Path $regPath -Name "UninstallString" -Value "powershell.exe -ExecutionPolicy Bypass -File `"$uninstallScript`""
     Set-ItemProperty -Path $regPath -Name "NoModify" -Value 1 -Type DWord
     Set-ItemProperty -Path $regPath -Name "NoRepair" -Value 1 -Type DWord
+}
+
+# Automatically prune older side-by-side installs while always preserving current, rollback, and running builds.
+if ($KeepBuilds -gt 0) {
+    $protected = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    [void]$protected.Add($build)
+    if ($previousBuild) { [void]$protected.Add($previousBuild) }
+    foreach ($proc in (Get-Process -Name "理析学情" -ErrorAction SilentlyContinue)) {
+        if ($proc.Path -and $proc.Path.StartsWith($programs + "\", [System.StringComparison]::OrdinalIgnoreCase)) {
+            $bdir = $proc.Path.Substring($programs.Length + 1).Split("\")[0]
+            if ($bdir) { [void]$protected.Add($bdir) }
+        }
+    }
+    $allBuilds = Get-ChildItem -LiteralPath $programs -Directory -Force |
+        Where-Object { $_.Name -match '^build-[a-z0-9_]+$' } |
+        Sort-Object LastWriteTime -Descending
+    foreach ($b in $allBuilds) {
+        if ($protected.Count -ge $KeepBuilds) { break }
+        [void]$protected.Add($b.Name)
+    }
+    $prunedCount = 0
+    foreach ($b in $allBuilds) {
+        if ($protected.Contains($b.Name)) { continue }
+        try {
+            Remove-Item -LiteralPath $b.FullName -Recurse -Force -ErrorAction Stop
+            $prunedCount++
+        } catch { }
+    }
+    if ($prunedCount -gt 0) {
+        Write-Output "已自动清理 $prunedCount 个更早的历史安装版本（保留当前版本与上一可回滚版本）。"
+    }
 }
 
 if (!$NoDesktopShortcut) { Write-Output $desktopShortcut }

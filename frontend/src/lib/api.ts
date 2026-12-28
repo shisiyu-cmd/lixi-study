@@ -834,6 +834,8 @@ export const api = {
       }[]
       connected_agent_kinds: string[]
       pending_jobs_count: number
+      mcp_tool_count?: number
+      inbound_tools_ready?: boolean
       setup_snippets: Record<string, { title: string; format: string; snippet: string }>
       endpoints: {
         mcp_http: string
@@ -998,4 +1000,79 @@ export const api = {
       { method: 'POST' },
     )
   },
+
+  getSystemLogs: (params?: {
+    level?: 'DEBUG' | 'INFO' | 'WARNING' | 'ERROR'
+    category?: string
+    q?: string
+    limit?: number
+  }) => {
+    const qs = new URLSearchParams()
+    if (params?.level) qs.set('level', params.level)
+    if (params?.category && params.category !== 'all') qs.set('category', params.category)
+    if (params?.q?.trim()) qs.set('q', params.q.trim())
+    if (params?.limit) qs.set('limit', String(params.limit))
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return request<{
+      items: {
+        id: number
+        ts: string
+        level: 'DEBUG' | 'INFO' | 'WARNING' | 'ERROR' | 'CRITICAL'
+        category: string
+        event: string
+        message: string
+        tenant_id: number | null
+        request_id: string | null
+        status_code: number | null
+        duration_ms: number | null
+        path: string | null
+        detail: string | null
+      }[]
+      returned: number
+      error_count: number
+      warning_count: number
+      last_error: {
+        id: number
+        ts: string
+        category: string
+        event: string
+        message: string
+        path: string | null
+      } | null
+      categories: string[]
+      log_file: string
+      can_clear: boolean
+    }>(`/api/v1/system/logs${suffix}`)
+  },
+
+  clearSystemLogs: () =>
+    request<{ ok: boolean; removed: number }>('/api/v1/system/logs', {
+      method: 'DELETE',
+    }),
+
+  runSystemSelfCheck: (includeBankCheck = true) =>
+    request<{
+      ok: boolean
+      checked_at: string
+      version: string
+      duration_ms: number
+      tenant_id: number
+      checks: {
+        id: string
+        label: string
+        status: 'pass' | 'warn' | 'fail'
+        detail: string
+        metrics: Record<string, unknown>
+        duration_ms: number
+      }[]
+      summary: {
+        passed: number
+        warned: number
+        failed: number
+        total: number
+      }
+    }>('/api/v1/system/self-check', {
+      method: 'POST',
+      body: JSON.stringify({ include_bank_check: includeBankCheck }),
+    }),
 }

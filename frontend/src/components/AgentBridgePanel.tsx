@@ -1,8 +1,14 @@
 import {
+  Activity,
+  AlertTriangle,
+  ArrowLeftRight,
   Bot,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
+  FileText,
   KeyRound,
   RefreshCw,
   Shield,
@@ -22,6 +28,29 @@ export type ExecutionMode = 'agent_first' | 'agent_only' | 'api_first'
 
 type BridgeConfig = Awaited<ReturnType<typeof api.getAgentBridgeConfig>>
 type BridgeJob = Awaited<ReturnType<typeof api.listAgentJobs>>[number]
+type SystemLogsResponse = Awaited<ReturnType<typeof api.getSystemLogs>>
+type SelfCheckReport = Awaited<ReturnType<typeof api.runSystemSelfCheck>>
+
+const LOG_LEVEL_OPTIONS: { value: 'DEBUG' | 'INFO' | 'WARNING' | 'ERROR'; label: string }[] = [
+  { value: 'INFO', label: 'INFO 及以上（全流程）' },
+  { value: 'WARNING', label: 'WARNING 及以上（告警与错误）' },
+  { value: 'ERROR', label: '仅 ERROR（报错）' },
+  { value: 'DEBUG', label: 'DEBUG 及以上（含调试）' },
+]
+
+const LOG_CATEGORY_OPTIONS: { value: string; label: string }[] = [
+  { value: 'all', label: '全部分类' },
+  { value: 'mcp', label: 'MCP 双向工具' },
+  { value: 'agent_bridge', label: 'Agent 桥接任务' },
+  { value: 'grading', label: '拍卷与判分' },
+  { value: 'omr', label: 'OMR 读卡' },
+  { value: 'paper', label: '组卷与草稿' },
+  { value: 'self_check', label: '系统自检' },
+  { value: 'auth', label: '登录与权限' },
+  { value: 'desktop', label: '桌面服务' },
+  { value: 'http', label: 'HTTP 接口' },
+  { value: 'system', label: '系统事件' },
+]
 
 const MODE_OPTIONS: { value: ExecutionMode; label: string }[] = [
   { value: 'agent_first', label: 'Agent 优先（推荐）' },
@@ -61,6 +90,102 @@ export function AgentBridgePanel({
   const [snippetTab, setSnippetTab] = useState('antigravity')
   const [copiedKey, setCopiedKey] = useState('')
 
+  // Runtime diagnostics logs & non-destructive self-check
+  const [logsData, setLogsData] = useState<SystemLogsResponse | null>(null)
+  const [logsLoading, setLogsLoading] = useState(false)
+  const [logLevel, setLogLevel] = useState<'DEBUG' | 'INFO' | 'WARNING' | 'ERROR'>('INFO')
+  const [logCategory, setLogCategory] = useState('all')
+  const [logQuery, setLogQuery] = useState('')
+  const [expandedLogIds, setExpandedLogIds] = useState<Record<number, boolean>>({})
+  const [selfCheck, setSelfCheck] = useState<SelfCheckReport | null>(null)
+  const [checkingSelf, setCheckingSelf] = useState(false)
+
+  const loadLogs = async (
+    opts?: {
+      level?: 'DEBUG' | 'INFO' | 'WARNING' | 'ERROR'
+      category?: string
+      q?: string
+    },
+    silent = false,
+  ) => {
+    if (!silent) setLogsLoading(true)
+    try {
+      const res = await api.getSystemLogs({
+        level: opts?.level ?? logLevel,
+        category: opts?.category ?? logCategory,
+        q: opts?.q ?? logQuery,
+        limit: 80,
+      })
+      setLogsData(res)
+    } catch {
+      // Keep existing logs snapshot if background refresh fails
+    } finally {
+      if (!silent) setLogsLoading(false)
+    }
+  }
+
+  const handleRunSelfCheck = async () => {
+    setCheckingSelf(true)
+    setStatusMsg(null)
+    try {
+      const report = await api.runSystemSelfCheck(true)
+      setSelfCheck(report)
+      await loadLogs(undefined, true)
+      setStatusMsg({
+        ok: report.ok,
+        text: report.ok
+          ? `系统自检通过（${report.summary.passed}/${report.summary.total} 通过，告警 ${report.summary.warned}，耗时 ${report.duration_ms} ms）`
+          : `系统自检发现 ${report.summary.failed} 项异常，请展开下方自检详情与运行日志查看。`,
+      })
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '运行系统自检失败' })
+    } finally {
+      setCheckingSelf(false)
+    }
+  }
+
+  const handleClearLogs = async () => {
+    try {
+      const res = await api.clearSystemLogs()
+      await loadLogs(undefined, true)
+      setStatusMsg({ ok: true, text: `已清空面板内存日志 ${res.removed} 条（磁盘脱敏轮转日志保留用于溯源）。` })
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '清空日志失败' })
+    }
+  }
+
+  const handleCopyDiagSummary = async () => {
+    const lines: string[] = [
+      `# 理析学情运行诊断摘要 (${new Date().toLocaleString('zh-CN')})`,
+      `- AI 执行模式：${config?.ai_execution_mode || '-'} · 首选 Agent：${config?.preferred_agent_name || '-'}`,
+      `- 双向 MCP 工具数：${config?.mcp_tool_count ?? 24}`,
+      `- 运行日志统计：错误 ${logsData?.error_count ?? 0} 条 · 告警 ${logsData?.warning_count ?? 0} 条`,
+      `- 本地日志文件：${logsData?.log_file || '-'}`,
+    ]
+    if (selfCheck) {
+      lines.push(
+        '',
+        `## 一键自检结果 (${selfCheck.ok ? 'PASS' : 'FAIL'}, ${selfCheck.duration_ms} ms)`,
+        ...selfCheck.checks.map((c) => `- [${c.status.toUpperCase()}] ${c.label}: ${c.detail} (${c.duration_ms} ms)`),
+      )
+    }
+    const recent = (logsData?.items || []).slice(0, 20)
+    if (recent.length > 0) {
+      lines.push(
+        '',
+        '## 最近运行日志（已自动脱敏）',
+        ...recent.map(
+          (r) =>
+            `- [${r.ts}] [${r.level}] [${r.category}] ${r.event}: ${r.message}` +
+            (r.status_code ? ` (HTTP ${r.status_code})` : '') +
+            (r.request_id ? ` [req:${r.request_id}]` : '') +
+            (r.detail ? `\n  detail: ${r.detail.replace(/\n/g, ' | ').slice(0, 300)}` : ''),
+        ),
+      )
+    }
+    await copyText('diag-summary', lines.join('\n'))
+  }
+
   const loadAll = async (silent = false) => {
     if (!silent) setLoading(true)
     try {
@@ -71,6 +196,7 @@ export function AgentBridgePanel({
       setTokenAgentKind((prev) => (prev ? prev : pref === 'any' ? 'antigravity' : pref))
       if (cfg.setup_snippets[pref]) setSnippetTab(pref)
       onModeChange?.(cfg.ai_execution_mode, cfg.preferred_agent_name)
+      void loadLogs(undefined, true)
     } catch (err) {
       setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '加载 Agent 接入配置失败' })
     } finally {
@@ -289,6 +415,37 @@ export function AgentBridgePanel({
             <RefreshCw className="w-3.5 h-3.5" />
             刷新状态
           </Button>
+        </div>
+      </div>
+
+      {/* Bidirectional Bridge Summary Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div className="rounded-xl border border-teal-200/80 bg-white/90 px-3.5 py-2.5 flex items-start gap-2.5">
+          <div className="w-7 h-7 rounded-lg bg-teal-50 text-teal-700 border border-teal-200 flex items-center justify-center shrink-0 mt-0.5">
+            <ArrowLeftRight className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-slate-900">软件 → Agent（出向任务派发）</div>
+            <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
+              拍卷识图、情境变式、创新题、知识提炼、复核提示、步骤核对统一派发给所选 Agent，本地验算后回写工作台。
+            </p>
+          </div>
+        </div>
+        <div className="rounded-xl border border-indigo-200/80 bg-white/90 px-3.5 py-2.5 flex items-start gap-2.5">
+          <div className="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 flex items-center justify-center shrink-0 mt-0.5">
+            <Activity className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-bold text-slate-900">Agent → 软件（入向测试与操控）</span>
+              <span className="rounded-full bg-indigo-100 text-indigo-800 px-2 py-0.5 text-[10px] font-semibold">
+                {config.mcp_tool_count ?? 24} 个 MCP 工具
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
+              外部 Agent 可主动查薄弱点、建/换/导草稿、查答卷、无副作用试判理科答案、运行一键自检并实时拉取脱敏报错日志。
+            </p>
+          </div>
         </div>
       </div>
 
@@ -819,6 +976,263 @@ export function AgentBridgePanel({
           </div>
         </div>
       )}
+
+      {/* 6. Live Diagnostics Logs & Non-Destructive Self-Check */}
+      <div className="space-y-3 rounded-2xl bg-white border border-slate-200/90 p-4">
+        <div className="flex flex-wrap items-start justify-between gap-2.5">
+          <div className="flex items-start gap-2">
+            <FileText className="w-4 h-4 text-teal-700 mt-0.5 shrink-0" />
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-slate-900">
+                  6. 实时运行日志与一键自检（排查报错 / Agent 联调）
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                    (logsData?.error_count ?? 0) > 0
+                      ? 'bg-rose-100 text-rose-800'
+                      : 'bg-emerald-100 text-emerald-800'
+                  }`}
+                >
+                  错误 {logsData?.error_count ?? 0}
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                    (logsData?.warning_count ?? 0) > 0
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  告警 {logsData?.warning_count ?? 0}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                自动记录 HTTP 异常、MCP 工具调用与系统告警，令牌/API Key/密码落盘前强制脱敏；外部 Agent 也可通过{' '}
+                <code className="font-mono text-slate-700">lixi_tail_logs</code> /{' '}
+                <code className="font-mono text-slate-700">lixi_run_self_check</code> 直接读取。
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              variant="primary"
+              size="sm"
+              type="button"
+              disabled={checkingSelf}
+              onClick={() => void handleRunSelfCheck()}
+            >
+              <Activity className={`w-3.5 h-3.5 ${checkingSelf ? 'animate-pulse' : ''}`} />
+              {checkingSelf ? '自检中…' : '一键系统自检'}
+            </Button>
+            <Button
+              variant="glass"
+              size="sm"
+              type="button"
+              disabled={logsLoading}
+              onClick={() => void loadLogs()}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${logsLoading ? 'animate-spin' : ''}`} />
+              刷新日志
+            </Button>
+            <Button variant="glass" size="sm" type="button" onClick={() => void handleCopyDiagSummary()}>
+              {copiedKey === 'diag-summary' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedKey === 'diag-summary' ? '已复制摘要' : '复制诊断摘要'}
+            </Button>
+            {logsData?.can_clear && (
+              <Button variant="ghost" size="sm" type="button" onClick={() => void handleClearLogs()}>
+                <Trash2 className="w-3.5 h-3.5 text-slate-500" />
+                清空面板
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {/* Self-check results grid */}
+        {selfCheck && (
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-slate-800">
+                自检报告（v{selfCheck.version} · 总耗时 {selfCheck.duration_ms} ms · 只读无副作用）
+              </span>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                  selfCheck.ok ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                }`}
+              >
+                通过 {selfCheck.summary.passed} · 告警 {selfCheck.summary.warned} · 失败 {selfCheck.summary.failed}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              {selfCheck.checks.map((chk) => (
+                <div
+                  key={chk.id}
+                  className={`rounded-lg border px-2.5 py-2 text-[11px] flex items-start gap-2 ${
+                    chk.status === 'pass'
+                      ? 'bg-white border-emerald-200/80 text-slate-700'
+                      : chk.status === 'warn'
+                        ? 'bg-amber-50/70 border-amber-200 text-amber-900'
+                        : 'bg-rose-50/80 border-rose-200 text-rose-900'
+                  }`}
+                >
+                  {chk.status === 'pass' ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                  ) : chk.status === 'warn' ? (
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <XCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-1 font-semibold text-slate-900">
+                      <span className="truncate">{chk.label}</span>
+                      <span className="font-mono text-[10px] text-slate-400 shrink-0">{chk.duration_ms}ms</span>
+                    </div>
+                    <div className="text-[11px] text-slate-600 leading-snug mt-0.5">{chk.detail}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Log Filters */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <Select
+            aria-label="日志级别过滤"
+            value={logLevel}
+            onChange={(e) => {
+              const next = e.target.value as 'DEBUG' | 'INFO' | 'WARNING' | 'ERROR'
+              setLogLevel(next)
+              void loadLogs({ level: next })
+            }}
+            className="w-full text-xs"
+          >
+            {LOG_LEVEL_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </Select>
+          <Select
+            aria-label="日志分类过滤"
+            value={logCategory}
+            onChange={(e) => {
+              const next = e.target.value
+              setLogCategory(next)
+              void loadLogs({ category: next })
+            }}
+            className="w-full text-xs"
+          >
+            {LOG_CATEGORY_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </Select>
+          <div className="flex gap-1.5">
+            <Input
+              aria-label="检索运行日志关键词"
+              type="text"
+              value={logQuery}
+              onChange={(e) => setLogQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void loadLogs({ q: logQuery })
+              }}
+              placeholder="搜报错、接口路径或 request_id…"
+              className="w-full text-xs"
+            />
+            <Button variant="glass" size="sm" type="button" onClick={() => void loadLogs({ q: logQuery })}>
+              检索
+            </Button>
+          </div>
+        </div>
+
+        {/* Log Entries */}
+        <div className="max-h-72 overflow-y-auto rounded-xl border border-slate-200 bg-slate-950 text-slate-100 p-2.5 space-y-1.5 font-mono text-[11px]">
+          {!logsData || logsData.items.length === 0 ? (
+            <div className="py-6 text-center text-slate-400 font-sans text-xs">
+              当前筛选条件下暂无运行日志或报错。所有敏感凭据（令牌 / API Key / JWT）均已在写入前自动脱敏。
+            </div>
+          ) : (
+            logsData.items.map((row) => {
+              const expanded = Boolean(expandedLogIds[row.id])
+              const timeStr = row.ts ? row.ts.slice(11, 19) : '--:--:--'
+              const levelCls =
+                row.level === 'ERROR' || row.level === 'CRITICAL'
+                  ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                  : row.level === 'WARNING'
+                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                    : row.level === 'DEBUG'
+                      ? 'bg-slate-700/80 text-slate-300 border-slate-600'
+                      : 'bg-teal-500/20 text-teal-300 border-teal-500/40'
+              return (
+                <div
+                  key={row.id}
+                  className="rounded-lg bg-slate-900/90 border border-slate-800 px-2.5 py-1.5 space-y-1"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5 leading-snug">
+                    <span className="text-slate-500">{timeStr}</span>
+                    <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold border ${levelCls}`}>
+                      {row.level}
+                    </span>
+                    <span className="rounded bg-slate-800 text-slate-300 px-1.5 py-0.5 text-[10px]">
+                      {row.category}
+                    </span>
+                    {row.status_code != null && (
+                      <span
+                        className={`text-[10px] font-semibold ${
+                          row.status_code >= 500
+                            ? 'text-rose-400'
+                            : row.status_code >= 400
+                              ? 'text-amber-300'
+                              : 'text-emerald-400'
+                        }`}
+                      >
+                        HTTP {row.status_code}
+                      </span>
+                    )}
+                    {row.duration_ms != null && (
+                      <span className="text-[10px] text-slate-400">{row.duration_ms}ms</span>
+                    )}
+                    {row.request_id && (
+                      <span className="text-[10px] text-slate-500">req:{row.request_id}</span>
+                    )}
+                    <span className="text-slate-100 font-sans text-[11px] break-all flex-1 min-w-[160px]">
+                      {row.message}
+                    </span>
+                    {row.detail && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedLogIds((prev) => ({ ...prev, [row.id]: !prev[row.id] }))
+                        }
+                        className="inline-flex items-center gap-0.5 text-[10px] text-teal-300 hover:text-teal-200 font-sans shrink-0"
+                      >
+                        {expanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                        {expanded ? '收起堆栈' : '查看详情'}
+                      </button>
+                    )}
+                  </div>
+                  {expanded && row.detail && (
+                    <pre className="mt-1 whitespace-pre-wrap break-all rounded bg-slate-950/90 border border-slate-800 p-2 text-[10px] text-slate-300 leading-relaxed">
+                      {row.detail}
+                    </pre>
+                  )}
+                </div>
+              )
+            })
+          )}
+        </div>
+
+        {logsData?.log_file && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+            <span>
+              本地脱敏轮转日志（上限 6 MB 自动回滚）：
+              <code className="font-mono text-slate-700 ml-1 break-all">{logsData.log_file}</code>
+            </span>
+            <span>CLI 快速查看：cli.py logs --level WARNING</span>
+          </div>
+        )}
+      </div>
 
       {statusMsg && (
         <div

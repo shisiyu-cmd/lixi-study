@@ -211,17 +211,49 @@ def reserve_vision(db, tenant_id, pages):
     row.pages += pages
     db.commit()
 
-def validate_upload_content(ext: str, data: bytes) -> None:
-    signatures = {
-        ".jpg": b"\xff\xd8\xff",
-        ".jpeg": b"\xff\xd8\xff",
-        ".png": b"\x89PNG\r\n\x1a\n",
-        ".pdf": b"%PDF-",
-        ".webp": b"RIFF",
-    }
-    sig = signatures.get(ext)
-    if not sig or not data.startswith(sig) or (ext == ".webp" and data[8:12] != b"WEBP"):
+def _detect_magic_ext(data: bytes) -> str | None:
+    if not data:
+        return None
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return ".webp"
+    if data.startswith(b"%PDF-"):
+        return ".pdf"
+    return None
+
+
+def validate_upload_content(ext: str, data: bytes) -> str:
+    """Validate upload bytes against safe image/PDF magic bytes and return canonical extension.
+
+    Real WeChat/QQ/phone exam images frequently save valid PNG/WEBP bytes under a '.jpg'
+    filename (or vice versa). Accept valid image-to-image mismatches after verifying header
+    magic bytes and Pillow decodability, while strictly rejecting empty, forged, or PDF-spoofed files.
+    """
+    norm_ext = (ext or "").lower()
+    detected = _detect_magic_ext(data)
+    if not detected:
         raise HTTPException(422, "文件为空或与扩展名不一致")
+    image_exts = {".jpg", ".jpeg", ".png", ".webp"}
+    if norm_ext == ".pdf":
+        if detected != ".pdf":
+            raise HTTPException(422, "文件为空或与扩展名不一致")
+        return ".pdf"
+    if norm_ext in image_exts and detected in image_exts:
+        if detected != norm_ext and not (norm_ext == ".jpeg" and detected == ".jpg"):
+            # Verify mismatched-extension image actually decodes cleanly via Pillow
+            import io
+            from PIL import Image
+
+            try:
+                with Image.open(io.BytesIO(data)) as im:
+                    im.verify()
+            except Exception:
+                raise HTTPException(422, "文件为空或与扩展名不一致")
+        return detected
+    raise HTTPException(422, "文件为空或与扩展名不一致")
 
 
 def _parse_or_error(**kwargs):

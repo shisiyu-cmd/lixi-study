@@ -31,11 +31,13 @@ def _make_item(
     rubric: list[dict] | None = None,
     unit: str = "",
 ) -> dict:
+    from app.services.question_bank.common import sanitize_distractors
+
     return {
         "stem": stem,
         "answer": answer,
         "solution": solution,
-        "distractors": distractors,
+        "distractors": sanitize_distractors(answer, distractors),
         "rubric": rubric or [],
         "unit": unit,
     }

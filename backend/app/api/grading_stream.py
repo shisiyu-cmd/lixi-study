@@ -125,8 +125,8 @@ def _store_submission(db, sub, parsed, node_code_to_id, task_id=None):
     db.commit()
 
 
-def _validate_content(ext, data):
-    validate_upload_content(ext, data)
+def _validate_content(ext, data) -> str:
+    return validate_upload_content(ext, data)
 
 
 @router.get("/submissions/{submission_id}/pages/{page}/clean")
@@ -309,11 +309,11 @@ def batch_free_photo_upload(
             raw_bytes = files[idx].file.read(_MAX_SINGLE_FILE_BYTES + 1)
             if len(raw_bytes) > _MAX_SINGLE_FILE_BYTES:
                 raise HTTPException(413, "单个文件不能超过 25 MB")
-            _validate_content(ext, raw_bytes)
+            safe_ext = _validate_content(ext, raw_bytes)
             total_bytes += len(raw_bytes)
             if total_bytes > _MAX_BATCH_TOTAL_BYTES:
                 raise HTTPException(413, "整批文件总大小不能超过 120 MB")
-            file_payloads.append((st_id, files[idx].filename, ext, raw_bytes))
+            file_payloads.append((st_id, files[idx].filename, safe_ext, raw_bytes))
         else:
             file_payloads.append((st_id, None, None, None))
 
@@ -844,11 +844,11 @@ async def upload_submission_stream(
         data_bytes = await f.read(_MAX_SINGLE_FILE_BYTES + 1)
         if len(data_bytes) > _MAX_SINGLE_FILE_BYTES:
             raise HTTPException(413, "单个文件不能超过 25 MB")
-        _validate_content(ext, data_bytes)
+        safe_ext = _validate_content(ext, data_bytes)
         total_bytes += len(data_bytes)
         if total_bytes > _MAX_STREAM_TOTAL_BYTES:
             raise HTTPException(413, "单次上传总大小不能超过 50 MB")
-        buffered.append((f.filename, ext, data_bytes))
+        buffered.append((f.filename, safe_ext, data_bytes))
     if not demo_mode and not buffered:
         raise HTTPException(422, "请至少上传一张试卷照片")
 

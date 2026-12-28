@@ -167,6 +167,8 @@ _LATEX_ESC_RE = re.compile(
 
 def parse_llm_json(raw: str) -> dict[str, Any]:
     text = raw.strip()
+    # Strip <think>...</think> reasoning blocks emitted by DeepSeek-R1 / Qwen3 thinking models
+    text = re.sub(r"<think>[\s\S]*?</think>", "", text, flags=re.IGNORECASE).strip()
     m = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, flags=re.S)
     if m:
         text = m.group(1)
@@ -175,6 +177,9 @@ def parse_llm_json(raw: str) -> dict[str, Any]:
         if s != -1 and e > s:
             text = text[s : e + 1]
     fixed = _LATEX_ESC_RE.sub(lambda m: m.group(0) if m.group(0) == r"\\" else r"\\", text)
+    # Strip standalone '//' comment lines and trailing commas before closing '}' or ']'
+    fixed = re.sub(r"(?m)^\s*//.*$", "", fixed)
+    fixed = re.sub(r",(\s*[}\]])", r"\1", fixed)
     return json.loads(fixed)
 
 

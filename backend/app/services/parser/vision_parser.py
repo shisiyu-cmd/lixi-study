@@ -422,7 +422,7 @@ def sympy_verify_arithmetic(text: str) -> bool | None:
     from app.services.variants import equal
 
     for match in re.finditer(
-        r"([0-9\.\(\)\+\-\*/\^×·÷−\\frac\{\}\\sqrt√π\s]{2,}=[0-9\.\(\)\+\-\*/\^×·÷−\\frac\{\}\\sqrt√π\s]{1,})",
+        r"([0-9\.\(\)\+\-\*/\^×·÷−－²³⁻¹⁻²⁻³\\frac\{\}\\sqrt√π\s]{2,}=[0-9\.\(\)\+\-\*/\^×·÷−－²³⁻¹⁻²⁻³\\frac\{\}\\sqrt√π\s]{1,})",
         text,
     ):
         expr = match.group(1).strip()

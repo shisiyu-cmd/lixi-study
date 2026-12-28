@@ -11,6 +11,7 @@ Architecture:
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import base64
 import hashlib
 import json
@@ -19,8 +20,10 @@ import re
 import secrets
 import shutil
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from fastapi import HTTPException
@@ -30,6 +33,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import SUBJECTS, allowed, check_subject
 from app.core.config import get_settings
 from app.models.entities import (
+    Classroom,
     Exam,
     ExamSubmission,
     KnowledgeNode,
@@ -45,6 +49,8 @@ from app.models.learning import (
     AgentToken,
     Appeal,
     Assignment,
+    Enrollment,
+    Evidence,
     KnowledgeCard,
     Paper,
     PaperDraft,
@@ -53,6 +59,7 @@ from app.models.learning import (
 from app.services.build_info import PRODUCT_VERSION
 from app.services.paper_snapshot import ensure_item_identities, stamp_paper_manifest
 from app.services.question_catalog import family_id_of
+from app.services.runtime_logs import log_event, query_runtime_logs
 from app.services.variants import choice_identity, equal, stem_family
 
 EXECUTION_MODES = ("agent_first", "agent_only", "api_first")
@@ -594,6 +601,13 @@ def create_agent_token(
     db.add(row)
     db.commit()
     db.refresh(row)
+    log_event(
+        "INFO",
+        "agent_bridge",
+        "agent_bridge.token_issued",
+        f"已签发 {AGENT_NAMES[kind]} 令牌（{row.token_prefix}，{'可写' if row.can_write else '只读'}，学科 {len(clean_subjects)} 科）",
+        tenant_id=tenant.id,
+    )
     return row, raw
 
 
@@ -1064,7 +1078,10 @@ def _resolve_agent_bridge_script(filename: str) -> str:
 
 def build_agent_setup_snippets(base_url: str, token_placeholder: str = "<你的_LIXI_AGENT_TOKEN>") -> dict[str, Any]:
     """Generate ready-to-paste config snippets with absolute interpreter & script paths."""
+    import os
+
     clean_base = (base_url or "http://127.0.0.1:8000").rstrip("/")
+    stdio_base = "auto" if os.environ.get("LIXI_DESKTOP_MODE") == "1" else clean_base
     py_cmd = sys.executable or "python"
     mcp_path = _resolve_agent_bridge_script("mcp_server.py")
     cli_path = _resolve_agent_bridge_script("cli.py")
@@ -1079,7 +1096,7 @@ def build_agent_setup_snippets(base_url: str, token_placeholder: str = "<你的_
                             "command": py_cmd,
                             "args": [mcp_path],
                             "env": {
-                                "LIXI_API_URL": clean_base,
+                                "LIXI_API_URL": stdio_base,
                                 "LIXI_AGENT_TOKEN": token_placeholder,
                                 "LIXI_AGENT_KIND": "antigravity",
                             },
@@ -1098,7 +1115,7 @@ def build_agent_setup_snippets(base_url: str, token_placeholder: str = "<你的_
                 f'command = {json.dumps(py_cmd)}\n'
                 f'args = [{json.dumps(mcp_path)}]\n\n'
                 '[mcp_servers.lixi_studio.env]\n'
-                f'LIXI_API_URL = "{clean_base}"\n'
+                f'LIXI_API_URL = "{stdio_base}"\n'
                 f'LIXI_AGENT_TOKEN = "{token_placeholder}"\n'
                 'LIXI_AGENT_KIND = "codex"\n'
             ),
@@ -1113,7 +1130,7 @@ def build_agent_setup_snippets(base_url: str, token_placeholder: str = "<你的_
                             "command": py_cmd,
                             "args": [mcp_path],
                             "env": {
-                                "LIXI_API_URL": clean_base,
+                                "LIXI_API_URL": stdio_base,
                                 "LIXI_AGENT_TOKEN": token_placeholder,
                                 "LIXI_AGENT_KIND": "gemini",
                             },
@@ -1144,7 +1161,7 @@ def build_agent_setup_snippets(base_url: str, token_placeholder: str = "<你的_
                 {
                     "tools_schema_url": f"{clean_base}/api/v1/agent-bridge/tools-schema",
                     "mcp_http_url": f"{clean_base}/mcp",
-                    "cli_example": f'"{py_cmd}" "{cli_path}" --url {clean_base} --token {token_placeholder} jobs',
+                    "cli_example": f'"{py_cmd}" "{cli_path}" --url {stdio_base} --token {token_placeholder} jobs',
                     "headers": {"Authorization": f"Bearer {token_placeholder}"},
                 },
                 ensure_ascii=False,
@@ -1161,7 +1178,7 @@ def build_agent_setup_snippets(base_url: str, token_placeholder: str = "<你的_
                             "command": py_cmd,
                             "args": [mcp_path],
                             "env": {
-                                "LIXI_API_URL": clean_base,
+                                "LIXI_API_URL": stdio_base,
                                 "LIXI_AGENT_TOKEN": token_placeholder,
                                 "LIXI_AGENT_KIND": "claude_code",
                             },
@@ -1758,12 +1775,69 @@ def verify_and_apply_grading_job(
             nid = valid_codes.get(str(code).strip())
             if nid and nid not in linked_ids:
                 linked_ids.append(nid)
+        # Preserve Agent-submitted step rubric, bounding box, page, and red_score so the teacher review desk
+        # and grading_audit Fold-1 (red_score vs rubric sum) operate identically to direct VLM grading.
+        raw_rubric = rq.get("rubric") if isinstance(rq.get("rubric"), list) else rq.get("rubric_hits")
+        clean_rubric: list[dict[str, Any]] = []
+        if isinstance(raw_rubric, list):
+            for step in raw_rubric[:12]:
+                if not isinstance(step, dict):
+                    continue
+                st_name = str(step.get("name") or "").strip()
+                st_status = str(step.get("status") or "pending").strip()
+                if not st_name or st_status not in ("hit", "partial", "miss", "pending"):
+                    continue
+                try:
+                    st_pts = round(float(step.get("points") or 0.0), 2)
+                except (TypeError, ValueError):
+                    continue
+                if st_pts <= 0 or st_pts > max_sc + 1e-6:
+                    continue
+                st_ratio = {"hit": 1.0, "partial": 0.5, "miss": 0.0}.get(st_status, 0.0)
+                clean_rubric.append(
+                    {
+                        "name": st_name[:120],
+                        "points": st_pts,
+                        "status": st_status,
+                        "score": round(st_pts * st_ratio, 2),
+                        "evidence": str(step.get("evidence") or "").strip()[:300],
+                    }
+                )
+        raw_box = rq.get("box")
+        clean_box: list[int] | None = None
+        if isinstance(raw_box, list) and len(raw_box) == 4:
+            try:
+                bx = [max(0, min(1000, int(round(float(v))))) for v in raw_box]
+                if bx[2] > bx[0] and bx[3] > bx[1]:
+                    clean_box = bx
+            except (TypeError, ValueError):
+                clean_box = None
+        raw_page = rq.get("page")
+        clean_page: int | None = None
+        if raw_page is not None:
+            try:
+                pg = int(raw_page)
+                if 1 <= pg <= 20:
+                    clean_page = pg
+            except (TypeError, ValueError):
+                clean_page = None
+        raw_red = rq.get("red_score")
+        clean_red: float | None = None
+        if raw_red is not None:
+            try:
+                rv = round(float(raw_red), 2)
+                if 0 <= rv <= max_sc + 1e-6:
+                    clean_red = rv
+            except (TypeError, ValueError):
+                clean_red = None
+
         parsed_items.append(
             {
                 "order_index": int(rq.get("order_index") or i),
                 "question_no": qno,
                 "question_type": str(rq.get("question_type") or "calculation"),
                 "stem_latex": str(rq.get("stem_latex") or rq.get("stem") or f"第 {i} 题").strip(),
+                "figure_desc": str(rq.get("figure_desc") or "").strip() or None,
                 "student_answer_summary": str(rq.get("student_answer_summary") or rq.get("student_answer") or ""),
                 "max_score": round(max_sc, 2),
                 "obtained_score": round(obt_sc, 2),
@@ -1774,6 +1848,10 @@ def verify_and_apply_grading_job(
                 "slot_id": str(rq.get("slot_id") or f"s{i}"),
                 "family_id": str(rq.get("family_id") or "").strip() or None,
                 "linked_ids": linked_ids,
+                "rubric": clean_rubric,
+                "box": clean_box,
+                "page": clean_page,
+                "red_score": clean_red,
             }
         )
         total_obt += obt_sc
@@ -1815,6 +1893,7 @@ def verify_and_apply_grading_job(
             question_no=item["question_no"],
             question_type=item["question_type"],
             stem_latex=item["stem_latex"],
+            figure_desc=item.get("figure_desc"),
             student_answer_summary=item["student_answer_summary"],
             max_score=item["max_score"],
             obtained_score=item["obtained_score"],
@@ -1829,6 +1908,17 @@ def verify_and_apply_grading_job(
         for nid in item["linked_ids"]:
             qr.knowledge_links.append(QuestionKnowledgeLink(knowledge_node_id=nid))
         db.add(qr)
+        db.flush()
+        if item["rubric"] or item["box"] or item["page"] is not None or item["red_score"] is not None:
+            db.add(
+                Evidence(
+                    question_id=qr.id,
+                    hits=item["rubric"],
+                    page=item["page"],
+                    box=item["box"],
+                    red_score=item["red_score"],
+                )
+            )
 
     # CRITICAL: Agent grading ALWAYS lands in review_needed — never auto-confirmed!
     sub.status = "review_needed"
@@ -2181,7 +2271,184 @@ def verify_and_apply_step_check_job(
 # ============================================================================
 WORKBENCH_APP_URI = "ui://lixi/workbench.html"
 
+_DRAFT_EXPORT_LOCK = Lock()
+_DRAFT_EXPORT_TICKETS: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_DRAFT_EXPORT_TTL_SECONDS = 300
+_DRAFT_EXPORT_MAX_TICKETS = 256
+
+
+def _prune_export_tickets_locked(now: float) -> None:
+    expired = [k for k, v in _DRAFT_EXPORT_TICKETS.items() if float(v.get("expires_at", 0)) <= now]
+    for k in expired:
+        _DRAFT_EXPORT_TICKETS.pop(k, None)
+    while len(_DRAFT_EXPORT_TICKETS) > _DRAFT_EXPORT_MAX_TICKETS:
+        _DRAFT_EXPORT_TICKETS.popitem(last=False)
+
+
+def issue_draft_export_ticket(
+    db: Session,
+    draft: PaperDraft,
+    *,
+    tenant: Tenant,
+    member: TenantMembership,
+    token_row: AgentToken | None,
+    kind: str = "student",
+    layout: str = "a3_double",
+    api_base_url: str = "http://127.0.0.1:8000",
+) -> dict[str, Any]:
+    """Create a short-lived, single-use download ticket for an owned private paper draft."""
+    if kind not in ("student", "word", "sheet", "key"):
+        raise HTTPException(422, "kind 仅支持 student / word / sheet / key")
+    if layout not in ("a3_double", "a4_single", "a4_double"):
+        raise HTTPException(422, "layout 仅支持 a3_double / a4_single / a4_double")
+    if (
+        not draft
+        or not draft.exam
+        or draft.exam.tenant_id != tenant.id
+        or draft.exam.created_by != member.user_id
+        or draft.exam.source_mode != "draft"
+    ):
+        raise HTTPException(404, "试卷草稿不存在")
+    assert_agent_scope(db, member, token_row, subject=draft.exam.subject, write=False)
+
+    ticket_id = "lxexp_" + secrets.token_urlsafe(24)
+    now = time.monotonic()
+    with _DRAFT_EXPORT_LOCK:
+        _prune_export_tickets_locked(now)
+        _DRAFT_EXPORT_TICKETS[ticket_id] = {
+            "tenant_id": tenant.id,
+            "user_id": member.user_id,
+            "token_id": token_row.id if token_row else None,
+            "draft_id": draft.id,
+            "revision": int(draft.revision or 1),
+            "subject": draft.exam.subject,
+            "kind": kind,
+            "layout": layout,
+            "expires_at": now + _DRAFT_EXPORT_TTL_SECONDS,
+        }
+    clean_base = (api_base_url or "http://127.0.0.1:8000").rstrip("/")
+    return {
+        "url": f"{clean_base}/api/v1/agent-bridge/draft-exports/{ticket_id}",
+        "draft_id": draft.id,
+        "revision": int(draft.revision or 1),
+        "kind": kind,
+        "layout": layout,
+        "answers_included": kind == "key",
+        "single_use": True,
+        "expires_in_seconds": _DRAFT_EXPORT_TTL_SECONDS,
+    }
+
+
+def consume_draft_export_ticket(db: Session, ticket_id: str) -> tuple[bytes, str, str]:
+    """Consume a one-time draft export ticket, re-verifying live ownership, subject scope, and revocation."""
+    if not ticket_id.startswith("lxexp_"):
+        raise HTTPException(404, "导出链接无效或已失效")
+    now = time.monotonic()
+    with _DRAFT_EXPORT_LOCK:
+        _prune_export_tickets_locked(now)
+        entry = _DRAFT_EXPORT_TICKETS.pop(ticket_id, None)
+    if not entry:
+        raise HTTPException(404, "导出链接不存在、已使用或已过期")
+    if float(entry["expires_at"]) <= now:
+        raise HTTPException(410, "导出链接已过期，请重新生成")
+
+    token_row: AgentToken | None = None
+    if entry["token_id"] is not None:
+        token_row = db.get(AgentToken, int(entry["token_id"]))
+        if not token_row or token_row.revoked or token_row.tenant_id != entry["tenant_id"]:
+            raise HTTPException(403, "签发该链接的 Agent 令牌已被吊销")
+
+    member = (
+        db.query(TenantMembership)
+        .filter(
+            TenantMembership.tenant_id == entry["tenant_id"],
+            TenantMembership.user_id == entry["user_id"],
+            TenantMembership.role.in_(("owner", "teacher")),
+        )
+        .first()
+    )
+    if not member:
+        raise HTTPException(403, "当前账号已无该教学空间教师权限")
+
+    draft = db.get(PaperDraft, int(entry["draft_id"]))
+    if (
+        not draft
+        or not draft.exam
+        or draft.exam.tenant_id != entry["tenant_id"]
+        or draft.exam.created_by != entry["user_id"]
+        or draft.exam.source_mode != "draft"
+    ):
+        raise HTTPException(404, "对应试卷草稿不存在或已删除")
+
+    assert_agent_scope(db, member, token_row, subject=draft.exam.subject, write=False)
+    if int(draft.revision or 1) != int(entry["revision"]):
+        raise HTTPException(409, "草稿版本已更新，请重新生成导出链接")
+
+    kind = str(entry["kind"])
+    layout = str(entry["layout"])
+    if kind == "word":
+        from app.services import omr
+
+        data = omr.word(draft, "________", show_key=False, layout=layout)
+        return (
+            data,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            f"lixi-draft-{draft.id}-{layout}.docx",
+        )
+    from app.services import preview_render
+
+    _, data = preview_render.document(draft, "________", kind, layout)
+    return data, "application/pdf", f"lixi-draft-{draft.id}-{kind}-{layout}.pdf"
+
+
+def _allowed_subjects_for_scope(
+    db: Session, member: TenantMembership, token_row: AgentToken | None
+) -> list[str]:
+    if member.role == "owner":
+        teacher_subjs = list(SUBJECTS)
+    else:
+        rows = (
+            db.query(Assignment.subject)
+            .filter_by(teacher_id=member.user_id, tenant_id=member.tenant_id)
+            .distinct()
+            .all()
+        )
+        teacher_subjs = [r[0] for r in rows if r[0] in SUBJECTS]
+    if token_row is not None and token_row.subjects:
+        tok_set = set(token_row.subjects)
+        return [s for s in teacher_subjs if s in tok_set]
+    return teacher_subjs
+
+
 MCP_TOOLS_SPEC: list[dict[str, Any]] = [
+    {
+        "name": "lixi_teacher_scope",
+        "title": "查询当前授权教学范围与学生简表",
+        "description": "返回当前令牌已授权的教学空间、学科、班级与在读学生简表（含 SID 末四位用于区分同名，不含敏感凭据或路径）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "subject": {"type": "string", "enum": ["math", "physics", "chemistry", "biology"]},
+                "stage": {"type": "string", "enum": ["junior", "senior"]},
+            },
+        },
+    },
+    {
+        "name": "lixi_search_catalog_and_bank",
+        "title": "检索教材目录、知识卡与题库储备",
+        "description": "检索人教版 252 节点目录、精讲知识卡及结构化母题储备；可选检索外部参考题包并明确区分「原创结构化母题」与「待核对外部参考题」。",
+        "inputSchema": {
+            "type": "object",
+            "required": ["subject"],
+            "properties": {
+                "subject": {"type": "string", "enum": ["math", "physics", "chemistry", "biology"]},
+                "stage": {"type": "string", "enum": ["junior", "senior"]},
+                "query": {"type": "string", "description": "知识点、章节、关键词或考点编码（如 SP-01、导数）"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 10},
+                "include_open_bank": {"type": "boolean", "default": False, "description": "是否同时检索外部参考题包（仅作参考，默认不自动入正式卷）"},
+            },
+        },
+    },
     {
         "name": "lixi_open_workbench",
         "title": "理析学情工作台",
@@ -2385,7 +2652,7 @@ MCP_TOOLS_SPEC: list[dict[str, Any]] = [
     {
         "name": "lixi_create_draft",
         "title": "本地生成试卷草稿",
-        "description": "调用理析本地组卷引擎按学段、学科、蓝图或自定义配比生成私有试卷草稿（100% 离线，零 API Key）。",
+        "description": "调用理析本地组卷引擎按学段、学科、蓝图、指定薄弱知识点 node_ids 或自定义配比生成私有试卷草稿（100% 离线，零 API Key，不会派发给学生）。",
         "inputSchema": {
             "type": "object",
             "required": ["stage", "subject"],
@@ -2393,9 +2660,46 @@ MCP_TOOLS_SPEC: list[dict[str, Any]] = [
                 "stage": {"type": "string", "enum": ["junior", "senior"]},
                 "subject": {"type": "string", "enum": ["math", "physics", "chemistry", "biology"]},
                 "blueprint": {"type": "string"},
+                "node_ids": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "可选：指定薄弱知识点 ID 列表（可先由 lixi_weak_points 或 lixi_search_catalog_and_bank 获取）",
+                },
                 "paper_format": {"type": "string", "enum": ["auto", "all_choice", "all_blank", "all_essay", "exam_mix", "custom_mix"]},
                 "count": {"type": "integer", "minimum": 1, "maximum": 30},
+                "total": {"type": "integer", "minimum": 1, "maximum": 200},
                 "target": {"type": "integer", "minimum": 35, "maximum": 90},
+                "choice_count": {"type": "integer", "minimum": 0, "maximum": 30},
+                "blank_count": {"type": "integer", "minimum": 0, "maximum": 30},
+                "essay_count": {"type": "integer", "minimum": 0, "maximum": 20},
+                "use_open_bank": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "lixi_get_draft_detail",
+        "title": "查看私有试卷草稿详情",
+        "description": "按 draft_id 读取本人已建私有试卷草稿的题位清单、知识点、分值与当前版本号，便于核对或继续换题。",
+        "inputSchema": {
+            "type": "object",
+            "required": ["draft_id"],
+            "properties": {
+                "draft_id": {"type": "integer"},
+                "include_solutions": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "lixi_get_draft_export_url",
+        "title": "生成草稿短效一次性导出链接",
+        "description": "为本人私有草稿生成 5 分钟内单次有效的本地导出下载链接（默认输出 A3 双栏学生卷 PDF，不含答案与解析；绝不向上下文塞入 Base64 大文件）。",
+        "inputSchema": {
+            "type": "object",
+            "required": ["draft_id"],
+            "properties": {
+                "draft_id": {"type": "integer"},
+                "kind": {"type": "string", "enum": ["student", "word", "sheet", "key"], "default": "student"},
+                "layout": {"type": "string", "enum": ["a3_double", "a4_single", "a4_double"], "default": "a3_double"},
             },
         },
     },
@@ -2441,6 +2745,88 @@ MCP_TOOLS_SPEC: list[dict[str, Any]] = [
                 "candidate_id": {"type": "string"},
                 "expected_revision": {"type": "integer"},
                 "operation_id": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "lixi_list_drafts",
+        "title": "列出本人私有试卷草稿",
+        "description": "查询当前教师/令牌名下最近创建的私有试卷草稿清单（不含他人草稿，按授权学科过滤）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "subject": {"type": "string", "enum": ["math", "physics", "chemistry", "biology"]},
+                "stage": {"type": "string", "enum": ["junior", "senior"]},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 30, "default": 15},
+            },
+        },
+    },
+    {
+        "name": "lixi_list_submissions",
+        "title": "查询授权范围内的答卷提交记录",
+        "description": "列出当前空间及任教学科内的学生答卷记录，清晰区分待复核、已确认、待 Agent 批改与演示数据；不暴露完整学号或本机文件路径。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "subject": {"type": "string", "enum": ["math", "physics", "chemistry", "biology"]},
+                "student_id": {"type": "integer"},
+                "status": {"type": "string", "enum": ["pending", "parsing", "pending_agent", "review_needed", "confirmed", "cancelled_agent"]},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 30, "default": 15},
+            },
+        },
+    },
+    {
+        "name": "lixi_get_submission_detail",
+        "title": "查看单份答卷逐题批改与复核详情",
+        "description": "按 submission_id 查看逐题得分、知识点关联、错因分类、采分点命中及未处理申诉状态（只读，不暴露本机原卷路径或完整学号）。",
+        "inputSchema": {
+            "type": "object",
+            "required": ["submission_id"],
+            "properties": {
+                "submission_id": {"type": "integer"},
+            },
+        },
+    },
+    {
+        "name": "lixi_grade_preview",
+        "title": "无副作用调用理科判断引擎试判答案",
+        "description": "直接调用软件内置理科判断引擎（数值/单位/分数/温标/区间/公式/化学方程式/多选/多空/开放函数约束）进行试判，供 Agent 自动化测试或核验，绝不写库。",
+        "inputSchema": {
+            "type": "object",
+            "required": ["item", "student_answer"],
+            "properties": {
+                "item": {
+                    "type": "object",
+                    "description": "题目判定结构，如 {\"kind\":\"number\",\"key\":\"3/2\",\"unit\":\"m/s\",\"points\":4} 或 {\"kind\":\"reaction\",\"key\":\"2H2O2=MnO2=2H2O+O2↑\"}",
+                },
+                "student_answer": {"type": "string", "description": "待试判的学生作答文本"},
+                "subject": {"type": "string", "enum": ["math", "physics", "chemistry", "biology"]},
+                "max_points": {"type": "number"},
+            },
+        },
+    },
+    {
+        "name": "lixi_run_self_check",
+        "title": "运行非破坏性系统与引擎一键自检",
+        "description": "只读检测数据库完整性、252 考点图谱、判断引擎探针、OMR/版面模块、本地题库包、双向桥接状态与近期报错统计，绝不改动任何业务数据。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "include_bank_check": {"type": "boolean", "default": True},
+            },
+        },
+    },
+    {
+        "name": "lixi_tail_logs",
+        "title": "查看脱敏后的实时运行与报错日志",
+        "description": "读取当前教学空间近期已自动脱敏的 HTTP 异常、MCP 调用、OMR/批改告警与系统运行日志（严禁跨空间读取，不含任何令牌或 API Key）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "level": {"type": "string", "enum": ["DEBUG", "INFO", "WARNING", "ERROR"], "default": "WARNING"},
+                "category": {"type": "string", "description": "可选分类过滤，如 mcp / agent_bridge / grading / omr / paper / auth / system / http"},
+                "query": {"type": "string", "description": "可选关键词或 request_id 检索"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 30},
             },
         },
     },
@@ -2851,7 +3237,6 @@ def execute_mcp_tool(
         }
 
     if name == "lixi_weak_points":
-        from app.api.deps import allowed
         from app.services.diagnosis.practice import practice_points
 
         subj = str(args["subject"])
@@ -2866,6 +3251,203 @@ def execute_mcp_tool(
             "structuredContent": {"student_id": sid, "subject": subj, "weak_points": pts},
         }
 
+    if name == "lixi_teacher_scope":
+        subj_filter = str(args.get("subject") or "").strip() or None
+        stage_filter = str(args.get("stage") or "").strip() or None
+        allowed_subjs = _allowed_subjects_for_scope(db, member, token_row)
+        if subj_filter:
+            assert_agent_scope(db, member, token_row, subject=subj_filter, write=False)
+            active_subjs = [subj_filter]
+        else:
+            active_subjs = allowed_subjs
+        cls_rows = (
+            db.query(Classroom)
+            .filter(Classroom.tenant_id == tenant.id)
+            .order_by(Classroom.id.asc())
+            .all()
+        )
+        cls_map = {c.id: c for c in cls_rows}
+        enroll_map = {
+            e.student_id: e
+            for e in db.query(Enrollment)
+            .join(Student, Student.id == Enrollment.student_id)
+            .filter(Student.tenant_id == tenant.id)
+            .all()
+        }
+        visible_students: dict[int, dict[str, Any]] = {}
+        for subj in active_subjs:
+            q = db.query(Student).filter(Student.tenant_id == tenant.id, allowed(db, member, subj))
+            if stage_filter in ("junior", "senior"):
+                q = q.filter(Student.stage == stage_filter)
+            for stu in q.order_by(Student.id.asc()).all():
+                enr = enroll_map.get(stu.id)
+                if enr and enr.status != "active":
+                    continue
+                row = visible_students.get(stu.id)
+                if row is None:
+                    cls_obj = cls_map.get(stu.classroom_id) if stu.classroom_id else None
+                    sid_val = enr.sid if enr and enr.sid else ""
+                    visible_students[stu.id] = {
+                        "student_id": stu.id,
+                        "name": stu.name,
+                        "stage": stu.stage,
+                        "grade_label": stu.grade_label,
+                        "classroom_id": stu.classroom_id,
+                        "classroom_name": cls_obj.name if cls_obj else "",
+                        "sid_tail": sid_val[-4:] if len(sid_val) >= 4 else sid_val,
+                        "subjects": [subj],
+                    }
+                elif subj not in row["subjects"]:
+                    row["subjects"].append(subj)
+        stu_list = list(visible_students.values())
+        cls_counts: dict[int, int] = {}
+        for s_item in stu_list:
+            if s_item["classroom_id"]:
+                cls_counts[s_item["classroom_id"]] = cls_counts.get(s_item["classroom_id"], 0) + 1
+        out_classes = [
+            {
+                "classroom_id": c.id,
+                "name": c.name,
+                "stage": c.stage,
+                "grade_label": c.grade_label,
+                "student_count": cls_counts.get(c.id, 0),
+            }
+            for c in cls_rows
+            if (not stage_filter or c.stage == stage_filter)
+            and (member.role == "owner" or cls_counts.get(c.id, 0) > 0)
+        ]
+        res = {
+            "tenant": {"id": tenant.id, "name": tenant.name},
+            "role": member.role,
+            "allowed_subjects": allowed_subjs,
+            "can_write": bool(token_row.can_write) if token_row is not None else True,
+            "classrooms": out_classes,
+            "students": stu_list,
+        }
+        return {
+            "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
+            "structuredContent": res,
+        }
+
+    if name == "lixi_search_catalog_and_bank":
+        from app.services import open_bank
+        from app.services.tiered_bank import TIERED_TEMPLATES, available_tiers_for_code
+        from app.services.variants import question_bank_templates
+
+        subj = str(args["subject"])
+        stage_filter = str(args.get("stage") or "").strip() or None
+        query_text = str(args.get("query") or "").strip()
+        limit = max(1, min(20, int(args.get("limit") or 10)))
+        include_open_bank = bool(args.get("include_open_bank", False))
+        assert_agent_scope(db, member, token_row, subject=subj, write=False)
+
+        q = db.query(KnowledgeNode).filter(KnowledgeNode.subject == subj)
+        if stage_filter in ("junior", "senior"):
+            q = q.filter(KnowledgeNode.stage == stage_filter)
+        nodes = q.order_by(KnowledgeNode.stage.asc(), KnowledgeNode.code.asc()).all()
+        q_low = query_text.lower()
+        if q_low:
+            matched_nodes = [
+                n for n in nodes
+                if q_low in (n.code or "").lower()
+                or q_low in (n.name or "").lower()
+                or q_low in (n.module or "").lower()
+                or q_low in (n.chapter or "").lower()
+                or q_low in (n.curriculum_ref or "").lower()
+            ]
+        else:
+            matched_nodes = nodes
+        selected_nodes = matched_nodes[:limit]
+        node_ids = [n.id for n in selected_nodes]
+        base_cards = (
+            {c.node_id: c for c in db.query(KnowledgeCard).filter(KnowledgeCard.node_id.in_(node_ids)).all()}
+            if node_ids else {}
+        )
+        tenant_cards = (
+            {
+                c.node_id: c
+                for c in db.query(TenantKnowledgeCard)
+                .filter(TenantKnowledgeCard.tenant_id == tenant.id, TenantKnowledgeCard.node_id.in_(node_ids))
+                .all()
+            }
+            if node_ids else {}
+        )
+        qb_map = question_bank_templates()
+        structured_nodes = []
+        for n in selected_nodes:
+            tc = tenant_cards.get(n.id)
+            bc = base_cards.get(n.id)
+            raw_concepts = (tc.core_concepts if tc and tc.core_concepts else (bc.core_concepts if bc else [])) or []
+            if isinstance(raw_concepts, list):
+                card_summary = "；".join(str(x) for x in raw_concepts[:3])[:200]
+            else:
+                card_summary = str(raw_concepts)[:200]
+            book_label = (tc.textbook_book if tc and tc.textbook_book else (bc.textbook_book if bc else "")) or ""
+            tmpl_count = len(TIERED_TEMPLATES.get(n.code, ())) + len(qb_map.get(n.code, ()))
+            structured_nodes.append(
+                {
+                    "node_id": n.id,
+                    "code": n.code,
+                    "stage": n.stage,
+                    "subject": n.subject,
+                    "book": book_label,
+                    "module": n.module,
+                    "chapter": n.chapter,
+                    "name": n.name,
+                    "curriculum_ref": n.curriculum_ref or "",
+                    "source_category": "structured_template_catalog",
+                    "structured_template_count": tmpl_count,
+                    "available_tiers": available_tiers_for_code(n.code),
+                    "card_summary": card_summary,
+                }
+            )
+
+        open_bank_refs: list[dict[str, Any]] = []
+        if include_open_bank:
+            stages_to_search = [stage_filter] if stage_filter in ("junior", "senior") else ["senior", "junior"]
+            per_limit = max(1, min(limit, 10))
+            is_code_query = bool(re.fullmatch(r"[JS][MPBC]-\d{2}", query_text.upper()))
+            for stg in stages_to_search:
+                if len(open_bank_refs) >= limit:
+                    break
+                found = open_bank.search(
+                    subj,
+                    stg,
+                    q="" if is_code_query else query_text,
+                    code=query_text.upper() if is_code_query else "",
+                    limit=per_limit,
+                )
+                for row in found.get("items") or []:
+                    open_bank_refs.append(
+                        {
+                            "external_id": row.get("id") or row.get("external_id") or "",
+                            "stage": stg,
+                            "subject": subj,
+                            "code": row.get("code") or "",
+                            "source": row.get("source") or "",
+                            "question_kind": row.get("question_kind") or "single_choice",
+                            "stem_preview": str(row.get("stem") or "")[:180],
+                            "has_solution": bool(row.get("solution")),
+                            "source_category": "external_open_bank_reference",
+                            "needs_teacher_review": True,
+                        }
+                    )
+                    if len(open_bank_refs) >= limit:
+                        break
+
+        res = {
+            "subject": subj,
+            "stage": stage_filter or "all",
+            "query": query_text,
+            "structured_nodes": structured_nodes,
+            "external_open_bank_references": open_bank_refs,
+            "note": "structured_nodes 为本地原创可离线出卷的结构化考点与母题模板；external_open_bank_references 为外部开源参考题包，默认不自动入正式卷，入卷需教师核对。",
+        }
+        return {
+            "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
+            "structuredContent": res,
+        }
+
     if name == "lixi_create_draft":
         from app.schemas.paper_requests import DraftRequest
         from app.services.paper_plan.builder import filter_pool, paper_details, prepare_structure
@@ -2875,20 +3457,44 @@ def execute_mcp_tool(
         stage = str(args["stage"])
         subj = str(args["subject"])
         assert_agent_scope(db, member, token_row, subject=subj, write=True)
-        req = DraftRequest(
-            stage=stage,
-            subject=subj,
-            blueprint=args.get("blueprint") or None,
-            paper_format=args.get("paper_format") or ("exam_mix" if args.get("blueprint") else "all_choice"),
-            count=int(args.get("count") or 6),
-            target=int(args.get("target") or 65),
-        )
+        raw_node_ids = args.get("node_ids")
+        clean_node_ids: list[int] | None = None
+        if raw_node_ids:
+            clean_node_ids = [int(nid) for nid in raw_node_ids]
+            matched = (
+                db.query(KnowledgeNode.id)
+                .filter(
+                    KnowledgeNode.id.in_(clean_node_ids),
+                    KnowledgeNode.stage == stage,
+                    KnowledgeNode.subject == subj,
+                )
+                .all()
+            )
+            found_ids = {r[0] for r in matched}
+            missing = [nid for nid in clean_node_ids if nid not in found_ids]
+            if missing:
+                raise HTTPException(422, f"知识点 {missing} 不属于当前学段与学科（{stage}/{subj}）")
+        req_kwargs: dict[str, Any] = {
+            "stage": stage,
+            "subject": subj,
+            "blueprint": args.get("blueprint") or None,
+            "node_ids": clean_node_ids,
+            "paper_format": args.get("paper_format") or ("exam_mix" if args.get("blueprint") else "all_choice"),
+            "count": int(args.get("count") or (max(len(clean_node_ids), 6) if clean_node_ids else 6)),
+            "target": int(args.get("target") or 65),
+            "use_open_bank": bool(args.get("use_open_bank", False)),
+        }
+        for opt_k in ("total", "choice_count", "blank_count", "essay_count"):
+            if args.get(opt_k) is not None:
+                req_kwargs[opt_k] = int(args[opt_k])
+        req = DraftRequest(**req_kwargs)
         bp, slots = prepare_structure(req)
         pool, full_cat = filter_pool(db, stage, subj, req)
         title, total = paper_details(req, bp, slots)
         items = build_items(
             db, req, bp, slots, pool, stage, req.target, total, {n.id: 0 for n in pool},
             allow_ai=False, student_ids=[], tenant_id=tenant.id, full_catalog=full_cat,
+            created_by=member.user_id,
         )
         exam = Exam(
             tenant_id=tenant.id, created_by=member.user_id, subject=subj, stage=stage,
@@ -2899,9 +3505,109 @@ def execute_mcp_tool(
         db.add(draft)
         db.commit()
         res = summary(draft, "teacher")
+        slot_brief = [
+            {
+                "index": idx,
+                "slot_id": it.get("slot_id"),
+                "code": it.get("code"),
+                "node_id": it.get("node"),
+                "name": it.get("name"),
+                "question_kind": it.get("question_kind") or it.get("kind"),
+                "tier": it.get("tier"),
+                "points": it.get("points"),
+            }
+            for idx, it in enumerate(res["items"])
+        ]
+        compact = {
+            "draft_id": res["id"],
+            "title": res["title"],
+            "stage": res["stage"],
+            "subject": res["subject"],
+            "count": len(res["items"]),
+            "total": res["total"],
+            "revision": res["revision"],
+            "slots": slot_brief,
+        }
         return {
-            "content": [{"type": "text", "text": json.dumps({"draft_id": res["id"], "title": res["title"], "count": len(res["items"]), "total": res["total"], "revision": res["revision"]}, ensure_ascii=False)}],
+            "content": [{"type": "text", "text": json.dumps(compact, ensure_ascii=False)}],
             "structuredContent": res,
+        }
+
+    if name == "lixi_get_draft_detail":
+        from app.services.paper_documents import summary
+
+        did = int(args["draft_id"])
+        include_solutions = bool(args.get("include_solutions", False))
+        draft = db.get(PaperDraft, did)
+        if (
+            not draft
+            or not draft.exam
+            or draft.exam.tenant_id != tenant.id
+            or draft.exam.created_by != member.user_id
+            or draft.exam.source_mode != "draft"
+        ):
+            raise HTTPException(404, "试卷草稿不存在")
+        assert_agent_scope(db, member, token_row, subject=draft.exam.subject, write=False)
+        full = summary(draft, "teacher")
+        items_out = []
+        for idx, it in enumerate(full["items"]):
+            row: dict[str, Any] = {
+                "index": idx,
+                "slot_id": it.get("slot_id"),
+                "section": it.get("section") or "",
+                "code": it.get("code") or "",
+                "node_id": it.get("node"),
+                "name": it.get("name") or "",
+                "question_kind": it.get("question_kind") or it.get("kind") or "",
+                "tier": it.get("tier") or "basic",
+                "points": it.get("points") or 5,
+                "has_figure": bool(it.get("figure_svg")),
+                "needs_teacher_review": bool(it.get("needs_teacher_review")),
+                "stem": it.get("stem") or "",
+                "choices": it.get("choices") or [],
+                "sub_questions": [
+                    {"label": sq.get("label"), "prompt": sq.get("prompt"), "points": sq.get("points")}
+                    for sq in (it.get("sub_questions") or [])
+                ],
+            }
+            if include_solutions:
+                row["key"] = it.get("key")
+                row["solution"] = it.get("solution") or ""
+            items_out.append(row)
+        res = {
+            "draft_id": full["id"],
+            "title": full["title"],
+            "stage": full["stage"],
+            "subject": full["subject"],
+            "revision": full["revision"],
+            "manifest_version": full["manifest_version"],
+            "total": full["total"],
+            "count": len(items_out),
+            "items": items_out,
+        }
+        return {
+            "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
+            "structuredContent": res,
+        }
+
+    if name == "lixi_get_draft_export_url":
+        did = int(args["draft_id"])
+        kind = str(args.get("kind") or "student")
+        layout = str(args.get("layout") or "a3_double")
+        draft = db.get(PaperDraft, did)
+        ticket = issue_draft_export_ticket(
+            db,
+            draft,
+            tenant=tenant,
+            member=member,
+            token_row=token_row,
+            kind=kind,
+            layout=layout,
+            api_base_url=api_base_url,
+        )
+        return {
+            "content": [{"type": "text", "text": json.dumps(ticket, ensure_ascii=False)}],
+            "structuredContent": ticket,
         }
 
     if name == "lixi_preview_candidates":
@@ -2941,6 +3647,260 @@ def execute_mcp_tool(
         return {
             "content": [{"type": "text", "text": json.dumps({"draft_id": res["id"], "revision": res["revision"]}, ensure_ascii=False)}],
             "structuredContent": res,
+        }
+
+    if name == "lixi_list_drafts":
+        subj_filter = str(args.get("subject") or "").strip() or None
+        stage_filter = str(args.get("stage") or "").strip() or None
+        limit = max(1, min(30, int(args.get("limit") or 15)))
+        allowed_subjs = _allowed_subjects_for_scope(db, member, token_row)
+        if subj_filter:
+            assert_agent_scope(db, member, token_row, subject=subj_filter, write=False)
+            active_subjs = [subj_filter]
+        else:
+            active_subjs = allowed_subjs
+        if not active_subjs:
+            rows = []
+        else:
+            q = (
+                db.query(PaperDraft)
+                .join(Exam, Exam.id == PaperDraft.exam_id)
+                .filter(
+                    Exam.tenant_id == tenant.id,
+                    Exam.created_by == member.user_id,
+                    Exam.source_mode == "draft",
+                    Exam.subject.in_(active_subjs),
+                )
+            )
+            if stage_filter in ("junior", "senior"):
+                q = q.filter(Exam.stage == stage_filter)
+            rows = q.order_by(PaperDraft.exam_id.desc()).limit(limit).all()
+        items_out = [
+            {
+                "draft_id": d.id,
+                "title": d.exam.title,
+                "stage": d.exam.stage,
+                "subject": d.exam.subject,
+                "count": len(d.items or []),
+                "total": sum(int(it.get("points", 5)) for it in (d.items or [])),
+                "revision": int(d.revision or 1),
+                "created_at": d.exam.created_at.isoformat() if d.exam.created_at else None,
+            }
+            for d in rows
+        ]
+        res = {"count": len(items_out), "drafts": items_out}
+        return {
+            "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
+            "structuredContent": res,
+        }
+
+    if name == "lixi_list_submissions":
+        subj_filter = str(args.get("subject") or "").strip() or None
+        student_filter = int(args["student_id"]) if args.get("student_id") is not None else None
+        status_filter = str(args.get("status") or "").strip() or None
+        limit = max(1, min(30, int(args.get("limit") or 15)))
+        allowed_subjs = _allowed_subjects_for_scope(db, member, token_row)
+        if subj_filter:
+            assert_agent_scope(db, member, token_row, subject=subj_filter, write=False)
+            active_subjs = [subj_filter]
+        else:
+            active_subjs = allowed_subjs
+        if not active_subjs:
+            res = {"count": 0, "submissions": []}
+            return {
+                "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
+                "structuredContent": res,
+            }
+        # Precompute authorized student IDs per allowed subject to enforce strict RBAC without leaking others
+        auth_stu_by_subj: dict[str, set[int]] = {}
+        for subj in active_subjs:
+            sq = db.query(Student.id).filter(Student.tenant_id == tenant.id, allowed(db, member, subj))
+            if student_filter is not None:
+                sq = sq.filter(Student.id == student_filter)
+            auth_stu_by_subj[subj] = {r[0] for r in sq.all()}
+        if student_filter is not None and not any(student_filter in s for s in auth_stu_by_subj.values()):
+            raise HTTPException(403, "无权查看该学生的答卷记录或学生不存在")
+
+        q = (
+            db.query(ExamSubmission)
+            .join(Exam, Exam.id == ExamSubmission.exam_id)
+            .filter(
+                ExamSubmission.tenant_id == tenant.id,
+                ExamSubmission.status != "withdrawn",
+                Exam.subject.in_(active_subjs),
+            )
+        )
+        if student_filter is not None:
+            q = q.filter(ExamSubmission.student_id == student_filter)
+        if status_filter:
+            q = q.filter(ExamSubmission.status == status_filter)
+        q = q.order_by(ExamSubmission.id.desc())
+
+        visible_subs: list[ExamSubmission] = []
+        for sub in q.yield_per(40):
+            if sub.student_id in auth_stu_by_subj.get(sub.exam.subject, set()):
+                visible_subs.append(sub)
+                if len(visible_subs) >= limit:
+                    break
+
+        stu_ids = list({s.student_id for s in visible_subs})
+        enroll_map = (
+            {e.student_id: e.sid for e in db.query(Enrollment).filter(Enrollment.student_id.in_(stu_ids)).all()}
+            if stu_ids
+            else {}
+        )
+        out_subs = []
+        for sub in visible_subs:
+            sid_val = enroll_map.get(sub.student_id) or ""
+            is_demo = (sub.parser_provider == "demo") or (sub.exam.source_mode == "demo")
+            out_subs.append(
+                {
+                    "submission_id": sub.id,
+                    "exam_id": sub.exam_id,
+                    "exam_title": sub.exam.title,
+                    "stage": sub.exam.stage,
+                    "subject": sub.exam.subject,
+                    "student_id": sub.student_id,
+                    "student_name": sub.student.name if sub.student else "",
+                    "sid_tail": sid_val[-4:] if len(sid_val) >= 4 else sid_val,
+                    "status": sub.status,
+                    "is_demo": is_demo,
+                    "total_obtained": round(float(sub.total_obtained or 0.0), 2),
+                    "total_max": round(float(sub.total_max or 0.0), 2),
+                    "parser_provider": sub.parser_provider or "",
+                    "question_count": len(sub.questions or []),
+                    "image_count": len(sub.raw_images or []),
+                    "created_at": sub.created_at.isoformat() if sub.created_at else None,
+                }
+            )
+        res = {"count": len(out_subs), "submissions": out_subs}
+        return {
+            "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
+            "structuredContent": res,
+        }
+
+    if name == "lixi_get_submission_detail":
+        sub_id = int(args["submission_id"])
+        sub = db.get(ExamSubmission, sub_id)
+        if not sub or sub.tenant_id != tenant.id or sub.status == "withdrawn":
+            raise HTTPException(404, "答卷提交记录不存在")
+        assert_agent_scope(db, member, token_row, subject=sub.exam.subject, write=False)
+        if (
+            db.query(Student.id)
+            .filter(Student.id == sub.student_id, allowed(db, member, sub.exam.subject))
+            .first()
+            is None
+        ):
+            raise HTTPException(403, "无权查看该学生的答卷详情")
+        enr = db.query(Enrollment).filter_by(student_id=sub.student_id).first()
+        sid_val = enr.sid if enr and enr.sid else ""
+        q_rows = []
+        open_appeals_total = 0
+        for qr in sub.questions or []:
+            node_codes = [lnk.knowledge_node.code for lnk in (qr.knowledge_links or []) if lnk.knowledge_node]
+            open_app = sum(1 for a in (qr.appeals or []) if not a.resolved)
+            open_appeals_total += open_app
+            ev = qr.evidence
+            q_rows.append(
+                {
+                    "id": qr.id,
+                    "order_index": qr.order_index,
+                    "question_no": qr.question_no,
+                    "question_type": qr.question_type,
+                    "stem_preview": (qr.stem_latex or "")[:240],
+                    "student_answer_summary": (qr.student_answer_summary or "")[:240],
+                    "obtained_score": round(float(qr.obtained_score or 0.0), 2),
+                    "max_score": round(float(qr.max_score or 0.0), 2),
+                    "is_correct": bool(qr.is_correct),
+                    "error_type": qr.error_type,
+                    "teacher_verified": bool(qr.teacher_verified),
+                    "confidence": round(float(qr.confidence or 0.0), 3),
+                    "knowledge_codes": node_codes,
+                    "open_appeals": open_app,
+                    "rubric_hits": list(ev.hits or []) if ev and ev.hits else [],
+                    "red_score": ev.red_score if ev else None,
+                }
+            )
+        res = {
+            "submission_id": sub.id,
+            "exam_id": sub.exam_id,
+            "exam_title": sub.exam.title,
+            "stage": sub.exam.stage,
+            "subject": sub.exam.subject,
+            "student_id": sub.student_id,
+            "student_name": sub.student.name if sub.student else "",
+            "sid_tail": sid_val[-4:] if len(sid_val) >= 4 else sid_val,
+            "status": sub.status,
+            "is_demo": (sub.parser_provider == "demo") or (sub.exam.source_mode == "demo"),
+            "total_obtained": round(float(sub.total_obtained or 0.0), 2),
+            "total_max": round(float(sub.total_max or 0.0), 2),
+            "parser_provider": sub.parser_provider or "",
+            "ai_summary": (sub.ai_summary or "")[:600],
+            "image_count": len(sub.raw_images or []),
+            "open_appeals_total": open_appeals_total,
+            "questions": q_rows,
+        }
+        return {
+            "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
+            "structuredContent": res,
+        }
+
+    if name == "lixi_grade_preview":
+        from app.services.grading import evaluate_score
+
+        raw_item = args.get("item")
+        if not isinstance(raw_item, dict) or not raw_item:
+            raise HTTPException(422, "item 必须为非空对象（例如 {\"kind\":\"number\",\"key\":\"3/2\",\"unit\":\"m/s\"}）")
+        student_answer = str(args.get("student_answer") if args.get("student_answer") is not None else "")
+        subj = str(args.get("subject") or raw_item.get("subject") or "").strip() or None
+        if subj:
+            if subj not in SUBJECTS:
+                raise HTTPException(422, f"不支持的学科：{subj}")
+            assert_agent_scope(db, member, token_row, subject=subj, write=False)
+        max_pts = float(args["max_points"]) if args.get("max_points") is not None else None
+        verdict = evaluate_score(dict(raw_item), student_answer, max_points=max_pts, subject=subj)
+        res = {
+            "side_effect_free": True,
+            "subject": subj,
+            "student_answer": student_answer,
+            "result": verdict,
+        }
+        return {
+            "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
+            "structuredContent": res,
+        }
+
+    if name == "lixi_run_self_check":
+        from app.services.self_check import run_non_destructive_self_check
+
+        include_bank = bool(args.get("include_bank_check", True))
+        report = run_non_destructive_self_check(
+            db,
+            tenant=tenant,
+            member=member,
+            include_bank_check=include_bank,
+        )
+        return {
+            "content": [{"type": "text", "text": json.dumps(report, ensure_ascii=False)}],
+            "structuredContent": report,
+        }
+
+    if name == "lixi_tail_logs":
+        lvl = str(args.get("level") or "WARNING").upper()
+        cat = str(args.get("category") or "").strip() or None
+        q_str = str(args.get("query") or "").strip() or None
+        lim = max(1, min(100, int(args.get("limit") or 30)))
+        snap = query_runtime_logs(
+            tenant_id=tenant.id,
+            include_system=(member.role == "owner"),
+            min_level=lvl,
+            category=cat,
+            query=q_str,
+            limit=lim,
+        )
+        return {
+            "content": [{"type": "text", "text": json.dumps(snap, ensure_ascii=False)}],
+            "structuredContent": snap,
         }
 
     raise HTTPException(404, f"未知 MCP 工具：{name}")
@@ -3025,19 +3985,56 @@ def handle_mcp_jsonrpc(
             targs = {}
         if not isinstance(targs, dict):
             return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Invalid params: arguments must be an object"}}
+        t0 = time.perf_counter()
+        actor_kind = token_row.agent_kind if token_row else (tenant.preferred_agent or "teacher_jwt")
         try:
             res = execute_mcp_tool(
                 db, tenant=tenant, member=member, token_row=token_row,
                 name=tname, arguments=targs, api_base_url=api_base_url,
             )
+            dur_ms = (time.perf_counter() - t0) * 1000.0
+            if tname != "lixi_tail_logs":
+                log_event(
+                    "INFO",
+                    "mcp",
+                    f"mcp.call.{tname}",
+                    f"MCP 工具 {tname} 执行成功（{actor_kind}，{dur_ms:.1f} ms）",
+                    tenant_id=tenant.id,
+                    duration_ms=dur_ms,
+                    path="/mcp",
+                )
             return {"jsonrpc": "2.0", "id": req_id, "result": res}
         except (KeyError, ValueError, TypeError) as exc:
+            dur_ms = (time.perf_counter() - t0) * 1000.0
+            log_event(
+                "WARNING",
+                "mcp",
+                f"mcp.invalid_params.{tname}",
+                f"MCP 工具 {tname} 参数无效（{actor_kind}）",
+                tenant_id=tenant.id,
+                status_code=422,
+                duration_ms=dur_ms,
+                path="/mcp",
+                detail=str(exc),
+            )
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "error": {"code": -32602, "message": f"Invalid params: {exc}"},
             }
         except HTTPException as exc:
+            dur_ms = (time.perf_counter() - t0) * 1000.0
+            log_event(
+                "ERROR" if exc.status_code >= 500 else "WARNING",
+                "mcp",
+                f"mcp.http_error.{tname}",
+                f"MCP 工具 {tname} 被拒绝或失败（HTTP {exc.status_code} · {actor_kind}）",
+                tenant_id=tenant.id,
+                status_code=exc.status_code,
+                duration_ms=dur_ms,
+                path="/mcp",
+                detail=str(exc.detail),
+            )
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -3045,5 +4042,23 @@ def handle_mcp_jsonrpc(
                     "isError": True,
                     "content": [{"type": "text", "text": str(exc.detail)}],
                 },
+            }
+        except Exception as exc:
+            dur_ms = (time.perf_counter() - t0) * 1000.0
+            log_event(
+                "ERROR",
+                "mcp",
+                f"mcp.exception.{tname}",
+                f"MCP 工具 {tname} 发生未预期异常（{actor_kind}）",
+                tenant_id=tenant.id,
+                status_code=500,
+                duration_ms=dur_ms,
+                path="/mcp",
+                exc=exc,
+            )
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32603, "message": "Internal server error (details recorded in local runtime log)"},
             }
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}

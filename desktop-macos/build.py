@@ -388,6 +388,9 @@ def main() -> None:
     build_runtime(resources_dir, arch, args.python_tarball)
     build_frontend(resources_dir)
     copy_backend(resources_dir)
+    root_license = ROOT / "LICENSE"
+    if root_license.is_file():
+        shutil.copyfile(root_license, resources_dir / "LICENSE")
     build_info = generate_build_info(resources_dir, build_id, arch)
     compileall.compile_dir(resources_dir / "backend", quiet=1)
     build_icns(resources_dir, resources_dir / "runtime" / "bin" / "python3")

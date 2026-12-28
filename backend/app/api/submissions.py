@@ -117,9 +117,9 @@ def upload_and_parse_exam(
                     raise HTTPException(413, "每次最多上传 20 个文件、共 50 MB")
                 chunks.append(chunk)
             raw_bytes = b"".join(chunks)
-            validate_upload_content(ext, raw_bytes)
+            safe_ext = validate_upload_content(ext, raw_bytes)
             raw_dir.mkdir(parents=True, exist_ok=True)
-            dst = raw_dir / f"upload_{idx + 1}{ext}"
+            dst = raw_dir / f"upload_{idx + 1}{safe_ext}"
             dst.write_bytes(raw_bytes)
             saved_raw_paths.append(dst)
 

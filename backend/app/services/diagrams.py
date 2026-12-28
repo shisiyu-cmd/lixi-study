@@ -885,6 +885,57 @@ def _fig_triangle(stem: str) -> tuple[str, str]:
     return _svg_wrap(body), "图：三角形几何性质与解三角形示意图"
 
 
+def _fig_elevation_tower(stem: str, params: dict | None = None) -> tuple[str, str]:
+    """Exact-angle elevation-of-tower schematic (A -> B -> C horizontal ground, vertical tower CD)."""
+    params = params or {}
+    d_val = _opt_num_from(stem or "", [r"前进\s*\$?([\d.]+)\$?\s*m", r"AB\s*=\s*\$?([\d.]+)"])
+    d_s = _fmt_num(params.get("d", d_val)) if (params.get("d") is not None or d_val is not None) else "d"
+    a1 = float(params.get("a1", 30.0))
+    a2 = float(params.get("a2", 60.0))
+    if not (5.0 <= a1 < a2 <= 80.0):
+        a1, a2 = 30.0, 60.0
+    cx, cy = 264.0, 152.0
+    h_px = 110.0
+    # Clamp horizontal span safely inside [42, 264] while keeping exact tan(a1), tan(a2)
+    ac_raw = h_px / math.tan(math.radians(a1))
+    if ac_raw > 210.0:
+        h_px *= 210.0 / ac_raw
+    ac = h_px / math.tan(math.radians(a1))
+    bc = h_px / math.tan(math.radians(a2))
+    dy = cy - h_px
+    ax = cx - ac
+    bx = cx - bc
+    # Angle arcs at A and B
+    r_arc = 24.0
+    a1_rad, a2_rad = math.radians(a1), math.radians(a2)
+    a1_x, a1_y = ax + r_arc * math.cos(a1_rad), cy - r_arc * math.sin(a1_rad)
+    a2_x, a2_y = bx + r_arc * math.cos(a2_rad), cy - r_arc * math.sin(a2_rad)
+    mid_ab = 0.5 * (ax + bx)
+    body = (
+        f'<line x1="32" y1="{cy:.1f}" x2="294" y2="{cy:.1f}" stroke="#0f172a" stroke-width="1.8"/>'
+        f'<line x1="{cx:.1f}" y1="{cy:.1f}" x2="{cx:.1f}" y2="{dy:.1f}" stroke="#0f766e" stroke-width="2.6"/>'
+        f'<line x1="{ax:.1f}" y1="{cy:.1f}" x2="{cx:.1f}" y2="{dy:.1f}" stroke="#0f172a" stroke-width="1.6"/>'
+        f'<line x1="{bx:.1f}" y1="{cy:.1f}" x2="{cx:.1f}" y2="{dy:.1f}" stroke="#0f172a" stroke-width="1.6" stroke-dasharray="5 3"/>'
+        f'<polyline points="{cx - 12:.1f},{cy:.1f} {cx - 12:.1f},{cy - 12:.1f} {cx:.1f},{cy - 12:.1f}" fill="none" stroke="#0f766e" stroke-width="1.3"/>'
+        f'<path d="M {ax + r_arc:.1f},{cy:.1f} A {r_arc:.1f},{r_arc:.1f} 0 0,0 {a1_x:.1f},{a1_y:.1f}" fill="none" stroke="#be123c" stroke-width="1.4"/>'
+        f'<path d="M {bx + r_arc:.1f},{cy:.1f} A {r_arc:.1f},{r_arc:.1f} 0 0,0 {a2_x:.1f},{a2_y:.1f}" fill="none" stroke="#be123c" stroke-width="1.4"/>'
+        f'<circle cx="{ax:.1f}" cy="{cy:.1f}" r="2.6" fill="#0f172a"/>'
+        f'<circle cx="{bx:.1f}" cy="{cy:.1f}" r="2.6" fill="#0f172a"/>'
+        f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="2.6" fill="#0f766e"/>'
+        f'<circle cx="{cx:.1f}" cy="{dy:.1f}" r="2.6" fill="#0f766e"/>'
+        f'<text x="{ax - 6:.1f}" y="{cy + 16:.1f}" font-size="12" font-weight="bold">A</text>'
+        f'<text x="{bx - 4:.1f}" y="{cy + 16:.1f}" font-size="12" font-weight="bold">B</text>'
+        f'<text x="{cx + 5:.1f}" y="{cy + 16:.1f}" font-size="12" font-weight="bold">C</text>'
+        f'<text x="{cx + 6:.1f}" y="{dy + 4:.1f}" font-size="12" font-weight="bold" fill="#0f766e">D</text>'
+        f'<text x="{cx + 10:.1f}" y="{0.5 * (cy + dy) + 4:.1f}" font-size="12" font-style="italic" fill="#0f766e">h</text>'
+        f'<text x="{ax + 29:.1f}" y="{cy - 5:.1f}" font-size="10.5" fill="#be123c">{int(round(a1))}°</text>'
+        f'<text x="{bx + 25:.1f}" y="{cy - 11:.1f}" font-size="10.5" fill="#be123c">{int(round(a2))}°</text>'
+        f'<text x="{mid_ab:.1f}" y="{cy + 18:.1f}" text-anchor="middle" font-size="11" fill="#475569">{_esc(d_s)} m</text>'
+    )
+    cap = f"图：双仰角测塔高示意图（∠DAC={int(round(a1))}°，∠DBC={int(round(a2))}°，AB={d_s} m）"
+    return _svg_wrap(body), cap
+
+
 # ==================== Chemistry Diagrams ====================
 
 
@@ -1924,6 +1975,7 @@ FIGURE_TYPES: dict[str, Any] = {
     "inverse_k": lambda stem, p: _fig_hyperbola(stem),
     "ellipse_conic": lambda stem, p: _fig_ellipse_conic(stem),
     "triangle": lambda stem, p: _fig_triangle(stem),
+    "elevation_tower": _fig_elevation_tower,
     "electrochem": lambda stem, p: _fig_electrochem(stem),
     "chem_curve": lambda stem, p: _fig_chem_curve(stem),
     "photosynthesis": lambda stem, p: _fig_photosynthesis(stem),
@@ -1982,6 +2034,7 @@ NODE_FIGURE_RULES: dict[str, list[tuple[tuple[str, ...], str]]] = {
     "JM-15": [(("切线",), "circle_tangent"), (("弦", "半径", "圆心", "直径"), "circle_line")],
     "JM-33": [(("切线",), "circle_tangent"), (("弦", "半径", "圆心", "直径"), "circle_line")],
     "JM-34": [(("反比例",), "inverse_k")],
+    "JM-35": [(("仰角", "塔高", "测得"), "elevation_tower"), (("直角三角形", "Rt", "三角形", "△"), "triangle")],
     "SM-08": [(("三角形", "△", "余弦定理", "正弦定理"), "triangle")],
     "SM-12": [(("正方体", "长方体", "棱柱", "棱锥"), "solid_coords")],
     "SM-13": [(("正方体", "长方体", "棱柱", "棱锥", "四面体"), "solid_coords")],
@@ -2129,6 +2182,7 @@ FigureTier = Literal["compact", "standard", "detailed"]
 # Simple schematics that only need a concise visual anchor to understand the prompt
 COMPACT_FIGURE_TYPES: frozenset[str] = frozenset({
     "triangle",
+    "elevation_tower",
     "circle_chord",
     "circle_line",
     "circle_tangent",

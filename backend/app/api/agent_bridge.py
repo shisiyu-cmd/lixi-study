@@ -18,6 +18,7 @@ from app.services.agent_bridge import (
     AGENT_IDS,
     AGENT_NAMES,
     EXECUTION_MODES,
+    MCP_TOOLS_SPEC,
     _check_submission_safe_for_agent_grading,
     approve_and_apply_variant_job,
     assert_agent_scope,
@@ -27,6 +28,7 @@ from app.services.agent_bridge import (
     build_agent_setup_snippets,
     claim_agent_job,
     cleanup_step_check_file,
+    consume_draft_export_ticket,
     create_agent_token,
     detect_local_agent_clis,
     get_global_ai_routing_matrix,
@@ -48,6 +50,8 @@ from app.services.agent_bridge import (
     verify_and_apply_variant_job,
 )
 from app.services.ai_providers import resolve_provider_runtime
+from app.services.runtime_logs import clear_memory_logs, log_event, query_runtime_logs
+from app.services.self_check import run_non_destructive_self_check
 
 router = APIRouter()
 
@@ -55,6 +59,7 @@ router = APIRouter()
 def _resolve_agent_or_teacher(
     authorization: str | None = Header(default=None),
     x_tenant_id: int | None = Header(default=None, alias="X-Tenant-Id"),
+    x_portal: str | None = Header(default=None, alias="X-Portal"),
     db: Session = Depends(get_db),
 ) -> tuple[Tenant, TenantMembership, AgentToken | None]:
     """Authenticate either a scoped ``lxag_...`` Agent Token OR a teacher JWT."""
@@ -70,8 +75,12 @@ def _resolve_agent_or_teacher(
     # Fallback to teacher JWT (reuses standard get_current_user + tenant resolution)
     from fastapi.security import HTTPAuthorizationCredentials
 
-    user = get_current_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials=tok), db)
-    tenant, member = get_active_teacher_tenant(user, x_tenant_id, db)
+    user = get_current_user(
+        credentials=HTTPAuthorizationCredentials(scheme="Bearer", credentials=tok),
+        portal=x_portal,
+        db=db,
+    )
+    tenant, member = get_active_teacher_tenant(user=user, x_tenant_id=x_tenant_id, db=db)
     return tenant, member, None
 
 
@@ -146,6 +155,8 @@ def get_agent_bridge_config(
         "tokens": [serialize_token(t) for t in tokens],
         "connected_agent_kinds": sorted({t.agent_kind for t in active_tokens}),
         "pending_jobs_count": pending_count,
+        "mcp_tool_count": len(MCP_TOOLS_SPEC),
+        "inbound_tools_ready": True,
         "setup_snippets": build_agent_setup_snippets(base_url),
         "endpoints": {
             "mcp_http": f"{base_url}/mcp",
@@ -233,6 +244,13 @@ def revoke_agent_token(
         raise HTTPException(404, "Agent 令牌不存在")
     row.revoked = True
     db.commit()
+    log_event(
+        "INFO",
+        "agent_bridge",
+        "agent_bridge.token_revoked",
+        f"已吊销 {AGENT_NAMES.get(row.agent_kind, row.agent_kind)} 令牌（{row.token_prefix}）",
+        tenant_id=tenant.id,
+    )
     return {"id": row.id, "revoked": True}
 
 
@@ -569,6 +587,24 @@ def agent_submit_job(
     raise HTTPException(422, f"未知任务类型：{job.job_type}")
 
 
+# -------- Short-Lived One-Time Draft Export Download (No Bearer in URL) --------
+@router.get("/api/v1/agent-bridge/draft-exports/{export_token}")
+def download_one_time_draft_export(
+    export_token: str,
+    db: Session = Depends(get_db),
+):
+    """Redeem a single-use, 5-minute draft export ticket issued via MCP lixi_get_draft_export_url."""
+    data, media_type, filename = consume_draft_export_ticket(db, export_token)
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
 # -------- Schema & OpenAPI Plugin Discovery Endpoints --------
 @router.get("/api/v1/agent-bridge/tools-schema")
 def get_tools_schema():
@@ -596,6 +632,7 @@ async def mcp_streamable_http(
     db: Session = Depends(get_db),
 ):
     tenant, member, token_row = auth
+    request.state.tenant_id = tenant.id
     try:
         payload = await request.json()
     except Exception:
@@ -616,3 +653,62 @@ async def mcp_streamable_http(
     if res is None:
         return Response(status_code=202)
     return res
+
+
+# -------- Tenant-Isolated Runtime Logs & Non-Destructive Self-Check --------
+@router.get("/api/v1/system/logs")
+def get_system_runtime_logs(
+    request: Request,
+    level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO",
+    category: str | None = None,
+    q: str | None = None,
+    limit: int = 60,
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+):
+    """Return redacted, tenant-isolated runtime diagnostics & error logs for teachers and owners."""
+    tenant, member = ctx
+    request.state.tenant_id = tenant.id
+    snap = query_runtime_logs(
+        tenant_id=tenant.id,
+        include_system=(member.role == "owner"),
+        min_level=level,
+        category=category,
+        query=q,
+        limit=limit,
+    )
+    return {**snap, "can_clear": member.role == "owner"}
+
+
+@router.delete("/api/v1/system/logs")
+def clear_system_runtime_logs(
+    request: Request,
+    ctx: tuple[Tenant, TenantMembership] = Depends(owner),
+):
+    """Clear in-memory runtime logs for the current workspace (owner-only; disk JSONL audit trail preserved)."""
+    tenant, _ = ctx
+    request.state.tenant_id = tenant.id
+    removed = clear_memory_logs(tenant_id=tenant.id)
+    return {"ok": True, "removed": removed}
+
+
+class SelfCheckBody(BaseModel):
+    include_bank_check: bool = True
+
+
+@router.post("/api/v1/system/self-check")
+def run_system_self_check_endpoint(
+    request: Request,
+    body: SelfCheckBody | None = None,
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    """Run read-only live self-check covering DB, 252 KG, judgment engine, OMR/layout, bank, bridge, and logs."""
+    tenant, member = ctx
+    request.state.tenant_id = tenant.id
+    include_bank = body.include_bank_check if body is not None else True
+    return run_non_destructive_self_check(
+        db,
+        tenant=tenant,
+        member=member,
+        include_bank_check=include_bank,
+    )

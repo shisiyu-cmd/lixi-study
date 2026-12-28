@@ -871,8 +871,9 @@ def _jm35_h(rng: random.Random):
         f"如图，在 $A$ 处测得塔顶的仰角为 $30^\\circ$，沿水平方向前进 ${d}$ m 到达 $B$ 处，测得塔顶仰角为 $60^\\circ$，求塔高 $h$。",
         ans,
         f"设塔高 $h$，则 $\\dfrac{{h}}{{\\tan 30^\\circ}}-\\dfrac{{h}}{{\\tan 60^\\circ}}={d}$，即 $h(\\sqrt{{3}}-\\dfrac{{\\sqrt{{3}}}}{{3}})={d}$，解得 $h={ans}$（m）。",
-        [f"{d}*sqrt(3)/3", f"{d}*sqrt(3)", f"{d // 3}*sqrt(3)"],
+        [f"{d // 2}", f"{d}*sqrt(3)", f"{d // 2}*sqrt(2)"],
         unit="m",
+        fig={"type": "elevation_tower", "params": {"d": d, "a1": 30, "a2": 60}},
     )
 
 

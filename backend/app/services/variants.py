@@ -511,6 +511,17 @@ _UNIT_CN_MAP = (
     ("毫克", "mg"),
     ("分钟", "min"),
     ("小时", "h"),
+    ("千欧姆", "kohm"),
+    ("兆欧姆", "Mohm"),
+    ("欧姆", "ohm"),
+    ("摄氏度", "degC"),
+    ("开尔文", "K"),
+    ("牛顿", "N"),
+    ("帕斯卡", "Pa"),
+    ("焦耳", "J"),
+    ("瓦特", "W"),
+    ("伏特", "V"),
+    ("安培", "A"),
     ("千帕", "kPa"),
     ("千瓦", "kW"),
     ("千焦", "kJ"),
@@ -611,10 +622,10 @@ def _split_value_and_unit(raw: str) -> tuple[str, str]:
 
 
 def _expand_latex_frac_and_sqrt(s: str) -> str:
-    # Iteratively expand nested \frac{a}{b} and \sqrt{a} safely (max 6 passes)
+    # Iteratively expand nested \frac/\dfrac/\tfrac{a}{b} and \sqrt{a} safely (max 6 passes)
     for _ in range(6):
         prev = s
-        s = re.sub(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", r"((\1)/(\2))", s)
+        s = re.sub(r"\\[dt]?frac\{([^{}]+)\}\{([^{}]+)\}", r"((\1)/(\2))", s)
         s = re.sub(r"\\sqrt\{([^{}]+)\}", r"sqrt(\1)", s)
         if s == prev:
             break
@@ -624,18 +635,26 @@ def _expand_latex_frac_and_sqrt(s: str) -> str:
     return s
 
 
+_SUP_MAP = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
+_FW_NUM_MAP = str.maketrans("０１２３４５６７８９．＋－／（）", "0123456789.+-/()")
+
+
+def _expand_unicode_superscripts(s: str) -> str:
+    return re.sub(r"([⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)", lambda m: f"^({m.group(1).translate(_SUP_MAP)})", s)
+
+
 def value(s):
     # No eval/sympify on input. Limit expression size, nesting, and powers.
     raw = ("" if s is None else str(s)).strip()
     if not raw or len(raw) > 100:
         raise ValueError
     raw = raw.strip("$").strip()
+    raw = raw.translate(_FW_NUM_MAP)
     raw = raw.replace(r"\left", "").replace(r"\right", "")
     raw = raw.replace(r"\times", "*").replace(r"\cdot", "*").replace(r"\div", "/")
     raw = raw.replace(r"\pi", "pi").replace("π", "pi")
-    raw = raw.replace("⁻¹", "^(-1)").replace("⁻²", "^(-2)").replace("⁻³", "^(-3)")
-    raw = raw.replace("²", "^2").replace("³", "^3")
-    raw = raw.replace("×", "*").replace("·", "*").replace("⋅", "*").replace("÷", "/").replace("−", "-").replace("–", "-")
+    raw = _expand_unicode_superscripts(raw)
+    raw = raw.replace("×", "*").replace("·", "*").replace("⋅", "*").replace("÷", "/").replace("−", "-").replace("–", "-").replace("－", "-").replace("—", "-")
     # Normalize LaTeX brace exponents like 10^{-6} -> 10**(-6)
     raw = re.sub(r"\^\{([^{}]+)\}", r"**(\1)", raw)
     raw = raw.replace("^", "**")
@@ -686,15 +705,16 @@ def value(s):
             if (
                 isinstance(n.op, ast.Pow)
                 and b.is_Integer
-                and -12 <= int(b) <= 12
                 and not any(isinstance(nested, ast.Pow) for nested in ast.walk(n.left))
             ):
-                if a == 0 and int(b) <= 0:
+                exp_i = int(b)
+                if a == 0 and exp_i <= 0:
                     raise ValueError
-                # Guard huge base^exponent blowups
-                if int(b) > 6 and abs(float(a.evalf())) > 100:
-                    raise ValueError
-                return a**b
+                # Allow physical/chemical scientific base-10 exponents (e.g. Avogadro 10^23, Planck 10^-34)
+                if a == 10 and -40 <= exp_i <= 40:
+                    return a**b
+                if -12 <= exp_i <= 12 and not (exp_i > 6 and abs(float(a.evalf())) > 100):
+                    return a**b
         raise ValueError
 
     return visit(tree.body)
@@ -725,6 +745,70 @@ def _value_in_unit(raw: str, target_unit: str = "") -> sp.Expr:
     return magnitude * scale + offset
 
 
+_CN_DIGITS = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+
+
+def _parse_cn_int(word: str) -> int | None:
+    if not word:
+        return None
+    if word == "十":
+        return 10
+    total = 0
+    cur = 0
+    for ch in word:
+        if ch in _CN_DIGITS:
+            cur = _CN_DIGITS[ch]
+        elif ch == "十":
+            total += (cur if cur else 1) * 10
+            cur = 0
+        elif ch == "百":
+            if not cur:
+                return None
+            total += cur * 100
+            cur = 0
+        else:
+            return None
+    total += cur
+    return total if total > 0 else None
+
+
+def _clean_student_numeric(raw: str, *, has_unit: bool) -> str:
+    """Safely strip common Chinese exam answer wrappers without ever accepting prose/garbage."""
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    s = s.replace("－", "-").replace("−", "-").replace("–", "-").replace("：", ":").replace("，", ",")
+    # Strip trailing benign Chinese sentence punctuation (e.g. '5。')
+    s = re.sub(r"[。；;]+$", "", s).strip()
+    # Strip benign leading wrappers like '答：12', '答案: 5', 'x = 5'
+    s = re.sub(r"^(?:答案|答|结果|解得|解|为|是)\s*:?\s*", "", s).strip()
+    s = re.sub(r"^[a-zA-Z]\s*=\s*", "", s).strip()
+    # Strip trailing direction clause on physics vector quantities (e.g. '5N，方向向右')
+    if has_unit:
+        s = re.sub(r"[\s,]+方向(?:水平|竖直|沿斜面|垂直)?[\u4e00-\u9fffA-Za-z0-9°]+$", "", s).strip()
+    # Handle Chinese spoken fractions like '二分之三', '负三分之二', and spoken percentages like '百分之二十五'
+    m_cnpct = re.fullmatch(r"(负)?百分之([一二两三四五六七八九十百零]+)", s)
+    if m_cnpct and not has_unit:
+        num = _parse_cn_int(m_cnpct.group(2))
+        if num:
+            return f"({'-' if m_cnpct.group(1) else ''}{num}/100)"
+    m_cn = re.fullmatch(r"(负)?([一二两三四五六七八九十百零]+)分之([一二两三四五六七八九十百零]+)", s)
+    if m_cn:
+        den = _parse_cn_int(m_cn.group(2))
+        num = _parse_cn_int(m_cn.group(3))
+        if den and num:
+            return f"{'-' if m_cn.group(1) else ''}{num}/{den}"
+    # Handle dimensionless percentage '50%' or ratio '1:2'
+    if not has_unit:
+        m_pct = re.fullmatch(r"([+-]?\d+(?:\.\d+)?)\s*%", s)
+        if m_pct:
+            return f"({m_pct.group(1)}/100)"
+        m_ratio = re.fullmatch(r"([+-]?\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)", s)
+        if m_ratio and float(m_ratio.group(2)) != 0:
+            return f"({m_ratio.group(1)}/{m_ratio.group(2)})"
+    return s
+
+
 def equal(answer, expected, unit="", rel_tol: float = 0.0, abs_tol: float = 0.0):
     try:
         ans_str = ("" if answer is None else str(answer)).strip()
@@ -733,8 +817,9 @@ def equal(answer, expected, unit="", rel_tol: float = 0.0, abs_tol: float = 0.0)
             return False
         exp_num_part, exp_inline_unit = _split_value_and_unit(exp_str)
         effective_unit = _normalize_unit_str(unit) or _normalize_unit_str(exp_inline_unit)
+        ans_clean = _clean_student_numeric(ans_str, has_unit=bool(effective_unit))
         exp_val = value(exp_num_part) if exp_inline_unit and not unit else value(exp_str)
-        ans_val = _value_in_unit(ans_str, effective_unit)
+        ans_val = _value_in_unit(ans_clean, effective_unit)
         diff = sp.simplify(ans_val - exp_val)
         if diff == 0:
             return True

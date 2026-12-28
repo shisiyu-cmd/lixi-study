@@ -27,26 +27,34 @@ def normalized(text):
 
 
 def polynomial(raw):
-    # Only polynomials in x, with rational coefficients. Keep degree bounded before multiplying.
+    # Polynomials in a single variable (x, t, n, a, ...), with rational coefficients. Keep degree bounded.
     expr = (
         normalized(raw.replace("²", "^2").replace("³", "^3"))
         .replace("−", "-")
+        .replace("－", "-")
         .replace("×", "*")
+        .replace("·", "*")
         .replace("^", "**")
     )
-    expr = re.sub(r"(?<=[0-9)])(?=[x(])|(?<=x)(?=\()", "*", expr)
-    if not re.fullmatch(r"[\dx+\-*/(). ]{1,120}", expr):
+    expr = re.sub(r"^(?:y|f\s*\(\s*[a-zA-Z]\s*\))\s*=\s*", "", expr.strip())
+    var_names = sorted(set(re.findall(r"[a-zA-Z]", expr)))
+    if len(var_names) > 1:
+        raise ValueError
+    var_name = var_names[0] if var_names else "x"
+    expr = re.sub(rf"(?<=[0-9)])(?=[{var_name}(])|(?<={var_name})(?=\()", "*", expr)
+    if not re.fullmatch(rf"[\d{var_name}+\-*/(). ]{{1,120}}", expr):
         raise ValueError
     tree = ast.parse(expr, mode="eval")
     if len(list(ast.walk(tree))) > 60:
         raise ValueError
-    x = sp.Symbol("x")
+    # Canonicalize variable symbol to 'x' so polynomial equivalence works for any single variable (t, n, x, ...)
+    sym = sp.Symbol(var_name)
 
     def visit(t):
-        if isinstance(t, ast.Name) and t.id == "x":
-            return sp.Poly(x, x, domain="QQ")
+        if isinstance(t, ast.Name) and t.id == var_name:
+            return sp.Poly(sym, sym, domain="QQ")
         if isinstance(t, ast.Constant) and type(t.value) in (float, int) and abs(t.value) < 1e10:
-            return sp.Poly(sp.Rational(str(t.value)), x, domain="QQ")
+            return sp.Poly(sp.Rational(str(t.value)), sym, domain="QQ")
         if isinstance(t, ast.UnaryOp) and isinstance(t.op, ast.USub):
             return -visit(t.operand)
         if isinstance(t, ast.BinOp):
@@ -74,22 +82,129 @@ def polynomial(raw):
     return visit(tree.body)
 
 
-def interval(raw):
-    s = normalized(raw).replace(" ", "").replace("≤", "<=").replace("≥", ">=").replace("−", "-")
+def _interval_endpoint(raw: str) -> sp.Expr:
+    t = raw.strip()
+    if t in ("-∞", "-oo", "-\\infty", "-inf"):
+        return -sp.oo
+    if t in ("+∞", "∞", "+oo", "oo", "+\\infty", "\\infty", "+inf", "inf"):
+        return sp.oo
+    v = value(t)
+    if not v.is_real:
+        raise ValueError
+    return v
+
+
+def _parse_single_interval(piece: str) -> sp.Interval:
+    s = piece.strip()
+    # Bracketed interval: [a, b], (a, +∞), (-∞, b], etc.
     m = re.fullmatch(r"([\[(])([^,]+),([^,]+)([\])])", s)
     if m:
-        left, a, b, right = m.groups()
-        closed = (left == "[", right == "]")
-    else:
-        m = re.fullmatch(r"([^<>]+)(<=?)x(<=?)([^<>]+)", s)
-        if not m:
+        left, a_s, b_s, right = m.groups()
+        lo, hi = _interval_endpoint(a_s), _interval_endpoint(b_s)
+        if lo >= hi:
             raise ValueError
-        a, left, right, b = m.groups()
-        closed = (left == "<=", right == "<=")
-    lo, hi = value(a), value(b)
-    if not (lo.is_real and hi.is_real and lo < hi):
+        left_closed = left == "["
+        right_closed = right == "]"
+        if (lo == -sp.oo and left_closed) or (hi == sp.oo and right_closed):
+            raise ValueError
+        return sp.Interval(lo, hi, left_open=not left_closed, right_open=not right_closed)
+
+    # Double inequality: a <= x < b (any single variable letter)
+    m = re.fullmatch(r"([^<>]+)(<=?)([a-zA-Z])(<=?)([^<>]+)", s)
+    if m:
+        a_s, op1, _, op2, b_s = m.groups()
+        lo, hi = _interval_endpoint(a_s), _interval_endpoint(b_s)
+        if lo >= hi:
+            raise ValueError
+        return sp.Interval(lo, hi, left_open=(op1 == "<"), right_open=(op2 == "<"))
+
+    # Reversed double inequality: b > x >= a
+    m = re.fullmatch(r"([^<>]+)(>=?)([a-zA-Z])(>=?)([^<>]+)", s)
+    if m:
+        b_s, op1, _, op2, a_s = m.groups()
+        lo, hi = _interval_endpoint(a_s), _interval_endpoint(b_s)
+        if lo >= hi:
+            raise ValueError
+        return sp.Interval(lo, hi, left_open=(op2 == ">"), right_open=(op1 == ">"))
+
+    # Single-sided inequality: x >= a, x > a, x <= b, x < b
+    m = re.fullmatch(r"([a-zA-Z])(>=|<=|>|<)([^<>]+)", s)
+    if m:
+        _, op, bound_s = m.groups()
+        val = _interval_endpoint(bound_s)
+        if val in (-sp.oo, sp.oo):
+            raise ValueError
+        if op == ">=":
+            return sp.Interval(val, sp.oo, left_open=False, right_open=True)
+        if op == ">":
+            return sp.Interval(val, sp.oo, left_open=True, right_open=True)
+        if op == "<=":
+            return sp.Interval(-sp.oo, val, left_open=True, right_open=False)
+        return sp.Interval(-sp.oo, val, left_open=True, right_open=True)
+
+    # Reversed single-sided inequality: a <= x, b > x
+    m = re.fullmatch(r"([^<>]+)(>=|<=|>|<)([a-zA-Z])", s)
+    if m:
+        bound_s, op, _ = m.groups()
+        val = _interval_endpoint(bound_s)
+        if val in (-sp.oo, sp.oo):
+            raise ValueError
+        if op == "<=":
+            return sp.Interval(val, sp.oo, left_open=False, right_open=True)
+        if op == "<":
+            return sp.Interval(val, sp.oo, left_open=True, right_open=True)
+        if op == ">=":
+            return sp.Interval(-sp.oo, val, left_open=True, right_open=False)
+        return sp.Interval(-sp.oo, val, left_open=True, right_open=True)
+
+    raise ValueError
+
+
+def interval(raw):
+    """Parse finite, unbounded (±∞), inequality, set-builder, and union real intervals into a SymPy Set."""
+    s = (
+        normalized(str(raw or ""))
+        .strip()
+        .strip("$")
+        .replace(" ", "")
+        .replace("≤", "<=")
+        .replace("≥", ">=")
+        .replace("⩽", "<=")
+        .replace("⩾", ">=")
+        .replace("−", "-")
+        .replace("－", "-")
+        .replace("，", ",")
+        .replace("（", "(")
+        .replace("）", ")")
+        .replace("［", "[")
+        .replace("］", "]")
+        .replace(r"\leqslant", "<=")
+        .replace(r"\geqslant", ">=")
+        .replace(r"\le", "<=")
+        .replace(r"\ge", ">=")
+        .replace(r"\cup", "∪")
+    )
+    # Replace \in with ∈ ONLY as a whole command (never corrupt \infty into ∈fty!)
+    s = re.sub(r"\\in(?![a-zA-Z])", "∈", s)
+    s = s.replace(r"\mathbb{R}", "R")
+    if not s:
         raise ValueError
-    return sp.Interval(lo, hi, left_open=not closed[0], right_open=not closed[1])
+    # Strip set-builder wrapper like '{x|1<=x<3}' or '{a|a>=2}'
+    m_set = re.fullmatch(r"\{[a-zA-Z][|:](.+)\}", s)
+    if m_set:
+        s = m_set.group(1)
+    # Strip membership prefix like 'x∈[1,3)' or 'a∈(-∞,0)∪(2,+∞)' or 'x∈R'
+    s = re.sub(r"^[a-zA-Z]∈", "", s)
+    if s in ("R", "全体实数"):
+        return sp.Interval(-sp.oo, sp.oo, left_open=True, right_open=True)
+    # Support comma-separated union of bracketed intervals like '(-∞,0),(2,+∞)'
+    s = re.sub(r"([\]\)])\s*,\s*([\[\(])", r"\1∪\2", s)
+    # Split union on ∪ / 或 / or
+    parts = [p for p in re.split(r"(?:∪|或|\bor\b)", s) if p]
+    if not parts or len(parts) > 6:
+        raise ValueError
+    parsed = [_parse_single_interval(p) for p in parts]
+    return parsed[0] if len(parsed) == 1 else sp.Union(*parsed)
 
 
 def _composition_single(formula: str) -> Counter:
@@ -149,8 +264,13 @@ _COMMON_BARE_MULTICHARGE_RE = re.compile(
 
 
 def _normalize_chem_term(term: str) -> str:
-    # Strip benign gas/precipitate arrows at end of species
+    # Strip benign gas/precipitate arrows and physical state / concentration tags (s)/(l)/(g)/(aq)/(浓)/(稀)
     t = term.rstrip("↑↓")
+    t = re.sub(r"\((?:s|l|g|aq|浓|稀)\)$", "", t)
+    t = t.rstrip("↑↓")
+    # Convert LaTeX subscripts like H_{2} or H_2 -> H2
+    t = re.sub(r"_\{(\d{1,3})\}", r"\1", t)
+    t = re.sub(r"_(\d{1,3})", r"\1", t)
     # Convert Unicode subscripts (H₂O -> H2O)
     t = t.translate(_SUBSCRIPT_TRANS)
     # Convert Unicode superscripts (Ca²⁺ -> Ca^2+, OH⁻ -> OH^-)
@@ -181,7 +301,7 @@ _PLUS_SENTINEL = "\uE000"
 _REACTION_ARROW_RE = re.compile(
     r"\s*(?:\\xrightarrow(?:\[[^\]]*\])?\{[^{}]*\}|\\xlongequal(?:\[[^\]]*\])?\{[^{}]*\}|"
     r"===|==|--[^->\n]{0,16}-->|-->|->|→|⇌|⇄|<=>|="
-    r"(?:点燃|加热|高温|通电|催化剂|光照|△|Δ|浓硫酸|水浴)[^=\n]{0,12}=)\s*"
+    r"(?:点燃|加热|高温|通电|催化剂|光照|△|Δ|浓硫酸|稀硫酸|水浴|[A-Z][A-Za-z0-9·,，△Δ\s]{0,14})[^=\n]{0,12}=)\s*"
 )
 
 
@@ -196,11 +316,17 @@ def _canonical_formula_key(formula: str) -> str:
 
 
 def reaction(raw):
-    # Supports Ca^2+, Ca^{2+}, Ca2+, Ca²⁺, OH-, OH^-, ->, →, ⇌, =, ===, conditions (=点燃=, --△-->),
-    # hydrates (CuSO4·5H2O), organic bonds (CH2=CH2), and trailing ↑/↓.
+    # Supports Ca^2+, Ca^{2+}, Ca2+, Ca²⁺, OH-, OH^-, ->, →, ⇌, =, ===, conditions (=点燃=, =MnO2=, --△-->),
+    # LaTeX \text{}/\mathrm{}, state symbols (s)/(l)/(g)/(aq), hydrates (CuSO4·5H2O), organic bonds, and trailing ↑/↓.
+    # Strictly preserves exact stoichiometric ratios so unreduced coefficients (e.g. 4H2+2O2=4H2O) are NOT silently accepted!
     s = normalized(raw).replace("−", "-")
-    # Strip surrounding LaTeX text/math wrappers
-    s = s.strip("$").replace(r"\text{", "").replace(r"\mathrm{", "")
+    # Strip surrounding LaTeX text/math wrappers WITHOUT leaving dangling closing braces '}'
+    s = s.strip("$")
+    for _ in range(4):
+        prev = s
+        s = re.sub(r"\\(?:text|mathrm|ce)\{([^{}]+)\}", r"\1", s)
+        if s == prev:
+            break
     # Split into LHS and RHS using explicit arrow / condition first (preserves organic '=' double bonds!)
     if _REACTION_ARROW_RE.search(s):
         sides = _REACTION_ARROW_RE.split(s, maxsplit=1)
@@ -245,8 +371,7 @@ def reaction(raw):
             balance["charge"] += factor * z
     if any(balance.values()):
         raise ValueError("原子数或总电荷不守恒")
-    common = math.gcd(*species.values())
-    return {k: v // common for k, v in species.items()}
+    return dict(species)
 
 
 _SAFE_FUNCS = {
@@ -327,7 +452,7 @@ def parse_symbolic_expr(
         expr = expr.replace(src, dst)
     for _ in range(6):
         prev = expr
-        expr = re.sub(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", r"((\1)/(\2))", expr)
+        expr = re.sub(r"\\[dt]?frac\{([^{}]+)\}\{([^{}]+)\}", r"((\1)/(\2))", expr)
         expr = re.sub(r"\\sqrt\{([^{}]+)\}", r"sqrt(\1)", expr)
         if expr == prev:
             break
@@ -339,10 +464,15 @@ def parse_symbolic_expr(
     expr = re.sub(r"([A-Za-z])_([0-9]+)", r"\1\2", expr)
     expr = re.sub(r"\^\{([^{}]+)\}", r"**(\1)", expr)
     expr = expr.replace("^", "**")
-    # Handle implicit multiplication: 2x -> 2*x, 2(x+1) -> 2*(x+1), )x -> )*x, )( -> )*(
-    expr = re.sub(r"(?<=[0-9)])(?=[A-Za-z(])", "*", expr)
+    # Handle LaTeX trig powers like sin**2 x or cos**2(x) -> (sin(x))**2
+    expr = re.sub(r"\b(sin|cos|tan)\*\*(\d+)\s*\(([^()]+)\)", r"(\1(\3))**\2", expr)
+    expr = re.sub(r"\b(sin|cos|tan)\*\*(\d+)\s+([A-Za-z0-9_]+)", r"(\1(\3))**\2", expr)
     # Handle function call without parens like sin x or sqrt x when followed by space
     expr = re.sub(r"\b(sin|cos|tan|sqrt|ln|log|exp)\s+([A-Za-z0-9_]+)", r"\1(\2)", expr)
+    # Handle implicit multiplication: 2x -> 2*x, 2(x+1) -> 2*(x+1), )x -> )*x, )( -> )*(, 2pisqrt(...) -> 2*pi*sqrt(...), v0 t -> v0*t
+    expr = re.sub(r"(?<=[0-9)])(?=[A-Za-z(])", "*", expr)
+    expr = re.sub(r"\bpi(?=(?:sqrt|sin|cos|tan|ln|log|exp|abs|[A-Za-z0-9(]))", "pi*", expr)
+    expr = re.sub(r"(?<=[A-Za-z0-9_)])\s+(?=[A-Za-z(])", "*", expr)
     if known_symbols:
         expr = re.sub(
             r"\b[A-Za-z][A-Za-z0-9_]{1,12}\b",
@@ -432,6 +562,31 @@ def _identical_real_roots(a: sp.Expr, b: sp.Expr, x: sp.Symbol) -> bool | None:
     return all(poly.exquo(common).count_roots(-sp.oo, sp.oo) == 0 for poly in (pa, pb))
 
 
+_PHYS_POS_PREFIXES = {"m", "t", "R", "V", "g", "h", "r", "L", "C", "T", "I", "U", "n"}
+
+
+def _is_positive_physics_denom(expr: sp.Expr, common_syms: set[sp.Symbol]) -> bool:
+    """Allow clearing strictly positive physical denominators (m, t, R, R1, R2, R1+R2, R*R1*R2, etc.) in physics formulas."""
+    if expr.is_number:
+        return True
+    if not expr.free_symbols or not expr.free_symbols.issubset(common_syms):
+        return False
+    # Every symbol in denominator must be a positive physical magnitude (single letter or indexed like R1/R2/m1)
+    if not all(
+        (sym.name in _PHYS_POS_PREFIXES or (len(sym.name) >= 2 and sym.name[0] in _PHYS_POS_PREFIXES and sym.name[1:].isdigit()))
+        for sym in expr.free_symbols
+    ):
+        return False
+    # Only allow monomials or positive-coefficient sums/products (never R1 - R2 which can be zero!)
+    expanded = sp.expand(expr)
+    terms = expanded.as_ordered_terms() if expanded.is_Add else [expanded]
+    for term in terms:
+        coeff = term.as_coeff_Mul()[0]
+        if not (coeff.is_number and float(coeff.evalf()) > 0):
+            return False
+    return True
+
+
 def _compare_formula(student_raw: str, key_raw: str, *, physics: bool = True) -> bool | None:
     if ("=" in student_raw) != ("=" in key_raw):
         return False
@@ -439,10 +594,10 @@ def _compare_formula(student_raw: str, key_raw: str, *, physics: bool = True) ->
     student_denominators: set[sp.Expr] = set()
     k = symbolic_formula(key_raw, denominators=key_denominators)
     s = symbolic_formula(student_raw, {sym.name for sym in k.free_symbols}, denominators=student_denominators)
+    common_syms = k.free_symbols & s.free_symbols
     # Cancellation during simplification must not silently restore excluded roots.
     for d in student_denominators ^ key_denominators:
-        if not (physics and d.is_Symbol and d.name in {"m", "t", "R", "V", "g", "h", "r"}
-                and d in k.free_symbols and d in s.free_symbols):
+        if not (physics and _is_positive_physics_denom(d, common_syms)):
             return None
     if sp.simplify(s - k) == 0:
         return True
@@ -455,11 +610,10 @@ def _compare_formula(student_raw: str, key_raw: str, *, physics: bool = True) ->
     if len(k.free_symbols) == 1:
         return _identical_real_roots(s, k, next(iter(k.free_symbols)))
     if physics:
-        # Only strip a physical denominator, never a variable multiplier.
+        # Only strip a strictly positive physical denominator, never an arbitrary variable multiplier.
         sn, sd = sp.fraction(sp.together(s))
         kn, kd = sp.fraction(sp.together(k))
-        if all(d.is_number or (d.is_Symbol and d.name in {"m", "t", "R", "V", "g", "h", "r"})
-               for d in (sd, kd)) and _proportional(sn, kn):
+        if all(_is_positive_physics_denom(d, common_syms) for d in (sd, kd)) and _proportional(sn, kn):
             return True
         # For a speed expressed as a principal square root, compare the
         # *entire* squared equation. This convention never applies to x in math.
@@ -506,13 +660,18 @@ def split_multi_answer(raw, count: int) -> list[str] | None:
     parts = [p.strip() for p in _MULTI_SEPS.split(text)]
     if len(parts) == count:
         return parts
+    # Fallback for common Chinese/English comma-separated blanks (only when not an interval containing '[' or '(')
+    if "[" not in text and "(" not in text and "（" not in text:
+        comma_parts = [p.strip() for p in re.split(r"[，,]", text)]
+        if len(comma_parts) == count and all(comma_parts):
+            return comma_parts
     return None
 
 
 def _norm_choice_letters(raw: str) -> str:
     cleaned = normalized(raw).upper()
     # Strip benign Chinese choice phrasing/punctuation wrappers while keeping invalid symbols detectable
-    cleaned = re.sub(r"^(?:答案|选项|选择|选|为|是)[:：\s]*", "", cleaned)
+    cleaned = re.sub(r"^(?:答案|选项|选择|全选|选|为|是)[:：\s]*", "", cleaned)
     cleaned = re.sub(r"[\s,，、;；.。()（）\[\]【】和与及]+", "", cleaned)
     return "".join(sorted(set(cleaned)))
 
@@ -736,7 +895,12 @@ def _evaluate_single_detailed(item: dict, answer: str) -> tuple[bool, str | None
             sk = interval(item["key"])
             if sa == sk:
                 return True, None, None
-            if sa.start == sk.start and sa.end == sk.end:
+            if (
+                isinstance(sa, sp.Interval)
+                and isinstance(sk, sp.Interval)
+                and sa.start == sk.start
+                and sa.end == sk.end
+            ):
                 return False, "区间端点开闭（含端/不含端）有误", "边界条件/区间端点遗漏"
             return False, "区间范围不符", "分类讨论/范围求解偏差"
         if kind == "polynomial":
@@ -863,7 +1027,13 @@ def evaluate_open_constraint(item: dict, answer: str, max_points: float | None =
             if sp.calculus.util.continuous_domain(expr, x, domain) != domain:
                 checks.append((label, False))
                 continue
-            derivative = sign * sp.diff(expr, x)
+            # Simplify piecewise/Abs expressions on strictly positive or negative domains before differentiating
+            eff_expr = expr
+            if domain.inf is not None and domain.inf >= 0:
+                eff_expr = sp.refine(expr, sp.Q.positive(x))
+            elif domain.sup is not None and domain.sup <= 0:
+                eff_expr = sp.refine(expr, sp.Q.negative(x))
+            derivative = sign * sp.diff(eff_expr, x)
             if derivative == 0:
                 checks.append((label, False))
             elif derivative.is_positive:

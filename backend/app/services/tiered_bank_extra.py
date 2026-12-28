@@ -19,11 +19,13 @@ def _item(
     rubric: list[dict],
     unit: str = "",
 ) -> dict:
+    from app.services.question_bank.common import sanitize_distractors
+
     return {
         "stem": stem,
         "answer": answer,
         "solution": solution,
-        "distractors": distractors,
+        "distractors": sanitize_distractors(answer, distractors),
         "rubric": rubric,
         "unit": unit,
     }

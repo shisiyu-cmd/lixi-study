@@ -233,7 +233,16 @@ class PrivateApp:
             "/api/v1/agent-bridge/tools-schema",
             "/api/v1/agent-bridge/openapi-plugin.json",
         )
-        agent_ok = (not origin) and (not sec_fetch) and ((is_agent_endpoint and is_agent_bearer) or is_agent_schema)
+        is_one_time_export = (
+            scope.get("method") == "GET"
+            and path.startswith("/api/v1/agent-bridge/draft-exports/lxexp_")
+            and (not origin)
+            and (not sec_fetch or sec_fetch == b"none")
+        )
+        agent_ok = (
+            is_one_time_export
+            or ((not origin) and (not sec_fetch) and ((is_agent_endpoint and is_agent_bearer) or is_agent_schema))
+        )
 
         if (
             headers.get(b"host") != self.host
@@ -267,11 +276,64 @@ class PrivateApp:
         return await self.app(scope, receive, protected_send)
 
 
+def _write_runtime_endpoint(home: Path, port: int) -> Path:
+    """Publish the active local desktop loopback URL (non-sensitive) for MCP stdio auto-discovery."""
+    import json
+    from datetime import timezone
+
+    target = home / "desktop-runtime.json"
+    tmp = home / f".desktop-runtime.{os.getpid()}.tmp"
+    payload = {
+        "url": f"http://{HOST}:{port}",
+        "host": HOST,
+        "port": int(port),
+        "pid": os.getpid(),
+        "started_at": datetime.now(timezone.utc).isoformat(),
+    }
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(target)
+    return target
+
+
+def _clear_runtime_endpoint(home: Path) -> None:
+    import json
+
+    target = home / "desktop-runtime.json"
+    try:
+        if not target.is_file():
+            return
+        data = json.loads(target.read_text(encoding="utf-8"))
+        if int(data.get("pid") or 0) == os.getpid():
+            target.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
 class DesktopServer(uvicorn.Server):
+    def __init__(self, config, home: Path):
+        super().__init__(config)
+        self._desktop_home = home
+
     async def startup(self, sockets=None):
         await super().startup(sockets)
         if self.started and not self.should_exit:
-            print("READY " + str(sockets[0].getsockname()[1]), flush=True)
+            active_port = int(sockets[0].getsockname()[1])
+            try:
+                _write_runtime_endpoint(self._desktop_home, active_port)
+            except Exception:
+                pass
+            try:
+                from app.services.runtime_logs import log_event
+
+                log_event(
+                    "INFO",
+                    "desktop",
+                    "desktop.ready",
+                    f"桌面端本机服务就绪（127.0.0.1:{active_port}，PID={os.getpid()}）",
+                )
+            except Exception:
+                pass
+            print("READY " + str(active_port), flush=True)
 
 
 def main():
@@ -310,7 +372,8 @@ def main():
                 ws="none",
                 timeout_graceful_shutdown=5,
                 lifespan="on",
-            )
+            ),
+            home,
         )
         finished = threading.Event()
 
@@ -319,12 +382,14 @@ def main():
             sys.stdin.buffer.read(1)
             server.should_exit = True
             if not finished.wait(10):
+                _clear_runtime_endpoint(home)
                 os._exit(1)
 
         threading.Thread(target=watch_window, daemon=True).start()
         try:
             server.run(sockets=[sock])
         finally:
+            _clear_runtime_endpoint(home)
             finished.set()
 
 

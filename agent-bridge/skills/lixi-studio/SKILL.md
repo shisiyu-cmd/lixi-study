@@ -31,8 +31,18 @@ description: 接入本地「理析学情」工作台的通用教学协作技能�
 | `distill_card` | 教材知识库「生成精讲卡」 | `lixi_submit_knowledge_card(job_id, core_concepts, applicable_conditions, problem_models, common_pitfalls)` |
 | `step_check` | 学生/家长「拍手写步骤自测」 | `lixi_submit_step_check(job_id, hits, student_steps_summary, coaching_tip)` |
 
-## 三、主动工具（对话中直接组卷与查学情）
+## 三、双向主动工具（Agent → 软件：组卷、学情、自动化试判与日志排查）
 - `lixi_open_workbench`：打开理析侧栏/全局工作台面板。
+- `lixi_teacher_scope`：查看当前授权空间、学科、班级与在读学生简表（含 SID 末四位）。
+- `lixi_search_catalog_and_bank`：检索 252 考点目录、精讲卡与结构化母题（可选参考外部开源题包）。
 - `lixi_weak_points(student_id, subject)`：查询学生已确认薄弱点与迁移证据。
-- `lixi_create_draft(stage, subject, blueprint, count)`：本地离线生成试卷草稿。
+- `lixi_create_draft(stage, subject, blueprint, node_ids, count)`：本地离线生成私有试卷草稿。
+- `lixi_list_drafts` / `lixi_get_draft_detail` / `lixi_get_draft_export_url`：查询本人草稿列表、题位详情与 5 分钟单次导出链接。
 - `lixi_preview_candidates` / `lixi_apply_candidate`：预览最多 3 道不同问法候选并原子替换。
+- `lixi_list_submissions` / `lixi_get_submission_detail`：查询授权范围内的答卷记录（区分待复核、已确认、演示卷）与逐题详情。
+- `lixi_grade_preview(item, student_answer, subject)`：无副作用调用内置理科判断引擎试判答案（数值/单位/温标/区间/公式/方程式/多选/多空/开放约束），便于自动化测试。
+- `lixi_run_self_check`：非破坏性只读系统自检（数据库、252 图谱、判断引擎、OMR/版面、题库包、桥接与日志）。
+- `lixi_tail_logs(level, category, query, limit)`：读取当前空间已自动脱敏的实时运行与报错日志。
+
+命令行等价用法（`python agent-bridge/cli.py --url auto --token <lxag_...>`）：
+`self-check` · `logs --level WARNING` · `grade-preview --item '...' --answer '...'` · `drafts` · `submissions` · `submission-detail <id>`
