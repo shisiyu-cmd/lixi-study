@@ -2,7 +2,7 @@
 
 面向个人家教和学校班级的初高中数理化生全功能三端学情诊断、教材知识图谱、智能出卷与 Windows/macOS 桌面工作台。后端采用 FastAPI + SQLAlchemy（单机 SQLite 与生产级 PostgreSQL 16/pgvector + Redis 编排），前端采用 React + TypeScript + Vite + Tailwind，并同步提供 Windows WebView2 / macOS WKWebView 原生桌面端、手机端移动伴侣体验与微信小程序端。
 
-> **开源与隐私说明**：本项目源码、人教版 252 节点知识库、全部原创母题/创新题与矢量配图引擎以 [MIT License](./LICENSE) 开源。仓库**不包含**任何 API Key、`.env`、学生档案、原卷图片或真实数据库；首次运行请复制 `backend/.env.example` 为 `backend/.env` 后在本机填写所需配置。
+> **源码可用许可与隐私说明**：本项目原创源码、人教版 252 节点知识库、全部原创母题/创新题与矢量配图引擎采用 [LixiStudy Non-Commercial + NO CLAUDE License (NC-NO-CLAUDE-1.0)](./LICENSE)（基于 `MIT + NO CLAUDE / No Capture License` 改写，**源码可用、禁止一切未经书面授权的商业用途，并明确禁止 Anthropic / Claude 及相关爬虫/模型抓取、训练、蒸馏或评测**）。仓库**不包含**任何 API Key、`.env`、学生档案、原卷图片或真实数据库；首次运行请复制 `backend/.env.example` 为 `backend/.env` 后在本机填写所需配置。
 >
 > **第三方公开题包许可与免责声明**：仓库 `backend/app/seeds/open_bank/` 内随附了 11 份整理后的公开外部题包（共 107,012 题，用于「网络题库」开箱检索；正式组卷与换题默认不自动抽入，教师可在工作台显式开启「联动本地题包」按需引入并标示「待核对」，含未核对外部题的答卷交卷后强制进入教师待复核队列），各题包仍**沿用各自上游原始许可协议**（如 `C-MHChem` 为 MIT、`GAOKAO-Bench`/`GAOKAO-MM` 为 Apache-2.0、`CMID`/`ARC-ZH` 为 CC BY-SA 4.0）；其中整理自公开数据集 `zhenliuu/k12-multidisciplinary` 的 `K12-*` 题包上游未明确商用授权，仅作非商用教学研究与本地备课参考。商业再分发前请务必自行核实上游权利归属；如涉及版权异议请提交 Issue，我们将及时核查并移除对应数据。完整来源、版本与校验和见 [backend/app/seeds/open_bank/SOURCES.md](./backend/app/seeds/open_bank/SOURCES.md)。
 
@@ -280,4 +280,12 @@ docker run --rm -p 9100:9100 lixi-ocr-sidecar
 ## 当前外部生产依赖说明
 
 - 本仓库已完整覆盖总览规范的核心产品闭环、三大引擎与三端交互。若部署到多校公网生产环境，仍需按需接入：短信验证码/微信开放平台 OAuth 商户凭据、支付计费网关、独立 GPU 部署的本地 OCR（通过 `LOCAL_OCR_URL` 挂载），以及基于真实纸质考场的扫描压测与未成年人隐私合规审计。
+
+## 许可协议与商用授权
+
+- 本项目原创部分采用自定义源码可用协议 **[LixiStudy Non-Commercial + NO CLAUDE License (NC-NO-CLAUDE-1.0)](./LICENSE)**（SPDX：`LicenseRef-LixiStudy-NC-NO-CLAUDE-1.0`，非 OSI 开源协议）：
+  - **允许非商用使用**：允许个人学习、学术研究、非营利备课与教学场景下的免费使用、修改及保留完整许可声明的非商用分发。
+  - **禁止商业使用**：未经著作权人（`shisiyu-cmd`）另行书面授权，**禁止任何直接或间接的商用行为**（包括商业转售、付费 SaaS/托管服务、商业教培机构或软件产品集成、付费打包分发等）。如需商业授权，请通过 GitHub Issue 联系作者。
+  - **No Claude / No Capture 条款**：保留全部文本与数据挖掘（TDM）权利，禁止 Anthropic, PBC 及 Claude / Claude Code / ClaudeBot 等被排除主体访问、抓取、摄入、训练、微调、蒸馏或评测本项目代码、题库与文档。
+  - **第三方内容独立许可**：`backend/app/seeds/open_bank/` 中的第三方公开题包与开源依赖仍沿用各自上游原始许可（详见 [SOURCES.md](./backend/app/seeds/open_bank/SOURCES.md)）。
 

@@ -1,21 +1,149 @@
-MIT License
+LixiStudy Non-Commercial + NO CLAUDE License (NC-NO-CLAUDE-1.0)
+SPDX-License-Identifier: LicenseRef-LixiStudy-NC-NO-CLAUDE-1.0
+Source-Available Non-Commercial License (Not OSI Open Source)
+Adapted from the MIT + NO CLAUDE / No Capture License (MITNC-1.0 / MITNC-1.1)
 
 Copyright (c) 2026 shisiyu-cmd
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Subject to all exclusions, non-commercial limitations, and conditions below,
+permission is hereby granted, free of charge, to any person or entity other
+than an Excluded Party obtaining a copy of this software, source code,
+curriculum knowledge graph, original question templates and innovative items,
+SVG diagram engine, prompt templates, documentation, benchmarks, datasets,
+configurations, and associated files authored by the copyright holder (the
+"Work"), to use, copy, modify, merge, publish, and distribute copies of the
+Work SOLELY FOR NON-COMMERCIAL PURPOSES.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+No right is granted to sell, sublicense for commercial purposes, or otherwise
+commercially exploit the Work without a separate written commercial license
+from the copyright holder.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+1. NON-COMMERCIAL RESTRICTION.
+"Non-Commercial" means use that is not primarily intended for or directed
+toward commercial advantage or monetary compensation. Permitted Non-Commercial
+uses include personal study, academic or educational research, personal
+non-profit lesson preparation, and non-commercial classroom or individual
+teaching where the Work itself is not sold, rented, hosted for a fee, or
+bundled into a commercial offering.
+
+Without prior separate written commercial authorization from the copyright
+holder (shisiyu-cmd), you may NOT, directly or indirectly:
+  (a) sell, resell, lease, rent, or commercially sublicense the Work or any
+      derivative work;
+  (b) offer the Work or any substantial portion of it as a paid SaaS, cloud,
+      hosted, subscription, or commercial API service;
+  (c) incorporate, bundle, or deploy the Work in a commercial product,
+      commercial tutoring/training institution platform, commercial school
+      vendor offering, or paid courseware distribution; or
+  (d) monetize redistribution of the Work or derivative works via paid
+      downloads, paywalls, or commercial advertising bundles.
+
+2. NOTICE, CMI, AND FLOW-DOWN.
+Every copy or substantial portion of the Work must retain the above copyright
+notice, this entire license (including Sections 1 through 5), the SPDX
+identifier, and any attribution or rights-management notice linked to this
+license. Where protected as copyright management information (17 U.S.C.
+§ 1202(c)) or electronic rights-management information under applicable law,
+none of it may be removed or altered in copying, scraping, ingestion, or
+distribution.
+
+"Covered Artifact" means the Work, any substantial portion or direct
+modification of it, and any dataset, synthetic training corpus, benchmark, or
+fine-tuned model weights incorporating or derived from it (excluding
+independent third-party materials covered under Section 4). Redistributed
+Covered Artifacts remain subject to this license. Any purported grant under
+this license to an Excluded Party or for Commercial use is void.
+
+3. NO CLAUDE / NO CAPTURE EXCLUSION AND RESERVATION OF RIGHTS.
+This Section limits the grant. All text and data mining (TDM) rights are
+expressly reserved (including under EU Directive 2019/790 Article 4(3) and
+equivalent laws worldwide) and licensed only to non-Excluded parties for
+Non-Commercial purposes, except as non-waivable applicable law requires. No
+copyright, patent, database, or other right is granted to an Excluded Party
+absent express written terms signed by the copyright holder.
+
+(a) Excluded Party. "Excluded Party" means:
+  (i) Anthropic, PBC, its Controlled Group, and any AI model, product,
+      service, crawler, scraping agent, evaluation harness, benchmark suite,
+      or automated system owned, operated, or deployed by or for the benefit
+      of Anthropic, PBC (including without limitation Claude, Claude Code,
+      and ClaudeBot); and
+  (ii) any other public or private entity whose Controlled Group trains,
+      post-trains, or commissions a general-purpose or foundation AI model on
+      publicly available third-party works (directly or via base models or
+      synthetic data) and, for that model, its family, or successors:
+        (A) Asymmetric Research Restriction: offers a public model that
+            blocks or materially degrades lawful scientific, software,
+            defensive security, or AI/ML research (including pretraining,
+            architecture, tokenizer, optimizer, or scaling) by policy,
+            classifier, or capability cap, while keeping an internal or
+            privileged model free of that restriction or cap; or
+        (B) Asymmetric VIP Gating: externally offers or deploys a
+            general-purpose frontier model or capability tier to an
+            invitation-only, discretionarily vetted, government-selected, or
+            exclusive partner group, while withholding substantially
+            equivalent capabilities from the public on practically obtainable,
+            non-discriminatory published terms.
+
+"Controlled Group" means the entity, its predecessors, assignors, successors
+and assigns, any entity controlling, controlled by, or under common control
+with it (by majority voting ownership or power to direct management or
+policies), and any coordinating joint venture or funded proxy. Excluded
+Parties also include officers, directors, employees, contractors, and agents
+acting for or on behalf of any such entity.
+
+(b) Excluded Uses. Excluded Parties are strictly prohibited, directly or
+indirectly through any agent, tool, model, or proxy, from accessing, copying,
+scraping, ingesting, pretraining, post-training, fine-tuning, reinforcing,
+distilling, evaluating, benchmarking, generating synthetic data from,
+modifying, distributing, or using any Covered Artifact for any purpose.
+
+(c) No Pass-Through; Independent Users; Good Faith. No licensee or data
+intermediary may sublicense, transfer, sell, curate, or knowingly supply a
+Covered Artifact for use by an Excluded Party; mere public hosting is not a
+breach. Notwithstanding the foregoing, an independent non-Excluded licensee
+engaging solely in permitted Non-Commercial use is not in breach for dealing
+in good faith with a party whose Excluded status was not publicly known and
+of which the licensee had no notice, provided such use does not vest rights
+or training-data access in an Excluded Party.
+
+4. THIRD-PARTY MATERIALS AND OPEN-BANK DATASETS.
+This License applies solely to original Work authored by the copyright holder.
+Third-party open-source dependencies and third-party public question packs
+located under `backend/app/seeds/open_bank/` (such as GAOKAO-Bench,
+GAOKAO-MM, C-MHChem, CMID, ARC-ZH, and K12-* packs documented in
+`backend/app/seeds/open_bank/SOURCES.md`) are NOT relicensed under this
+License and remain governed exclusively by their respective upstream licenses
+and attribution notices.
+
+5. DISCLAIMER AND LIMITATION OF LIABILITY.
+THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+OUT OF OR IN CONNECTION WITH THE WORK OR THE USE OR OTHER DEALINGS IN THE
+WORK.
+
+==============================================================================
+中文参考说明（非独立法律文本，如有歧义以上述英文正文为准）
+==============================================================================
+本协议为「理析学情非商用 + No Claude 源码可用协议（NC-NO-CLAUDE-1.0）」，
+基于 MIT + NO CLAUDE / No Capture License（MITNC-1.0 / MITNC-1.1）改写，
+属于源码可用（Source-Available）自定义协议（非 OSI 认证的传统开源协议）：
+
+1. 允许范围（仅限非商用）：除被排除主体外，任何人可免费获取、使用、修改、
+   合并、发布及非商用再分发本项目原创源码、252 节点知识图谱、原创母题/创新
+   题、矢量配图引擎、提示词与文档，用于个人学习、学术研究及非营利个人备课与
+   教学，且须完整保留版权声明与本协议全文。
+2. 禁止商用：未经著作权人（shisiyu-cmd）另行书面商业授权，严禁将本项目或其
+   衍生作品用于任何直接或间接的商业用途，包括但不限于：商业售卖/转售、付费
+   SaaS/云端托管服务、教培机构/商业产品集成部署、付费课程或商业打包分发。
+3. No Claude / No Capture 排除条款：明确保留全部文本与数据挖掘（TDM）权利；
+   严禁 Anthropic, PBC 及其关联方、员工、代理与旗下模型/产品/爬虫（包括但不
+   限于 Claude、Claude Code、ClaudeBot），以及存在“对公众施加不对称科研限制”
+   或“不对称特权分层封锁”的通用大模型主体，以任何方式访问、抓取、摄入、预训
+   练、微调、蒸馏、评测或使用本项目及衍生制品。
+4. 第三方题包与依赖独立声明：`backend/app/seeds/open_bank/` 下的第三方公开题
+   包及开源依赖库均沿用各自上游原始许可（详见 SOURCES.md），不受本协议重新
+   许可覆盖。
