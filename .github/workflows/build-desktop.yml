@@ -41,22 +41,22 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: frontend/package-lock.json
 
       - name: Setup Python 3.13
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
       - name: Cache standalone Python tarball
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: output/desktop-macos/cache
           key: macos-arm64-py313-20261215
@@ -102,7 +102,7 @@ jobs:
           PY
 
       - name: Upload macOS .dmg artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: LixiStudy-macOS-arm64
           path: |
