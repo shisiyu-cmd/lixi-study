@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, Bot, Check, Copy, Expand, Monitor, PanelLeftClose, PanelLeftOpen, PanelRight, Redo2, RefreshCw, Shrink, Trash2, Undo2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, Bot, Check, Copy, Monitor, PanelLeftClose, PanelLeftOpen, PanelRight, Redo2, RefreshCw, Trash2, Undo2 } from 'lucide-react'
 import { ExportMenu } from '../features/exam-studio/ExportMenu'
 import { layoutOptions, paperSpec, spacingOptions, type Layout, type Kind, type SpacingMode } from '../features/exam-studio/paperSpecs'
 import {
@@ -40,7 +40,7 @@ export interface Props {
   paperAgentJobs?: {
     id: number
     job_type?: string
-    status: 'pending' | 'claimed' | 'completed' | 'cancelled'
+    status: 'pending' | 'claimed' | 'completed' | 'rejected' | 'cancelled'
     target_agent: string
     target_agent_name: string
     slot_index: number | null
@@ -137,14 +137,30 @@ export function ExamPaperPreview(props: Props) {
   const [mode, setMode] = useState<'edit' | 'proof'>(initialViewport?.previewMode || 'edit')
   const spec = paperSpec(layout)
   const [download, setDownload] = useState('')
+  const [downloadError, setDownloadError] = useState('')
   async function runDownload(kind: string, layoutArg?: string, expectedRevision?: string, spacingArg?: SpacingMode) {
     if (download) return
     setDownload(kind)
+    setDownloadError('')
     try {
       await onDownload(kind, layoutArg, expectedRevision, spacingArg ?? spacing)
+    } catch (e) {
+      setDownloadError(e instanceof Error ? e.message : '导出失败，请检查题目公式与格式')
     } finally {
       setDownload('')
     }
+  }
+  const jumpToQuestion = (idx: number) => {
+    const safeIdx = Math.max(0, Math.min(idx, Math.max(0, paper.items.length - 1)))
+    setDownloadError('')
+    if (viewMode === 'sheet' || viewMode === 'spec') setViewMode('student')
+    setMode('edit')
+    setSelectedIndex(safeIdx)
+    if (editable) setShowInspector(true)
+    window.requestAnimationFrame(() => {
+      const el = document.querySelector(`[data-question-index="${safeIdx}"]`)
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    })
   }
   const [viewMode, setViewMode] = useState<PreviewMode>(initialViewport?.viewMode || 'student')
   const [selectedIndex, setSelectedIndex] = useState<number>(() =>
@@ -431,9 +447,9 @@ export function ExamPaperPreview(props: Props) {
                 {showInspector ? '收起属性' : '题目属性'}
               </Button>
             )}
-            <Button variant="ghost" size="sm" onClick={onToggleWidth}>
-              {folded ? <Shrink size={14} /> : <Expand size={14} />}
-              {folded ? '恢复设置' : '全宽预览'}
+            <Button variant="ghost" size="sm" onClick={onToggleWidth} title={folded ? '展开左侧出卷设置栏' : '收起左侧出卷设置栏'}>
+              {folded ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+              {folded ? '展开设置栏' : '收起设置栏'}
             </Button>
             {paper.mode !== 'draft' && paper.items.length > 40 && (
               <span className="text-xs text-slate-600">超过 40 题，请用配套答题卡或分卷后导出 OMR 识别卡。</span>
@@ -447,6 +463,7 @@ export function ExamPaperPreview(props: Props) {
               externalOpen={preflightOpen}
               onExternalOpenChange={onPreflightOpenChange}
               onDownload={runDownload}
+              onJumpToQuestion={jumpToQuestion}
             />
             <Button variant="ghost" size="sm" onClick={onClose}>
               收起
@@ -675,6 +692,29 @@ export function ExamPaperPreview(props: Props) {
           </div>
         </div>
       )}
+      {downloadError && (() => {
+        const qMatch = downloadError.match(/第\s*(\d+)\s*题/)
+        const badQ = qMatch ? Number(qMatch[1]) : null
+        const canJump = Boolean(badQ && badQ >= 1 && badQ <= paper.items.length)
+        return (
+          <div
+            role="alert"
+            className="no-print rounded-2xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800 flex flex-wrap items-center justify-between gap-2"
+          >
+            <span>导出失败：{downloadError}</span>
+            <div className="flex items-center gap-1.5">
+              {canJump && badQ != null && (
+                <Button variant="primary" size="sm" type="button" onClick={() => jumpToQuestion(badQ - 1)}>
+                  定位到第 {badQ} 题核对
+                </Button>
+              )}
+              <Button variant="ghost" size="sm" type="button" onClick={() => setDownloadError('')}>
+                关闭
+              </Button>
+            </div>
+          </div>
+        )
+      })()}
       {viewMode === 'spec' ? (
         <div className="bg-white border border-slate-200/90 rounded-2xl p-5 space-y-5 shadow-2xs">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -800,6 +840,7 @@ export function ExamPaperPreview(props: Props) {
           spacing={spacing}
           paper={paper}
           onSheet={() => runDownload('sheet', layout, undefined, spacing)}
+          onJumpToQuestion={jumpToQuestion}
           busy={!!download}
           initialPage={pageIndex}
           onPageChange={setPageIndex}

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import secrets
 import socket
 import sqlite3
@@ -221,9 +222,14 @@ class PrivateApp:
         # while strictly rejecting cross-site browser requests and protecting all desktop UI/API routes.
         auth_val = headers.get(b"authorization", b"").strip()
         is_agent_bearer = auth_val.lower().startswith(b"bearer lxag_")
+        is_agent_release = (
+            scope.get("method") == "POST"
+            and re.fullmatch(r"/api/v1/agent-bridge/jobs/[1-9][0-9]*/release", path) is not None
+        )
         is_agent_endpoint = (
             path == "/mcp"
             or path in ("/api/v1/agent-bridge/heartbeat", "/api/v1/agent-bridge/jobs/next")
+            or is_agent_release
             or (
                 path.startswith("/api/v1/agent-bridge/jobs/")
                 and (path.endswith("/claim") or path.endswith("/submit") or "/images/" in path)
@@ -389,6 +395,12 @@ def main():
         try:
             server.run(sockets=[sock])
         finally:
+            try:
+                from app.services.worker_host import stop_all_managed_workers
+
+                stop_all_managed_workers()
+            except Exception:
+                pass
             _clear_runtime_endpoint(home)
             finished.set()
 

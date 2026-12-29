@@ -94,6 +94,22 @@ def compatible_innovation_codes(
     }
 
 
+def compatible_innovation_indices(
+    stage: str,
+    subject: str,
+    code: str,
+    slot_kind: str,
+    question_kind: str,
+    *,
+    innovation_only: bool = False,
+) -> tuple[int, ...]:
+    return tuple(
+        idx
+        for idx, p in enumerate(_innovation_profiles(stage, subject))
+        if p["code"] == code and _profile_compatible(p, slot_kind, question_kind, innovation_only=innovation_only)
+    )
+
+
 def compatible_innovation_count(
     stage: str,
     subject: str,
@@ -103,10 +119,10 @@ def compatible_innovation_count(
     *,
     innovation_only: bool = False,
 ) -> int:
-    return sum(
-        1
-        for p in _innovation_profiles(stage, subject)
-        if p["code"] == code and _profile_compatible(p, slot_kind, question_kind, innovation_only=innovation_only)
+    return len(
+        compatible_innovation_indices(
+            stage, subject, code, slot_kind, question_kind, innovation_only=innovation_only
+        )
     )
 
 
@@ -126,7 +142,7 @@ def validate_planned_slots_feasibility(
 ) -> None:
     """Verify before generation that every hard constraint on planned slots has an authorized compatible source."""
     pool_by_id = {n.id: n for n in pool}
-    inn_usage: Counter[tuple[str, str, str]] = Counter()
+    used_inn_pool_idxs: set[int] = set()
 
     for idx, sp in enumerate(slot_specs):
         pos = f"第 {idx + 1} 题"
@@ -145,7 +161,8 @@ def validate_planned_slots_feasibility(
             continue
 
         if want_inn:
-            avail = compatible_innovation_count(stage, subject, nd.code, sk, qk, innovation_only=innovation_only)
+            compat_idxs = compatible_innovation_indices(stage, subject, nd.code, sk, qk, innovation_only=innovation_only)
+            avail = len(compat_idxs)
             if avail <= 0:
                 kind_cn = {
                     "single_choice": "选择",
@@ -156,12 +173,12 @@ def validate_planned_slots_feasibility(
                 raise ValueError(
                     f"{pos}（{nd.code} {nd.name}）缺少兼容的{kind_cn}创新题母题，无法静默替换，请更换考点、扩大教材范围或取消创新标记"
                 )
-            key = (nd.code, sk, qk)
-            inn_usage[key] += 1
-            if inn_usage[key] > avail:
+            free_idx = next((p_idx for p_idx in compat_idxs if p_idx not in used_inn_pool_idxs), None)
+            if free_idx is None:
                 raise ValueError(
                     f"{pos}（{nd.code} {nd.name}）同一考点最多仅有 {avail} 道兼容创新题，请更换考点或减少重复安排"
                 )
+            used_inn_pool_idxs.add(free_idx)
             continue
 
         if qk == "experiment" and not _has_regular_template(nd.code, "experiment"):

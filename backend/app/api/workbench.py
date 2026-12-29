@@ -567,7 +567,11 @@ def remedy(
     )
     if prev and prev.items[-1]["node"] == payload.target:
         return summary(prev, role)
-    items = generate(selections, 65, False)
+    from app.services.paper_scoring import align_scores
+    raw_items = generate(selections, 65, False)
+    for it in raw_items:
+        it.setdefault("points", 5)
+    items = align_scores(raw_items)
     exam = Exam(
         tenant_id=st.tenant_id,
         classroom_id=st.classroom_id,

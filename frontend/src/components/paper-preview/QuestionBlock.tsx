@@ -85,7 +85,7 @@ export function QuestionBlock({
           ? 148
           : 112
   return (
-    <div className="stage-question">
+    <div className="stage-question" data-question-index={idx}>
       {secInfo && sec && (
         <div className={secHeadCls}>
           <span className={secTitleCls}>{sec}</span>

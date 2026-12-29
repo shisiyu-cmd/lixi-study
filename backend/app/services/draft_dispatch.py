@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from app.models.entities import Exam
 from app.models.learning import DraftDispatch, Paper
 from app.services.audit import record_audit
-from app.services.paper_scoring import needs_approval, verify_scores
+from app.services.paper_scoring import needs_approval, prepare_persisted_items
 from app.services.paper_snapshot import ensure_item_identities, stamp_paper_manifest
 
 
@@ -34,7 +34,7 @@ def publish_snapshot(db, draft, actor, members, request):
     items = ensure_item_identities(deepcopy(draft.items))
     if not items or len(items) > 60:
         raise HTTPException(422, "请选择 1 至 60 题")
-    verify_scores(items)
+    items = prepare_persisted_items(items)
     for i, item in enumerate(items, 1):
         if needs_approval(item):
             raise HTTPException(409, f"第 {i} 题尚未核准，请先核对并确认")

@@ -206,8 +206,8 @@ def interval(raw):
         s = m_mem.group(2)
     if s in ("R", "全体实数"):
         return sp.Interval(-sp.oo, sp.oo, left_open=True, right_open=True)
-    # Support comma-separated union of bracketed intervals like '(-∞,0),(2,+∞)'
-    s = re.sub(r"([\]\)])\s*,\s*([\[\(])", r"\1∪\2", s)
+    # Support comma-separated or ASCII-U union of bracketed intervals like '(-∞,0),(2,+∞)' or '(-oo,0)U(2,+oo)'
+    s = re.sub(r"([\]\)])\s*(?:,|[Uu])\s*([\[\(])", r"\1∪\2", s)
     # Split union strictly — reject trailing/leading/empty union operands like '[1,3)∪'
     raw_parts = re.split(r"(?:∪|或)", s)
     if not raw_parts or len(raw_parts) > 6 or any(not p for p in raw_parts):
@@ -729,7 +729,11 @@ def split_multi_answer(raw, count: int) -> list[str] | None:
 def _norm_choice_letters(raw: str) -> str:
     cleaned = normalized(raw).upper()
     # Strip benign Chinese choice phrasing/punctuation wrappers while keeping invalid symbols (e.g. 'A或B') detectable
-    cleaned = re.sub(r"^(?:(?:参考)?答案(?:是|为)?|选项(?:是|为)?|选择|全选|选|为|是)[:：\s]*", "", cleaned)
+    cleaned = re.sub(
+        r"^(?:(?:参考)?答案(?:是|为|选)?|选项(?:是|为)?|故选|应选|当选|选择|全选|选填|选|为|是)[:：\s]*",
+        "",
+        cleaned,
+    )
     cleaned = re.sub(r"[\s,，、;；.。()（）\[\]【】和与及]+", "", cleaned)
     return "".join(sorted(set(cleaned)))
 
@@ -764,15 +768,57 @@ def _extract_direction(text: str) -> str | None:
     return None
 
 
-def _extract_expected_direction(key: str, stem: str) -> str | None:
+def _extract_expected_direction(key: str, stem: str, item: dict | None = None) -> str | None:
+    if isinstance(item, dict):
+        for field in ("expected_direction", "direction"):
+            if item.get(field):
+                d = _extract_direction(str(item[field]))
+                if d:
+                    return d
     d = _extract_direction(key)
     if d:
         return d
-    # Extract direction only from explicit answer/direction declarations in stem (never from sign-convention prefix '取向右为正')
-    m = re.search(r"(?:标准答案|参考答案|答案(?:为|是)?)\s*[:：]?\s*([^，。；\n]{1,24})", str(stem or ""))
+    # Extract direction only from explicit answer declarations in stem (never from sign-convention prefix '取向右为正')
+    m = re.search(r"(?:标准答案|参考答案|答案(?:为|是)?)\s*[:：]?\s*([^。；\n]{1,36})", str(stem or ""))
     if m:
         return _extract_direction(m.group(1))
     return None
+
+
+def _stem_requires_direction(stem: str, item: dict | None = None) -> bool:
+    if isinstance(item, dict) and "require_direction" in item and item["require_direction"] is not None:
+        return bool(item["require_direction"])
+    s = str(stem or "")
+    # Explicit waiver / scalar-only phrasing always disables mandatory direction check
+    if re.search(
+        r"(?:不(?:需要|必|用|要求|须)(?:写出?|注明|标明|说明|填写)?方向|无需(?:写出?|注明|标明|说明)?方向|只求大小|仅求大小|不考虑方向|忽略方向)",
+        s,
+    ):
+        return False
+    # Strip scalar component modifiers like '水平方向的分力大小' so '方向' modifying an axis isn't misread as asking for direction
+    s_clean = re.sub(
+        r"(?:水平|竖直|垂直|切线|法线|径向|沿[^，。；\n]{0,4}|[xyzXYZ]轴?)方向(?:上)?的[^，。；\n]{0,8}大小",
+        "",
+        s,
+    )
+    return bool(
+        re.search(
+            r"(?:大小[和与及、]方向|方向[和与及、]大小|(?:指出|写出|说明|标明|判断|确定|给出|回答|求)(?:其|它的|该力的|合力的|物体的|电流的|磁场的|速度的|加速度的|力的|运动|受力)?方向(?![的之][^，。；\n]{0,6}大小))",
+            s_clean,
+        )
+    )
+
+
+def _stem_requires_reaction_condition(stem: str, item: dict | None = None) -> bool:
+    if isinstance(item, dict) and "require_condition" in item and item["require_condition"] is not None:
+        return bool(item["require_condition"])
+    s = str(stem or "")
+    return bool(
+        re.search(
+            r"(?:标注|注明|标明|标出|写出|写明|包含|带上|保留|附带|不可省|必须)[^。；\n]{0,14}(?:条件|催化剂|加热|高温|点燃|通电)",
+            s,
+        )
+    )
 
 
 def _norm_text_answer(raw: str) -> str:
@@ -872,21 +918,35 @@ def evaluate_multi_choice(
     }
 
 
-def _sub_probe(sub: dict) -> dict:
+def _sub_probe(sub: dict, *, parent_subject: str | None = None) -> dict:
     kind = sub.get("kind") or sub.get("answer_kind") or "text"
     if kind == "choice" and not sub.get("choices"):
         kind = "choice"
-    return {
+    raw_key = sub["answer"] if ("answer" in sub and sub["answer"] is not None) else sub.get("key", "")
+    probe = {
         "kind": kind,
-        "key": str(sub.get("answer", sub.get("key", ""))),
+        "key": str(raw_key),
         "unit": str(sub.get("unit", "")),
+        "stem": str(sub.get("prompt") or sub.get("stem") or ""),
         "choices": sub.get("choices") or [],
         "question_kind": sub.get("question_kind"),
+        "subject": sub.get("subject") if sub.get("subject") is not None else parent_subject,
     }
+    for field in (
+        "require_direction",
+        "expected_direction",
+        "direction",
+        "require_condition",
+        "rel_tol",
+        "abs_tol",
+    ):
+        if field in sub and sub[field] is not None:
+            probe[field] = sub[field]
+    return probe
 
 
 def evaluate_multi_blank(item: dict, answer: str, max_points: float | None = None) -> dict:
-    """一题多空复合填空/实验探究：按空拆解逐空调用 numeric/formula/interval/reaction/text/choice 判定，并按分值汇总。"""
+    """一题多空复合填空/实验探究：按空拆解逐空调用统一的单题判分规则，并按分值汇总。"""
     subs = item.get("sub_questions") or []
     n = len(subs)
     if n == 0:
@@ -906,50 +966,93 @@ def evaluate_multi_blank(item: dict, answer: str, max_points: float | None = Non
         item.get("points") or raw_total
     )
     factor = target_total / raw_total
+    parent_stem = str(item.get("stem") or "")
+    parent_asks_dir = _stem_requires_direction(parent_stem, item)
+    parent_asks_cond = _stem_requires_reaction_condition(parent_stem, item)
+    sub_handles_dir = any(
+        ("require_direction" in s) or _stem_requires_direction(str(s.get("prompt") or s.get("stem") or ""), s)
+        for s in subs
+    )
+    sub_handles_cond = any(
+        ("require_condition" in s) or _stem_requires_reaction_condition(str(s.get("prompt") or s.get("stem") or ""), s)
+        for s in subs
+    )
+    num_indices = [
+        idx for idx, s in enumerate(subs) if (s.get("kind") or s.get("answer_kind") or "text") == "number"
+    ]
+    rxn_indices = [
+        idx for idx, s in enumerate(subs) if (s.get("kind") or s.get("answer_kind") or "text") == "reaction"
+    ]
+    bind_dir_idx = num_indices[0] if (parent_asks_dir and not sub_handles_dir and len(num_indices) == 1) else None
+    ambiguous_dir = bool(parent_asks_dir and not sub_handles_dir and len(num_indices) > 1)
+    bind_cond_idx = rxn_indices[0] if (parent_asks_cond and not sub_handles_cond and len(rxn_indices) == 1) else None
+    ambiguous_cond = bool(parent_asks_cond and not sub_handles_cond and len(rxn_indices) > 1)
+
     details = []
     earned = 0.0
     all_ok = True
     sub_err_types: Counter = Counter()
-    for sub, part in zip(subs, parts):
+    for idx, (sub, part) in enumerate(zip(subs, parts)):
         sub_points = float(sub.get("points", 1) or 1) * factor
-        probe = _sub_probe(sub)
-        probe["subject"] = item.get("subject")
-        if sub.get("rel_tol"):
-            probe["rel_tol"] = sub["rel_tol"]
+        probe = _sub_probe(sub, parent_subject=item.get("subject"))
+        if idx == bind_dir_idx:
+            probe["require_direction"] = True
+            for df in ("expected_direction", "direction"):
+                if df not in probe and item.get(df):
+                    probe[df] = item[df]
+        if idx == bind_cond_idx:
+            probe["require_condition"] = True
         ok, err, err_type = _evaluate_single_detailed(probe, part)
+        sub_needs_review = err_type == "待阅卷"
+        if not sub_needs_review and ok and (
+            (ambiguous_dir and idx in num_indices) or (ambiguous_cond and idx in rxn_indices)
+        ):
+            ok = False
+            sub_needs_review = True
+            err = "总题干含方向或条件要求但未绑定到具体子空，请教师复核"
+            err_type = "待阅卷"
         s_score = sub_points if ok else 0.0
         earned += s_score
         if not ok:
             all_ok = False
             if err_type:
                 sub_err_types[err_type] += 1
+        expected_val = sub["answer"] if ("answer" in sub and sub["answer"] is not None) else sub.get("key", "")
         details.append(
             {
                 "label": sub.get("label", ""),
                 "prompt": sub.get("prompt", ""),
-                "status": "hit" if ok else "miss",
+                "status": "pending" if sub_needs_review else ("hit" if ok else "miss"),
                 "score": round(s_score, 2),
                 "max_score": round(sub_points, 2),
-                "expected": str(sub.get("answer", sub.get("key", ""))),
+                "expected": str(expected_val),
                 "answer": part,
                 "error": err or None,
                 "error_type": err_type,
+                "needs_review": sub_needs_review,
             }
         )
     earned = round(min(earned, target_total), 2)
     ratio = earned / target_total if target_total else 0.0
+    hit_count = sum(1 for d in details if d["status"] == "hit")
     miss_labels = [d["label"] or str(i + 1) for i, d in enumerate(details) if d["status"] == "miss"]
+    pending_labels = [d["label"] or str(i + 1) for i, d in enumerate(details) if d["status"] == "pending"]
     is_exp = item.get("kind") == "experiment" or item.get("question_kind") == "experiment"
     top_err_type = None
     if not all_ok:
         top_err_type = sub_err_types.most_common(1)[0][0] if sub_err_types else (
             "实验数据与误差分析偏差" if is_exp else "概念理解偏差"
         )
+    err_parts = []
+    if miss_labels:
+        err_parts.append(f"未得分：{'、'.join(miss_labels)}")
+    if pending_labels:
+        err_parts.append(f"待复核：{'、'.join(pending_labels)}")
     return {
         "correct": all_ok,
         "ratio": ratio,
         "score": earned,
-        "error": None if all_ok else f"答对 {n - len(miss_labels)}/{n} 空（未得分：{'、'.join(miss_labels)}）",
+        "error": None if all_ok else f"答对 {hit_count}/{n} 空（{'；'.join(err_parts)}）",
         "error_type": top_err_type,
         "needs_review": bool(sub_err_types.get("待阅卷")),
         "details": details,
@@ -980,14 +1083,20 @@ def _evaluate_single_detailed(item: dict, answer: str) -> tuple[bool, str | None
             if ok:
                 stem_str = str(item.get("stem") or "")
                 stu_dir = _extract_direction(a)
-                exp_dir = _extract_expected_direction(str(item.get("key") or ""), stem_str)
-                if exp_dir:
-                    if stu_dir and stu_dir != exp_dir:
-                        return False, f"方向错误（应为{exp_dir}，作答为{stu_dir}）", "符号错误"
-                    if stu_dir is None and ("方向" in stem_str):
-                        return False, f"缺少方向说明（应注明{exp_dir}）", "符号错误"
-                elif stu_dir and ("大小和方向" in stem_str or "及方向" in stem_str):
-                    return False, "题干考查矢量方向但未设结构化方向键，请教师复核", "待阅卷"
+                exp_dir = _extract_expected_direction(str(item.get("key") or ""), stem_str, item)
+                asks_dir = _stem_requires_direction(stem_str, item)
+                if asks_dir:
+                    if exp_dir:
+                        if stu_dir is None:
+                            return False, f"缺少方向说明（应注明{exp_dir}）", "符号错误"
+                        if stu_dir != exp_dir:
+                            return False, f"方向错误（应为{exp_dir}，作答为{stu_dir}）", "符号错误"
+                    else:
+                        if stu_dir is None:
+                            return False, "缺少方向说明（题干明确要求作答方向）", "符号错误"
+                        return False, "题干考查矢量方向但未设结构化方向键，请教师复核", "待阅卷"
+                elif exp_dir and stu_dir and stu_dir != exp_dir:
+                    return False, f"方向错误（应为{exp_dir}，作答为{stu_dir}）", "符号错误"
                 return True, None, None
             err_type, err_msg = diagnose_numeric_error(a, item["key"], item.get("unit", ""))
             return False, err_msg, err_type
@@ -1023,8 +1132,14 @@ def _evaluate_single_detailed(item: dict, answer: str) -> tuple[bool, str | None
             if k_cond and a_cond and a_cond != k_cond:
                 return False, f"反应条件或催化剂标注有误（应为 {k_cond}，作答为 {a_cond}）", "化学用语/配平错误"
             stem_str = str(item.get("stem") or "")
-            if k_cond and not a_cond and re.search(r"(?:标注|注明|写出).*条件", stem_str):
-                return False, f"漏标反应条件（应标注 {k_cond}）", "化学用语/配平错误"
+            req_cond = _stem_requires_reaction_condition(stem_str, item)
+            if req_cond:
+                if k_cond and not a_cond:
+                    return False, f"漏标反应条件或催化剂（应标注 {k_cond}）", "化学用语/配平错误"
+                if not k_cond:
+                    if not a_cond:
+                        return False, "漏标反应条件或催化剂（题干明确要求注明条件）", "化学用语/配平错误"
+                    return False, "题干要求核验反应条件但标准答案未设结构化条件，请教师复核", "待阅卷"
             return True, None, None
         return False, "等待老师按步骤评分", "待阅卷"
     except ValueError as exc:

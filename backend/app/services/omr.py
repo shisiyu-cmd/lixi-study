@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from app.services.diagrams import classify_figure_tier
 from app.services.grading import explanation
+from app.services.paper_scoring import aligned_rubric_for_display
 from app.services.typeset import build_word_docx, compile_exam_typst_pdf, section_notes
 
 W, H = 1240, 1754
@@ -355,6 +356,44 @@ def question_title(i, item, *, show_tier: bool = False):
     return f"{i}. {tier}{score}{item['stem']}{kind_tag}{unit}"
 
 
+_JM34_LEGACY_STEM_RE = re.compile(
+    r"一次函数\s*\$y=x\+b\$\s*与反比例函数\s*\$y=\\d?frac\{k\}\{x\}\$\s*的图像相交于点\s*"
+    r"\$A\((\d+),(\d+)\)\$\s*和第三象限的点\s*\$B\((-\d+),n\)\$"
+)
+_JM34_LEGACY_PROMPT_PLACEHOLDER = "$x>{x2}$"
+
+
+def _repair_legacy_jm34_item(item: dict) -> dict:
+    """Strictly repair persisted legacy JM-34 essay_1 prompt placeholder on a copy without mutating DB JSON."""
+    if item.get("code") != "JM-34" or item.get("choices"):
+        return item
+    if item.get("kind") != "manual" and item.get("question_kind") not in ("essay", "essay_multi_part"):
+        return item
+    subs = item.get("sub_questions")
+    if not isinstance(subs, list) or len(subs) != 3 or not isinstance(subs[2], dict):
+        return item
+    p3 = str(subs[2].get("prompt") or "")
+    if _JM34_LEGACY_PROMPT_PLACEHOLDER not in p3 or "结合图像直接写出不等式" not in p3:
+        return item
+    m = _JM34_LEGACY_STEM_RE.search(str(item.get("stem") or ""))
+    if not m:
+        return item
+    x1, y1, x2 = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    # Verify exact mathematical consistency of _jm34_essay_1: x1 > 0, x2 < 0, b = -(x1+x2) => y1 = x1 + b = -x2
+    if not (x1 > 0 and x2 < 0 and y1 == -x2):
+        return item
+    # If answer/solution already mentions an explicit bound "< x < 0", ensure it agrees with stem x2 (never guess on conflict)
+    for text_field in (subs[2].get("answer"), item.get("solution")):
+        if not text_field:
+            continue
+        am = re.search(r"(-\d+)\s*<\s*x\s*<\s*0", str(text_field))
+        if am and int(am.group(1)) != x2:
+            return item
+    new_subs = [dict(s) if isinstance(s, dict) else s for s in subs]
+    new_subs[2]["prompt"] = p3.replace(_JM34_LEGACY_PROMPT_PLACEHOLDER, f"$x>{x2}$", 1)
+    return {**item, "sub_questions": new_subs}
+
+
 def printable_item(item):
     """Repair old bank output for display without rewriting stored papers."""
     if item.get("code") == "SM-04":
@@ -363,6 +402,8 @@ def printable_item(item):
             a, b = match.groups()
             text = rf"若 $2^x = 2^{{{a}}} \times 2^{{{b}}}$，求 $x$"
             return {**item, "stem": text + stem[match.end():]}
+    if item.get("code") == "JM-34":
+        return _repair_legacy_jm34_item(item)
     if ("离心率" in item.get("stem", "") and
             (item.get("figure_caption") or "").startswith("图：椭圆定义与焦点弦模型示意图")):
         return {**item, "figure_caption": "图：椭圆与焦点示意图"}
@@ -429,7 +470,7 @@ def pdf(paper, sid, kind, layout="a4_single", spacing="writing"):
             lines.append({"choices": [f"{a}. {b}" for a, b in zip("ABCD", item["choices"])]})
         if is_key:
             lines.append({"text": "【参考答案与解析】" + explanation(item), "muted": True})
-            for s in item.get("rubric", []):
+            for s in aligned_rubric_for_display(item):
                 lines.append({"text": f"· 采分点：{s['name']}（{s['points']} 分）", "muted": True})
         elif not item.get("choices") and item.get("kind") == "manual":
             pts = int(item.get("points") or 10)

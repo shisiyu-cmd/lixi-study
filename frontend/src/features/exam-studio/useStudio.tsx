@@ -614,16 +614,20 @@ export function useStudio({
       )
     }
     const qs = new URLSearchParams()
-    if (layout && ['student', 'key', 'word', 'answers', 'sheet', 'zip'].includes(kind)) qs.set('layout', layout)
-    if (spacing && ['student', 'key', 'word', 'answers', 'sheet', 'zip'].includes(kind)) qs.set('spacing', spacing)
+    if (layout && ['student', 'key', 'word', 'answers', 'sheet', 'zip', 'zip_student'].includes(kind)) qs.set('layout', layout)
+    if (spacing && ['student', 'key', 'word', 'answers', 'sheet', 'zip', 'zip_student'].includes(kind)) qs.set('spacing', spacing)
     if (expectedRevision && ['student', 'key', 'sheet'].includes(kind)) qs.set('expected_revision', expectedRevision)
     const suffix = qs.toString() ? '?' + qs.toString() : ''
-    const ext = kind === 'zip' ? '.zip' : ['word', 'answers'].includes(kind) ? '.docx' : '.pdf'
+    const ext = kind === 'zip' || kind === 'zip_student' ? '.zip' : ['word', 'answers'].includes(kind) ? '.docx' : '.pdf'
+    const labelKind = kind === 'zip_student' ? '学生打印包' : kind
     return download(
       paperPath(p) + '/pdf/' + kind + suffix,
-      p.title + '-' + p.id + '-' + kind + (layout ? '-' + layout : '') + (spacing ? '-' + spacing : '') + ext,
+      p.title + '-' + p.id + '-' + labelKind + (layout ? '-' + layout : '') + (spacing ? '-' + spacing : '') + ext,
       meta,
-    ).catch((e) => notify(e.message))
+    ).catch((e) => {
+      notify(e.message)
+      throw e
+    })
   }
 
   async function editPaper(

@@ -21,6 +21,7 @@ _pdfium_lock = Lock()  # PDFium calls on different documents also need serializa
 def document(paper, sid: str, kind: PreviewKind, layout: Layout, spacing: SpacingMode = "writing"):
     sp = normalize_spacing(spacing)
     data = [
+        "render_v2",
         type(paper).__name__,
         paper.exam.tenant_id,
         paper.exam.created_by,
@@ -43,11 +44,14 @@ def document(paper, sid: str, kind: PreviewKind, layout: Layout, spacing: Spacin
         if key in _pdfs:
             _pdfs.move_to_end(key)
             return key.hex()[:12], _pdfs[key]
-    pdf = (
-        omr.sheet_pdf(paper, sid, layout, spacing=sp)
-        if kind == "sheet"
-        else omr.pdf(paper, sid, kind, layout=layout, spacing=sp)
-    )
+    try:
+        pdf = (
+            omr.sheet_pdf(paper, sid, layout, spacing=sp)
+            if kind == "sheet"
+            else omr.pdf(paper, sid, kind, layout=layout, spacing=sp)
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     with _cache_lock:
         pdf = _pdfs.setdefault(key, pdf)
         if len(_pdfs) > 24:

@@ -20,27 +20,33 @@ SRC = Path(__file__).resolve().parent
 ROOT = SRC.parent
 OUT = ROOT / "output" / "desktop"
 PRODUCT_NAME = "理析学情"
-PRODUCT_VERSION = "1.2.3"
+PRODUCT_VERSION = "1.2.4"
 SCHEMA_VERSION = 8
 VERSION = "1.0.4402.50"
 SHA256 = "ce932a5fc2e49a050839434eec3d31f8ff0b7cb8e2ffcc79cb541b256f4b1f2b"
 CSC = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
 
 
-def icon(path):
-    # Same open book and teal as frontend/index.html, with a trajectory above it.
-    art = Image.new("RGBA", (512, 512))
-    draw = ImageDraw.Draw(art)
-    draw.rounded_rectangle((4, 4, 507, 507), 112, fill="#087c6b")
-    draw.polygon([(80, 165), (240, 210), (240, 419), (80, 374)], fill="#ffffff")
-    draw.polygon([(432, 165), (272, 210), (272, 419), (432, 374)], fill="#acfae3")
-    draw.line(
-        [(116 + x, 154 - 62 * (1 - (x / 140 - 1) ** 2)) for x in range(281)],
-        fill="#acfae3",
-        width=14,
-    )
-    draw.ellipse((233, 69, 279, 115), fill="#ffffff")
-    art.save(path, sizes=[(n, n) for n in [16, 20, 24, 32, 40, 48, 64, 128, 256]])
+def icon(path, png_path=None):
+    # Render at 4x supersampling (1024x1024) and downsample every ICO frame with LANCZOS
+    # so desktop shortcuts, taskbar, titlebar, and splash icons stay razor-sharp at 100%-200% DPI.
+    s = 1024
+    hi = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(hi)
+    draw.rounded_rectangle((8, 8, s - 9, s - 9), 224, fill="#087c6b")
+    draw.rounded_rectangle((20, 20, s - 21, s - 21), 212, outline="#149684", width=10)
+    draw.polygon([(160, 330), (480, 420), (480, 838), (160, 748)], fill="#ffffff")
+    draw.polygon([(864, 330), (544, 420), (544, 838), (864, 748)], fill="#b2f7e4")
+    pts = [(232 + x, 308 - int(round(124 * (1 - (x / 280.0 - 1) ** 2)))) for x in range(0, 561, 4)]
+    draw.line(pts, fill="#b2f7e4", width=30, joint="curve")
+    draw.ellipse((466, 138, 558, 230), fill="#ffffff")
+
+    frames = []
+    for dim in (256, 128, 64, 48, 40, 32, 24, 20, 16):
+        frames.append(hi.resize((dim, dim), Image.Resampling.LANCZOS))
+    frames[0].save(path, format="ICO", append_images=frames[1:])
+    if png_path is not None:
+        frames[0].save(png_path, format="PNG", optimize=True)
 
 
 def webview(folder):
@@ -188,7 +194,7 @@ def generate_build_info(folder: Path) -> dict:
 
 def compile_shell(folder, build_info: dict):
     webview(folder)
-    icon(OUT / "app.ico")
+    icon(OUT / "app.ico", png_path=folder / "app-icon.png")
     meta_cs = OUT / "BuildMetadata.generated.cs"
     ver = build_info.get("product_version", PRODUCT_VERSION)
     asm_ver = ver + ".0" if ver.count(".") == 2 else ver

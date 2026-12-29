@@ -248,7 +248,7 @@ export function SettingsMenu({
         <div
           role="menu"
           aria-label="工作台设置与快捷命令"
-          className="motion-enter absolute right-0 mt-2 w-80 max-w-[calc(100vw-24px)] rounded-2xl border border-slate-200/90 bg-white/[0.98] backdrop-blur-2xl shadow-[0_18px_42px_-12px_rgba(15,23,42,0.22)] p-2 z-50 space-y-1.5"
+          className="motion-enter absolute right-0 mt-1.5 w-80 max-w-[calc(100vw-24px)] rounded-xl border border-[#cbd5e1] bg-white shadow-[0_14px_34px_-10px_rgba(15,23,42,0.18)] p-1.5 z-50 space-y-1 select-none"
         >
           {groups.map((group, gi) => (
             <div key={group.title} className={gi > 0 ? 'pt-1.5 border-t border-slate-100' : ''}>

@@ -1,4 +1,4 @@
-import { BookMarked, BookOpen, ChevronDown, ChevronRight } from 'lucide-react'
+import { BookMarked, BookOpen, ChevronDown, ChevronRight, PanelLeftClose } from 'lucide-react'
 import { Pressable, TierBadge } from '../../components/ui'
 import type { LibraryModel } from './useKnowledgeLibrary'
 
@@ -15,6 +15,7 @@ export function LibraryDirectory({
   toggleBook,
   toggleChapter,
   sm,
+  onCollapse,
 }: Pick<
   LibraryModel,
   | 'stage'
@@ -29,18 +30,32 @@ export function LibraryDirectory({
   | 'toggleBook'
   | 'toggleChapter'
   | 'sm'
->) {
+> & { onCollapse?: () => void }) {
   return (
-    <div className="lg:col-span-4 bg-white border border-slate-200/90 rounded-2xl overflow-hidden shadow-2xs">
-      <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2 text-xs">
-        <span className="font-semibold text-slate-800 inline-flex items-center gap-1.5">
-          <BookOpen className="w-3.5 h-3.5 text-teal-700" />
-          {stage === 'senior' ? '高中' : '初中'}
-          {sm.label} · 四级教材目录
+    <div className="lg:col-span-4 bg-white border border-[#d5dfe9] rounded-xl overflow-hidden">
+      <div className="px-3.5 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2 text-xs select-none">
+        <span className="font-semibold text-slate-800 inline-flex items-center gap-1.5 min-w-0 truncate">
+          <BookOpen className="w-4 h-4 text-teal-700 shrink-0" strokeWidth={1.8} />
+          <span className="truncate">
+            {stage === 'senior' ? '高中' : '初中'}
+            {sm.label} · 教材目录
+          </span>
+          <span className="text-slate-400 tabular-nums shrink-0 font-normal">({filteredData.length})</span>
         </span>
-        <span className="text-slate-400 tabular-nums shrink-0">册/章/节 · {filteredData.length} 点</span>
+        {onCollapse && (
+          <button
+            type="button"
+            onClick={onCollapse}
+            aria-label="收起教材目录栏"
+            title="收起左侧教材目录栏，全宽阅读精讲卡"
+            className="inline-flex items-center gap-1 h-6 px-2 rounded-md text-xs font-medium text-slate-500 hover:text-teal-900 hover:bg-teal-50 border border-transparent hover:border-teal-200 transition-colors shrink-0"
+          >
+            <PanelLeftClose className="w-4 h-4" strokeWidth={1.85} />
+            <span>收起</span>
+          </button>
+        )}
       </div>
-      <div className="max-h-[700px] overflow-y-auto divide-y divide-slate-100">
+      <div className="max-h-[calc(100dvh-290px)] overflow-y-auto workbench-scroll divide-y divide-slate-100">
         {textbookTree.length === 0 && (
           <div className="p-8 text-center text-xs text-slate-400">当前筛选条件下无匹配知识点</div>
         )}

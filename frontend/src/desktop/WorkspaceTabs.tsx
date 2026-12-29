@@ -43,7 +43,7 @@ export function WorkspaceTabs({
       <div
         role="tablist"
         aria-label="打开的工作文档"
-        className="no-print hidden md:flex items-center gap-1.5 px-4 sm:px-6 py-1.5 bg-white/65 backdrop-blur-md border-b border-slate-200/70 overflow-x-auto"
+        className="no-print hidden md:flex items-center gap-1 px-3 h-9 shrink-0 bg-[#edf1f6] border-b border-[#d8e1eb] overflow-x-auto select-none workbench-scroll"
       >
         {tabs.map((tab) => {
           const active = tab.key === activeKey
@@ -53,16 +53,16 @@ export function WorkspaceTabs({
               key={tab.key}
               role="tab"
               aria-selected={active}
-              className={`group inline-flex items-center gap-1.5 max-w-[230px] pl-3 pr-1.5 py-1 rounded-full text-xs border transition-all cursor-pointer select-none ${
+              className={`group inline-flex items-center gap-1.5 max-w-[230px] pl-2.5 pr-1.5 h-7 rounded-md text-xs border transition-colors cursor-pointer select-none ${
                 active
-                  ? 'bg-white border-teal-500/40 text-teal-950 font-semibold shadow-2xs'
-                  : 'bg-white/55 border-slate-200/75 text-slate-600 hover:bg-white hover:text-slate-900'
+                  ? 'bg-white border-[#c4d2e0] text-teal-950 font-semibold shadow-2xs'
+                  : 'bg-transparent border-transparent text-slate-600 hover:bg-white/75 hover:border-[#d8e1eb] hover:text-slate-900'
               }`}
               onClick={() => onActivate(tab)}
             >
-              <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-teal-700' : 'text-slate-400'}`} />
+              <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-teal-700' : 'text-slate-500'}`} strokeWidth={1.8} />
               <span className="truncate">{tab.title}</span>
-              <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-slate-100 text-slate-500 shrink-0">
+              <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-100 text-slate-500 shrink-0">
                 {kindBadge(tab.kind)}
               </span>
               {tab.dirty && (
@@ -75,9 +75,9 @@ export function WorkspaceTabs({
                   e.stopPropagation()
                   onClose(tab)
                 }}
-                className="p-0.5 rounded-full text-slate-400 hover:text-slate-800 hover:bg-slate-200/70 transition-colors shrink-0"
+                className="p-0.5 rounded text-slate-400 hover:text-slate-800 hover:bg-slate-200/80 transition-colors shrink-0"
               >
-                <X className="w-3 h-3" />
+                <X className="w-3.5 h-3.5" />
               </button>
             </div>
           )
@@ -88,18 +88,18 @@ export function WorkspaceTabs({
             type="button"
             onClick={onNewPaper}
             title="新建仅出卷草稿 (Ctrl+N)"
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium text-slate-600 hover:text-teal-900 hover:bg-white/90 border border-transparent hover:border-slate-200/80 transition-colors"
+            className="inline-flex items-center gap-1 px-2 h-7 rounded-md text-xs font-medium text-slate-600 hover:text-teal-900 hover:bg-white border border-transparent hover:border-[#d0dae5] transition-colors"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-4 h-4" strokeWidth={1.8} />
             新建试卷
           </button>
           <button
             type="button"
             onClick={onOpenRecent}
             title="打开最近文档与可恢复记录 (Ctrl+O)"
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium text-slate-600 hover:text-teal-900 hover:bg-white/90 border border-transparent hover:border-slate-200/80 transition-colors"
+            className="inline-flex items-center gap-1 px-2 h-7 rounded-md text-xs font-medium text-slate-600 hover:text-teal-900 hover:bg-white border border-transparent hover:border-[#d0dae5] transition-colors"
           >
-            <FolderClock className="w-3.5 h-3.5" />
+            <FolderClock className="w-4 h-4" strokeWidth={1.8} />
             最近文档
           </button>
         </div>

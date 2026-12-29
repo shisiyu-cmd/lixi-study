@@ -62,13 +62,13 @@ export function DraftDispatch({ paper, students, classes, disabled, onDelete }: 
   }
 
   return (
-    <section aria-label="派发已保存的试卷" className="rounded-xl border border-teal-200 bg-teal-50/60 px-4 py-3 space-y-2">
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="grow text-sm font-medium text-teal-950">
-          第 {paper.revision} 版 · {paper.total} 分
-          <p className="text-xs font-normal mt-1 text-teal-800">
-            {pending ? '还有 ' + pending + ' 题待核准' : '保留题目、顺序和分值。派发后修改草稿不影响学生卷。'}
-          </p>
+    <section aria-label="派发已保存的试卷" className="rounded-lg border border-teal-200 bg-teal-50/60 px-3.5 py-2 space-y-1.5">
+      <div className="flex flex-wrap items-center gap-2.5">
+        <div className="grow text-xs font-medium text-teal-950">
+          <span className="font-semibold">第 {paper.revision} 版 · {paper.total} 分</span>
+          <span className="font-normal ml-2 text-teal-800">
+            {pending ? '还有 ' + pending + ' 题待核准' : '保留题目、顺序和分值，派发后修改草稿不影响学生卷。'}
+          </span>
         </div>
         <div className="min-w-0 w-full sm:w-52">
           <Select aria-label="派发对象" value={target} disabled={sending || deleting || !choices.length}

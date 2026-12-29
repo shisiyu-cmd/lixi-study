@@ -106,24 +106,24 @@ export function GlobalAgentBar({ onOpenSettings }: { onOpenSettings: () => void 
             ? `已启用双路分流：识图走 ${cfg.vision_agent_name}，推理走 ${cfg.reasoning_agent_name}（点击查看任务队列）`
             : '查看或切换当前全局 AI Agent 与跨模块任务队列'
         }
-        className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full text-xs font-medium border transition-colors shrink-0 ${
+        className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-xs font-medium border transition-colors shrink-0 select-none ${
           activeJobs.length > 0
-            ? 'bg-teal-600 text-white border-teal-700 shadow-xs'
+            ? 'bg-teal-700 text-white border-teal-800'
             : cfg.global_routing_active
-              ? 'bg-teal-50/90 text-teal-900 border-teal-200 hover:bg-teal-100/80'
-              : 'bg-white/85 text-slate-700 border-slate-200 hover:border-teal-300'
+              ? 'bg-teal-50 text-teal-900 border-teal-200 hover:bg-teal-100/80'
+              : 'bg-white text-slate-700 border-[#cbd5e1] hover:border-teal-400'
         }`}
       >
-        <Bot className="w-3.5 h-3.5 shrink-0" />
+        <Bot className="w-4 h-4 shrink-0" strokeWidth={1.8} />
         <span className={`hidden sm:inline truncate ${hasSplit ? 'max-w-[280px]' : 'max-w-[130px]'}`}>
           {isApiFirst ? 'API 优先' : hasSplit ? `识图 ${visShort} · 推理 ${reaShort}` : shortAgent}
         </span>
         {activeJobs.length > 0 && (
-          <span className="inline-flex items-center justify-center min-w-4 h-4 px-1 rounded-full bg-white text-teal-800 text-[10px] font-bold tabular-nums">
+          <span className="inline-flex items-center justify-center min-w-4 h-4 px-1 rounded bg-white text-teal-800 text-[10px] font-bold tabular-nums">
             {activeJobs.length}
           </span>
         )}
-        <ChevronDown className="w-3 h-3 opacity-60 shrink-0 hidden sm:block" />
+        <ChevronDown className="w-3.5 h-3.5 opacity-60 shrink-0 hidden sm:block" strokeWidth={1.8} />
       </button>
 
       <Modal open={open} title="全局 AI Agent 路由与协作队列" width="max-w-xl" onClose={() => setOpen(false)}>

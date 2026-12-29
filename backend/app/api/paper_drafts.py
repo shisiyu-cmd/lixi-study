@@ -373,10 +373,11 @@ def preview_page(
 
 @router.get("/{pid}/pdf/{kind}")
 def export(
-    kind: Literal["student", "key", "sheet", "zip", "word", "answers"],
+    kind: Literal["student", "key", "sheet", "zip", "zip_student", "word", "answers"],
     layout: Layout | None = None,
     spacing: SpacingMode = "writing",
     expected_revision: str | None = None,
+    student_only: bool = False,
     draft=Depends(draft_by_id),
 ):
     sid = "________"
@@ -390,12 +391,17 @@ def export(
             omr.word(draft, sid, kind == "answers", layout=layout or "a4_double", spacing=spacing),
             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         )
-    if kind == "zip":
+    if kind in ("zip", "zip_student"):
+        only_student = student_only or kind == "zip_student"
         buf = BytesIO()
         with ZipFile(buf, "w", ZIP_DEFLATED) as archive:
-            # Older clients expect two entries when they omit the layout.
-            for part in (("student", "key", "sheet") if layout else ("student", "key")):
+            if only_student:
+                parts = ("student", "sheet")
+            else:
+                # Older clients expect two entries when they omit the layout.
+                parts = ("student", "key", "sheet") if layout else ("student", "key")
+            for part in parts:
                 _, data = preview_render.document(draft, sid, part, layout or "a4_single", spacing=spacing)
-                suffix = "-" + layout if part == "sheet" else ""
+                suffix = "-" + (layout or "a4_single") if part == "sheet" else ""
                 archive.writestr(f"draft-{draft.id}-{part}{suffix}.pdf", data)
         return Response(buf.getvalue(), media_type="application/zip")

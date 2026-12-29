@@ -58,22 +58,35 @@ internal sealed class StudyWindow : Form
 
         closeCoordinator = new CloseCoordinator(this, SendCloseRequest, FinalizeCleanClose);
 
-        // Airy cool slate splash matching the React liquid-glass workspace.
-        BackColor = Color.FromArgb(244, 247, 250);
-        splash.BackColor = Color.FromArgb(244, 247, 250);
+        // Crisp workbench splash matching the desktop titlebar (#F6F8FA) and using true 256px PNG icon.
+        BackColor = Color.FromArgb(246, 248, 250);
+        splash.BackColor = Color.FromArgb(246, 248, 250);
         var content = new TableLayoutPanel
         {
             Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, ForeColor = Color.FromArgb(15, 23, 42),
-            BackColor = Color.FromArgb(244, 247, 250)
+            BackColor = Color.FromArgb(246, 248, 250)
         };
         content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         content.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
         foreach (int h in new[] { 84, 50, 44, 56 }) content.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
         content.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        Image splashIcon = null;
+        try
+        {
+            var pngPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "app-icon.png");
+            if (File.Exists(pngPath))
+            {
+                using (var raw = Image.FromFile(pngPath))
+                    splashIcon = new Bitmap(raw);
+            }
+        }
+        catch { }
+        if (splashIcon == null && Icon != null)
+            splashIcon = new Icon(Icon, 64, 64).ToBitmap();
         content.Controls.Add(new PictureBox
         {
-            Anchor = AnchorStyles.None, Size = new Size(68, 68), SizeMode = PictureBoxSizeMode.Zoom,
-            Image = new Icon(Icon, 64, 64).ToBitmap()
+            Anchor = AnchorStyles.None, Size = new Size(64, 64), SizeMode = PictureBoxSizeMode.Zoom,
+            Image = splashIcon
         }, 0, 1);
         content.Controls.Add(new Label
         {
@@ -135,10 +148,10 @@ internal sealed class StudyWindow : Form
     {
         try
         {
-            // COLORREF is 0x00BBGGRR. Match cool alabaster header (#F4F7FA), slate ink (#0F172A), hairline border (#DCE4EE).
-            int captionColor = 0x00FAF7F4;
+            // COLORREF is 0x00BBGGRR. Match crisp workbench header (#F6F8FA), slate ink (#0F172A), hairline border (#D8E0EA).
+            int captionColor = 0x00FAF8F6;
             int textColor = 0x002A170F;
-            int borderColor = 0x00EEE4DC;
+            int borderColor = 0x00EAE0D8;
             DwmSetWindowAttribute(Handle, DWMWA_CAPTION_COLOR, ref captionColor, sizeof(int));
             DwmSetWindowAttribute(Handle, DWMWA_TEXT_COLOR, ref textColor, sizeof(int));
             DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref borderColor, sizeof(int));
@@ -210,6 +223,10 @@ internal sealed class StudyWindow : Form
             core.Settings.AreHostObjectsAllowed = false;
             core.Settings.IsWebMessageEnabled = true;
             core.Settings.AreBrowserAcceleratorKeysEnabled = false;
+            core.Settings.AreDefaultContextMenusEnabled = false;
+            core.Settings.IsZoomControlEnabled = false;
+            core.Settings.IsPinchZoomEnabled = false;
+            core.Settings.IsSwipeNavigationEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.IsPasswordAutosaveEnabled = false;
             core.Settings.IsGeneralAutofillEnabled = false;

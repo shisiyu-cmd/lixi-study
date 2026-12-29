@@ -20,6 +20,7 @@ interface Props {
   externalOpen?: boolean
   onExternalOpenChange?: (open: boolean) => void
   onDownload: (kind: string, layout?: Layout, expectedRevision?: string, spacing?: SpacingMode) => Promise<void>
+  onJumpToQuestion?: (index: number) => void
 }
 
 export function ExportMenu({
@@ -30,6 +31,7 @@ export function ExportMenu({
   externalOpen,
   onExternalOpenChange,
   onDownload,
+  onJumpToQuestion,
   omr,
 }: Props) {
   const [localOpen, setLocalOpen] = useState(false)
@@ -44,6 +46,7 @@ export function ExportMenu({
     student?: PreflightMeta
     sheet?: PreflightMeta
     key?: PreflightMeta
+    error?: string
   }>({})
 
   const name = layouts.find((l) => l.value === activeLayout)?.label
@@ -63,10 +66,19 @@ export function ExportMenu({
     ])
       .then(([s, sh, k]) => {
         if (!alive) return
+        const firstErr =
+          s.status === 'rejected'
+            ? (s.reason instanceof Error ? s.reason.message : String(s.reason))
+            : k.status === 'rejected'
+              ? (k.reason instanceof Error ? k.reason.message : String(k.reason))
+              : sh.status === 'rejected'
+                ? (sh.reason instanceof Error ? sh.reason.message : String(sh.reason))
+                : undefined
         setPreflight({
           student: s.status === 'fulfilled' ? s.value : undefined,
           sheet: sh.status === 'fulfilled' ? sh.value : undefined,
           key: k.status === 'fulfilled' ? k.value : undefined,
+          error: firstErr,
         })
       })
       .finally(() => {
@@ -154,6 +166,32 @@ export function ExportMenu({
                 </div>
               </div>
             )}
+            {preflight.error && (() => {
+              const qMatch = preflight.error.match(/第\s*(\d+)\s*题/)
+              const badQ = qMatch ? Number(qMatch[1]) : null
+              const canJump = Boolean(onJumpToQuestion && badQ && paper && badQ >= 1 && badQ <= paper.items.length)
+              return (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <span>排版检查提示：{preflight.error}</span>
+                  {canJump && badQ != null && (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      type="button"
+                      onClick={() => {
+                        setOpen(false)
+                        onJumpToQuestion?.(badQ - 1)
+                      }}
+                    >
+                      定位到第 {badQ} 题
+                    </Button>
+                  )}
+                </div>
+              )
+            })()}
             <div className="flex items-center gap-1.5 text-[11px] text-teal-800">
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
               <span>
@@ -174,13 +212,17 @@ export function ExportMenu({
             配套答题卡 PDF（{spec.name}）
           </Button>
           <Button onClick={() => save('key', activeLayout)}>教师解析 PDF（含答案）</Button>
-          <Button onClick={() => save('zip', activeLayout)}>
+          <Button onClick={() => save('zip_student', activeLayout)}>
             <Archive size={15} />
-            打包整套 ZIP（含解析）
+            {paper && paper.mode !== 'draft' ? '全班学生打印包 ZIP（无答案）' : '学生打印包 ZIP（无答案）'}
+          </Button>
+          <Button className="sm:col-span-2" onClick={() => save('zip', activeLayout)}>
+            <Archive size={15} />
+            打包完整资料 ZIP（含学生卷 + 教师解析 + 答题卡）
           </Button>
         </div>
         <p className="mt-2 text-xs text-slate-500">
-          整套 ZIP 包含学生卷、教师解析及配套答题卡，请勿直接发送给学生。已派发的试卷按整场考试打包。
+          「学生打印包 ZIP」按姓名与学号打包学生卷和答题卡且不含答案，可直接发打印室；「完整资料 ZIP」含教师解析，请勿直接发送学生。
         </p>
         {omr && (
           <Button className="mt-3" size="sm" onClick={() => save('card')}>

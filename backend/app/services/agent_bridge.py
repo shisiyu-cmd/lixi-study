@@ -604,16 +604,22 @@ def serialize_token(row: AgentToken) -> dict[str, Any]:
 
 
 def _sanitize_job_payload_for_external(raw_payload: dict[str, Any] | None, job_type: str) -> dict[str, Any]:
-    """Strip host absolute paths from serialized job payloads; Agents should fetch images via lixi_get_job_image."""
+    """Strip host absolute/upload paths and internal worker counters from serialized payloads & prompts."""
     p = dict(raw_payload or {})
     local_list = p.pop("local_image_paths", None)
     local_one = p.pop("local_image_path", None)
+    raw_imgs = p.pop("raw_images", None)
+    step_url = p.pop("step_image_url", None)
+    p.pop("_retry_count", None)
     if job_type in ("grade_submission", "step_check"):
-        raw_imgs = p.get("raw_images") or []
         if job_type == "grade_submission":
-            img_count = len(raw_imgs) if raw_imgs else (len(local_list) if isinstance(local_list, list) else 0)
+            img_count = (
+                len(raw_imgs)
+                if isinstance(raw_imgs, list) and raw_imgs
+                else (len(local_list) if isinstance(local_list, list) else 0)
+            )
         else:
-            img_count = 1 if (p.get("step_image_url") or local_one) else 0
+            img_count = 1 if (step_url or local_one) else 0
         p["image_count"] = img_count
         p["image_indices"] = list(range(img_count))
         p["image_access_tool"] = "lixi_get_job_image"
@@ -621,6 +627,7 @@ def _sanitize_job_payload_for_external(raw_payload: dict[str, Any] | None, job_t
 
 
 def serialize_job(row: AgentJob) -> dict[str, Any]:
+    raw_payload = row.payload or {}
     return {
         "id": row.id,
         "tenant_id": row.tenant_id,
@@ -630,11 +637,12 @@ def serialize_job(row: AgentJob) -> dict[str, Any]:
         "target_agent_name": "任意已接入 Agent" if row.target_agent in ("", "any") else AGENT_NAMES.get(row.target_agent, row.target_agent),
         "status": row.status,
         "claimed_by_agent": row.claimed_by_agent or None,
+        "retry_count": int(raw_payload.get("_retry_count") or 0),
         "resource_kind": row.resource_kind,
         "resource_id": row.resource_id,
         "slot_index": row.slot_index,
         "expected_revision": row.expected_revision,
-        "payload": _sanitize_job_payload_for_external(row.payload, row.job_type),
+        "payload": _sanitize_job_payload_for_external(raw_payload, row.job_type),
         "result": row.result,
         "validation_error": row.validation_error or "",
         "created_at": row.created_at.isoformat() if row.created_at else None,
@@ -960,6 +968,46 @@ def check_variant_target(job: AgentJob, doc: Paper | PaperDraft) -> int:
     return idx
 
 
+def reclaim_expired_agent_jobs(
+    db: Session,
+    tenant_id: int,
+    *,
+    lease_minutes: int = 30,
+) -> int:
+    """Automatically return claimed jobs whose lease exceeded ``lease_minutes`` back to pending."""
+    now = utcnow()
+    lease_cutoff = now - timedelta(minutes=lease_minutes)
+    dialect_name = getattr(getattr(db.get_bind(), "dialect", None), "name", "") or ""
+    if dialect_name == "sqlite":
+        now_cmp = now.replace(tzinfo=None)
+        lease_cmp = lease_cutoff.replace(tzinfo=None)
+    else:
+        now_cmp = now
+        lease_cmp = lease_cutoff
+    stmt = (
+        update(AgentJob)
+        .where(
+            AgentJob.tenant_id == tenant_id,
+            AgentJob.status == "claimed",
+            AgentJob.updated_at < lease_cmp,
+        )
+        .values(
+            status="pending",
+            claimed_by_token_id=None,
+            claimed_by_agent="",
+            validation_error=f"上次认领超过 {lease_minutes} 分钟未回传，已自动回收等待重试",
+            updated_at=now_cmp,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    res = db.execute(stmt)
+    reclaimed = int(res.rowcount or 0)
+    if reclaimed > 0:
+        db.commit()
+        notify_agent_jobs_changed(tenant_id)
+    return reclaimed
+
+
 def list_visible_jobs(
     db: Session,
     tenant: Tenant,
@@ -974,7 +1022,9 @@ def list_visible_jobs(
     resource_id: int | None = None,
     approvals_only: bool = False,
 ) -> list[AgentJob]:
-    """Filter strictly by RBAC/target_agent/subject BEFORE applying limit."""
+    """Filter strictly by RBAC/target_agent/subject BEFORE applying limit (reclaiming expired leases first)."""
+    if statuses is None or "pending" in statuses or "claimed" in statuses:
+        reclaim_expired_agent_jobs(db, tenant.id)
     q = db.query(AgentJob).filter(AgentJob.tenant_id == tenant.id)
     if statuses:
         q = q.filter(AgentJob.status.in_(statuses))
@@ -1069,6 +1119,126 @@ def claim_agent_job(
         raise HTTPException(409, f"任务当前状态为 {fresh.status if fresh else 'unknown'}，无法认领")
     db.commit()
     db.expire(job)
+    db.refresh(job)
+    notify_agent_jobs_changed(tenant.id)
+    return job
+
+
+def release_agent_job(
+    db: Session,
+    job_id: int,
+    *,
+    tenant: Tenant,
+    member: TenantMembership,
+    token_row: AgentToken | None,
+    reason: str = "",
+    retryable: bool = True,
+    max_retries: int = 3,
+) -> AgentJob:
+    """Atomically release a claimed job after handler failure or deterministic rejection.
+
+    - Strictly requires ``status == "claimed"`` and matching claim ownership (conditional UPDATE),
+      preventing duplicate releases from inflating ``_retry_count`` or overwriting completed work.
+    - Token callers may ONLY release jobs currently claimed by that exact token.
+    - Commits before notifying SSE subscribers.
+    """
+    from app.services.runtime_logs import redact_sensitive_text
+
+    job = assert_job_access(db, db.get(AgentJob, job_id), tenant, member, token_row, write=True)
+    if job.status != "claimed":
+        raise HTTPException(409, f"任务当前状态为 {job.status}，仅已认领（claimed）的任务可释放")
+    if token_row is not None and job.claimed_by_token_id != token_row.id:
+        raise HTTPException(409, "该任务已由其他 Agent 认领，禁止越权释放")
+
+    clean_reason = redact_sensitive_text(str(reason or "外部处理器执行失败")).strip()[:400]
+    payload = dict(job.payload or {})
+    retries = int(payload.get("_retry_count") or 0)
+    limit = max(1, int(max_retries))
+    if retryable and retries < limit:
+        payload["_retry_count"] = retries + 1
+        next_status = "pending"
+        next_claimed_agent = ""
+        next_error = f"第 {retries + 1} 次尝试失败（已重新入队等待重试）：{clean_reason}"[:400]
+    else:
+        payload["_retry_count"] = retries + 1 if retryable else retries
+        next_status = "rejected"
+        next_claimed_agent = job.claimed_by_agent or ""
+        next_error = (
+            f"已达最大重试次数（{limit} 次），已暂停待人工处理：{clean_reason}"
+            if retryable
+            else f"回传结果被校验拒绝（待人工处理或重试）：{clean_reason}"
+        )[:400]
+
+    now = utcnow()
+    dialect_name = getattr(getattr(db.get_bind(), "dialect", None), "name", "") or ""
+    now_cmp = now.replace(tzinfo=None) if dialect_name == "sqlite" else now
+    where_conds = [
+        AgentJob.id == job.id,
+        AgentJob.tenant_id == tenant.id,
+        AgentJob.status == "claimed",
+    ]
+    if token_row is not None:
+        where_conds.append(AgentJob.claimed_by_token_id == token_row.id)
+    stmt = (
+        update(AgentJob)
+        .where(*where_conds)
+        .values(
+            status=next_status,
+            claimed_by_token_id=None,
+            claimed_by_agent=next_claimed_agent,
+            payload=payload,
+            validation_error=next_error,
+            updated_at=now_cmp,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    res = db.execute(stmt)
+    if res.rowcount == 0:
+        db.rollback()
+        fresh = db.get(AgentJob, job_id)
+        if fresh and fresh.status == "claimed":
+            raise HTTPException(409, "该任务已由其他 Agent 认领，禁止越权释放")
+        raise HTTPException(409, f"任务当前状态为 {fresh.status if fresh else 'unknown'}，不可重复释放")
+
+    if next_status == "rejected" and job.job_type == "grade_submission" and job.resource_id is not None:
+        sub = db.get(ExamSubmission, job.resource_id)
+        if sub and sub.tenant_id == tenant.id and sub.status == "pending_agent":
+            sub.ai_summary = f"外部 Agent 批改未完成：{clean_reason}（可在 Agent 协作中心查看原因并重试）"[:400]
+    db.commit()
+    db.expire(job)
+    db.refresh(job)
+    notify_agent_jobs_changed(tenant.id)
+    return job
+
+
+def retry_agent_job(
+    db: Session,
+    job_id: int,
+    *,
+    tenant: Tenant,
+    member: TenantMembership,
+) -> AgentJob:
+    """Teacher-only manual retry: move a rejected/cancelled/stalled job cleanly back to pending."""
+    job = assert_job_access(db, db.get(AgentJob, job_id), tenant, member, None, write=True)
+    if job.status == "completed":
+        raise HTTPException(409, "已完成任务不可重置")
+    if job.job_type == "grade_submission" and job.resource_id is not None:
+        sub = db.get(ExamSubmission, job.resource_id)
+        if sub and sub.tenant_id == tenant.id:
+            if sub.status == "confirmed":
+                raise HTTPException(409, "对应答卷已由教师确认，禁止重试覆盖")
+            if sub.status == "cancelled_agent":
+                sub.status = "pending_agent"
+                sub.ai_summary = "教师已重新发起外部 Agent 批改，等待接单。"
+    payload = dict(job.payload or {})
+    payload["_retry_count"] = 0
+    job.payload = payload
+    job.status = "pending"
+    job.claimed_by_token_id = None
+    job.claimed_by_agent = ""
+    job.validation_error = ""
+    job.updated_at = utcnow()
+    db.commit()
     db.refresh(job)
     notify_agent_jobs_changed(tenant.id)
     return job
@@ -1289,17 +1459,19 @@ def build_agent_setup_snippets(base_url: str, token_placeholder: str = "<你的_
     }
 
 
-def build_agent_prompt_for_job(job: AgentJob) -> str:
-    """Render a versioned, prompt-injection-safe instruction string from the unified prompt library."""
+def build_agent_prompt_for_job(job: AgentJob, *, mode: str = "mcp") -> str:
+    """Render a versioned, prompt-injection-safe instruction string from sanitized payload (zero host paths)."""
     from app.services.prompts import build_agent_job_instruction
 
+    safe_payload = _sanitize_job_payload_for_external(job.payload or {}, job.job_type)
     return build_agent_job_instruction(
         job_id=int(job.id or 0),
         job_type=job.job_type,
         subject=job.subject,
         resource_id=job.resource_id,
         slot_index=job.slot_index,
-        payload=job.payload or {},
+        payload=safe_payload,
+        mode=mode,
     )
 
 
@@ -1847,6 +2019,15 @@ def verify_and_apply_grading_job(
     }
     valid_codes = {n.code: n.id for n in valid_nodes.values()}
 
+    def _reject(msg: str) -> None:
+        from app.services.runtime_logs import redact_sensitive_text
+
+        job.validation_error = redact_sensitive_text(msg)[:400]
+        job.updated_at = utcnow()
+        db.commit()
+        notify_agent_jobs_changed(tenant.id)
+        raise HTTPException(422, msg)
+
     # Validate all submitted questions upfront before touching DB
     seen_qnos: set[str] = set()
     parsed_items: list[dict[str, Any]] = []
@@ -1856,41 +2037,54 @@ def verify_and_apply_grading_job(
     max_allowed_page = total_uploaded_pages if total_uploaded_pages > 0 else 20
     for i, rq in enumerate(raw_qs, 1):
         if not isinstance(rq, dict):
-            raise HTTPException(422, f"第 {i} 题格式无效")
+            _reject(f"第 {i} 题格式无效")
         qno = str(rq.get("question_no") or i).strip()
         if not qno or qno in seen_qnos:
-            raise HTTPException(422, f"题号 {qno!r} 为空或重复")
+            _reject(f"题号 {qno!r} 为空或重复")
         seen_qnos.add(qno)
         raw_max = rq.get("max_score")
         if raw_max is None:
-            raise HTTPException(422, f"第 {i} 题（题号 {qno}）缺少满分 max_score")
+            _reject(f"第 {i} 题（题号 {qno}）缺少满分 max_score")
+        raw_obt = rq.get("obtained_score")
+        if raw_obt is None:
+            _reject(f"第 {i} 题（题号 {qno}）缺少实得分 obtained_score")
         try:
             max_sc = float(raw_max)
-            obt_sc = float(rq.get("obtained_score") if rq.get("obtained_score") is not None else 0.0)
+            obt_sc = float(raw_obt)
         except (TypeError, ValueError):
-            raise HTTPException(422, f"第 {i} 题（题号 {qno}）分值不是有效数字")
-        if max_sc <= 0 or obt_sc < 0 or obt_sc > max_sc + 1e-6:
-            raise HTTPException(422, f"第 {i} 题（题号 {qno}）分值不合法（得分 {obt_sc} / 满分 {max_sc}）")
+            _reject(f"第 {i} 题（题号 {qno}）分值不是有效数字")
+        import math as _math
+        if (not _math.isfinite(max_sc)) or (not _math.isfinite(obt_sc)) or max_sc <= 0 or obt_sc < 0 or obt_sc > max_sc + 1e-6:
+            _reject(f"第 {i} 题（题号 {qno}）分值不合法（得分 {obt_sc} / 满分 {max_sc}）")
         if rq.get("is_correct") is not None:
             declared_ok = bool(rq["is_correct"])
             if declared_ok and obt_sc < max_sc - 1e-6:
-                raise HTTPException(
-                    422,
+                _reject(
                     f"第 {i} 题（题号 {qno}）得分 {obt_sc}/{max_sc} 未达满分，不可同时标记 is_correct=true",
                 )
             if (not declared_ok) and obt_sc >= max_sc - 1e-6:
-                raise HTTPException(
-                    422,
+                _reject(
                     f"第 {i} 题（题号 {qno}）已得满分 {obt_sc}/{max_sc}，不可同时标记 is_correct=false",
                 )
             is_ok = declared_ok
         else:
             is_ok = obt_sc >= max_sc - 1e-6
 
+        raw_conf = rq.get("confidence")
+        if raw_conf is None:
+            clean_conf = 0.85
+        else:
+            try:
+                clean_conf = float(raw_conf)
+            except (TypeError, ValueError):
+                _reject(f"第 {i} 题（题号 {qno}）置信度不是有效数字：{raw_conf!r}")
+            if (not _math.isfinite(clean_conf)) or not (0.0 <= clean_conf <= 1.0):
+                _reject(f"第 {i} 题（题号 {qno}）置信度 {clean_conf} 超出合法范围（0~1）")
+
         raw_nids = rq.get("knowledge_node_ids") or []
         raw_codes = rq.get("knowledge_codes") or []
         if not isinstance(raw_nids, list) or not isinstance(raw_codes, list):
-            raise HTTPException(422, f"第 {i} 题（题号 {qno}）知识点字段必须为列表")
+            _reject(f"第 {i} 题（题号 {qno}）知识点字段必须为列表")
         linked_ids: list[int] = []
         invalid_refs: list[str] = []
         for nid in raw_nids:
@@ -1908,8 +2102,7 @@ def verify_and_apply_grading_job(
             elif c_str:
                 invalid_refs.append(c_str)
         if invalid_refs:
-            raise HTTPException(
-                422,
+            _reject(
                 f"第 {i} 题（题号 {qno}）包含不属于当前试卷学段/学科（{exam.stage}/{exam.subject}）的知识点：{', '.join(invalid_refs[:6])}",
             )
         # Preserve Agent-submitted step rubric, bounding box, page, and red_score so the teacher review desk
@@ -1955,10 +2148,9 @@ def verify_and_apply_grading_job(
             try:
                 pg = int(raw_page)
             except (TypeError, ValueError):
-                raise HTTPException(422, f"第 {i} 题（题号 {qno}）页码格式无效：{raw_page!r}")
+                _reject(f"第 {i} 题（题号 {qno}）页码格式无效：{raw_page!r}")
             if not (1 <= pg <= max_allowed_page):
-                raise HTTPException(
-                    422,
+                _reject(
                     f"第 {i} 题（题号 {qno}）页码 {pg} 超出原卷页数范围（1~{max_allowed_page} 页）",
                 )
             clean_page = pg
@@ -1968,9 +2160,9 @@ def verify_and_apply_grading_job(
             try:
                 rv = round(float(raw_red), 2)
             except (TypeError, ValueError):
-                raise HTTPException(422, f"第 {i} 题（题号 {qno}）红笔分格式无效：{raw_red!r}")
-            if not (0 <= rv <= max_sc + 1e-6):
-                raise HTTPException(422, f"第 {i} 题（题号 {qno}）红笔分 {rv} 超出满分 {max_sc}")
+                _reject(f"第 {i} 题（题号 {qno}）红笔分格式无效：{raw_red!r}")
+            if (not _math.isfinite(rv)) or not (0 <= rv <= max_sc + 1e-6):
+                _reject(f"第 {i} 题（题号 {qno}）红笔分 {rv} 超出满分 {max_sc}")
             clean_red = rv
 
         parsed_items.append(
@@ -1986,7 +2178,7 @@ def verify_and_apply_grading_job(
                 "is_correct": is_ok,
                 "error_type": None if is_ok else (str(rq.get("error_type") or "").strip() or None),
                 "ai_analysis": str(rq.get("ai_analysis") or rq.get("analysis") or ""),
-                "confidence": float(rq.get("confidence") if rq.get("confidence") is not None else 0.85),
+                "confidence": round(clean_conf, 4),
                 "slot_id": str(rq.get("slot_id") or f"s{i}"),
                 "family_id": str(rq.get("family_id") or "").strip() or None,
                 "linked_ids": linked_ids,
@@ -2001,7 +2193,7 @@ def verify_and_apply_grading_job(
 
     expected_total = float(exam.total_score or 0)
     if expected_total > 0 and total_max > expected_total + 0.01:
-        raise HTTPException(422, f"提交题目满分之和（{round(total_max, 2)}）超过试卷设定总分（{round(expected_total, 2)}）")
+        _reject(f"提交题目满分之和（{round(total_max, 2)}）超过试卷设定总分（{round(expected_total, 2)}）")
 
     mismatch_warning = ""
     if expected_total > 0 and abs(total_max - expected_total) > 0.01:

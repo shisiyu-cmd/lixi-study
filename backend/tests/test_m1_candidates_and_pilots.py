@@ -433,38 +433,41 @@ def test_b2_no_silent_cycle_back_and_pilot4_sp10_mc_16_subsets(client):
     assert item_a["code"] == "SP-10" and item_a["question_kind"] == "multi_choice" and item_a["points"] == 6
     fam_a = family_id_of(item_a)
 
-    # Preview A -> must yield B (the other independent SP-10 multi_choice template!)
-    p1 = client.post(
-        API + f"/paper-drafts/{did}/items/{idx}/candidates",
-        headers=t_hdr,
-        json={"mode": "same_node"},
-    ).json()
-    assert not p1["exhausted"] and len(p1["candidates"]) >= 1
-    cand_b = p1["candidates"][0]
-    assert cand_b["family_id"] != fam_a
-    assert cand_b["item"]["question_kind"] == "multi_choice" and cand_b["item"]["points"] == 6
+    # Walk all distinct unseen SP-10 multi_choice templates (now 3-deep: A -> B -> C) without ever cycling back!
+    seen_fams = {fam_a}
+    cur_rev = draft["revision"]
+    swaps = 0
+    while True:
+        prev_resp = client.post(
+            API + f"/paper-drafts/{did}/items/{idx}/candidates",
+            headers=t_hdr,
+            json={"mode": "same_node", "allow_seen": False},
+        ).json()
+        if prev_resp["exhausted"]:
+            p_exhausted = prev_resp
+            break
+        assert len(prev_resp["candidates"]) >= 1
+        cand = prev_resp["candidates"][0]
+        assert cand["family_id"] not in seen_fams, "allow_seen=False must NEVER silently cycle back to a seen template!"
+        assert cand["item"]["question_kind"] == "multi_choice" and cand["item"]["points"] == 6
+        seen_fams.add(cand["family_id"])
+        applied = client.post(
+            API + f"/paper-drafts/{did}/items/{idx}/apply-candidate",
+            headers=t_hdr,
+            json={"candidate_id": cand["candidate_id"], "expected_revision": cur_rev},
+        )
+        assert applied.status_code == 200, applied.text
+        cur_rev = applied.json()["revision"]
+        swaps += 1
+        assert swaps <= 5
 
-    # Apply B
-    d2 = client.post(
-        API + f"/paper-drafts/{did}/items/{idx}/apply-candidate",
-        headers=t_hdr,
-        json={"candidate_id": cand_b["candidate_id"], "expected_revision": draft["revision"]},
-    )
-    assert d2.status_code == 200, d2.text
-    rev2 = d2.json()["revision"]
+    assert swaps >= 2, f"Expected 3-deep SP-10 multi_choice (>=2 distinct swaps), got {swaps}"
+    assert p_exhausted["exhausted"] is True
+    assert p_exhausted["seen_available_count"] >= 2
+    assert p_exhausted["reason_code"] == "only_seen_remaining"
+    assert client.get(API + f"/paper-drafts/{did}", headers=t_hdr).json()["revision"] == cur_rev
 
-    # Preview from B with allow_seen=False -> MUST NOT silently cycle back to A!
-    p2 = client.post(
-        API + f"/paper-drafts/{did}/items/{idx}/candidates",
-        headers=t_hdr,
-        json={"mode": "same_node", "allow_seen": False},
-    ).json()
-    assert p2["exhausted"] is True
-    assert p2["seen_available_count"] >= 1
-    assert p2["reason_code"] == "only_seen_remaining"
-    assert client.get(API + f"/paper-drafts/{did}", headers=t_hdr).json()["revision"] == rev2
-
-    # Explicit allow_seen=True surfaces A with reused_seen=True (bidirectional B -> A!)
+    # Explicit allow_seen=True surfaces A with reused_seen=True!
     p3 = client.post(
         API + f"/paper-drafts/{did}/items/{idx}/candidates",
         headers=t_hdr,

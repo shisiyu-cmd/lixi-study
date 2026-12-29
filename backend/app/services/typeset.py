@@ -39,20 +39,21 @@ def _pdf_layout_metrics(pdf_bytes: bytes, *, landscape_two_col: bool = False) ->
         finally:
             page.close()
     h, w = arr.shape
-    # Exclude top/bottom header-footer strips (footer sits at ~96% height) and left binding seal.
-    body = arr[int(h * 0.04) : int(h * 0.92), int(w * 0.07) : int(w * 0.97)]
-    if body.size == 0:
-        return n_pages, 0
+    y0, y1 = int(h * 0.04), int(h * 0.92)
     if landscape_two_col and w > h:
-        mid = body.shape[1] // 2
-        left_col = body[:, : max(1, mid - 4)]
-        right_col = body[:, min(body.shape[1] - 1, mid + 6) :]
+        # Exclude left binding seal (0..7%), center A3 fold line (48..52%), and right margin (97..100%)
+        left_col = arr[y0:y1, int(w * 0.07) : int(w * 0.48)]
+        right_col = arr[y0:y1, int(w * 0.52) : int(w * 0.97)]
+        if left_col.size == 0 or right_col.size == 0:
+            return n_pages, 0
         lys = np.where(np.min(left_col, axis=1) < 238)[0]
         rys = np.where(np.min(right_col, axis=1) < 238)[0]
         l_fill = (lys[-1] / left_col.shape[0]) if len(lys) else 0.0
         r_fill = (rys[-1] / right_col.shape[0]) if len(rys) else 0.0
-        # Two panels on one A3 face: full left + 80% right => 90% face utilization.
         return n_pages, int(round(((l_fill + r_fill) / 2.0) * 100))
+    body = arr[y0:y1, int(w * 0.07) : int(w * 0.97)]
+    if body.size == 0:
+        return n_pages, 0
     ys = np.where(np.min(body, axis=1) < 238)[0]
     fill = int(round((ys[-1] / body.shape[0]) * 100)) if len(ys) else 0
     return n_pages, fill
@@ -298,6 +299,27 @@ def _normalize_math(expr: str) -> str:
     return re.sub(r"\\underline\{\s*\\quad\s*\}", "＿＿", expr)
 
 
+def _replace_nth_root(s: str, fmt) -> str:
+    """Replace \\sqrt[n]{arg} safely even when arg contains nested braces like 10^{-38}."""
+    out: list[str] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        if s.startswith(r"\sqrt[", i):
+            close_b = s.find("]", i + 6)
+            if close_b != -1 and s[i + 6 : close_b].strip().isdigit():
+                deg = s[i + 6 : close_b].strip()
+                arg = _extract_brace_arg(s, close_b + 1)
+                if arg:
+                    rad, end = arg
+                    out.append(fmt(deg, rad))
+                    i = end
+                    continue
+        out.append(s[i])
+        i += 1
+    return "".join(out)
+
+
 def latex_to_typst_math(latex: str) -> str:
     """Safely convert common K12 STEM LaTeX math into Typst math syntax (no raw code execution)."""
     s = _normalize_math(latex.strip())
@@ -308,12 +330,13 @@ def latex_to_typst_math(latex: str) -> str:
     # Disallow Typst directives/hashes inside math to prevent injection
     s = s.replace("#", "").replace("$", "")
 
-    s = re.sub(r"\\sqrt\[(\d+)\]\{([^{}]+)\}", r" root(\1,\2)", s)
+    s = _replace_nth_root(s, lambda deg, rad: f" root({deg}, {rad})")
     # Separate adjacent commands before replacing them (e.g. \cdot\vec b).
     s = _replace_cmd_1arg(s, r"\xrightarrow", lambda a: f' "—{_typst_escape_str(latex_to_unicode(a))}→" ')
     # Recursively expand \frac, \sqrt, \text, \mathrm, \mathbb, \vec, \overline
     for _ in range(4):
         prev = s
+        s = _replace_nth_root(s, lambda deg, rad: f" root({deg}, {rad})")
         s = _replace_cmd_2args(s, r"\frac", lambda a, b: f"(({a}) / ({b}))")
         s = _replace_cmd_2args(s, r"\dfrac", lambda a, b: f"(({a}) / ({b}))")
         s = _replace_cmd_1arg(s, r"\sqrt", lambda a: f" sqrt({a})")
@@ -357,6 +380,8 @@ def latex_to_typst_math(latex: str) -> str:
     # Strip remaining braces and stray backslashes
     s = s.replace("{", "(").replace("}", ")")
     s = re.sub(r"\\[A-Za-z]+", "", s)
+    # Leading isotope superscripts/subscripts like ^{15}N or ^1H need an empty base in Typst math.
+    s = re.sub(r"(^|[\s=+(,;])([_^])", r'\1""\2', s)
     s = re.sub(r"\s+", " ", s).strip()
     return _space_typst_identifiers(s)
 
@@ -367,8 +392,7 @@ def latex_to_unicode(latex: str) -> str:
     if cases := _case_rows(s):
         left, rows = cases
         return latex_to_unicode(left) + "；".join(latex_to_unicode(row) for row in rows)
-    s = re.sub(r"\\sqrt\[(\d+)\]\{([^{}]+)\}", lambda m: "∛(" + m[2] + ")" if m[1] == "3"
-               else "(" + m[2] + ")^(1/" + m[1] + ")", s)
+    s = _replace_nth_root(s, lambda deg, rad: "∛(" + rad + ")" if deg == "3" else "(" + rad + ")^(1/" + deg + ")")
     s = _replace_cmd_1arg(s, r"\xrightarrow", lambda a: f"—{latex_to_unicode(a)}→")
     for cmd, mark in ((r"\vec", "⃗"), (r"\overrightarrow", "⃗"), (r"\bar", "̄"), (r"\overline", "̄")):
         s = _replace_cmd_1arg(s, cmd, lambda a: " " + a + mark)
@@ -420,12 +444,103 @@ def _humanize_plain_math(text: str) -> str:
     return re.sub(r"sqrt\(([^()]+)\)", r"√\1", out)
 
 
-def _line_to_typst(text: str) -> str:
+def _detect_unsubstituted_placeholders(latex: str) -> list[str]:
+    """Detect suspected unexpanded Python format variables like `{x2}` without flagging LaTeX brace args."""
+    s = str(latex or "")
+    if "{" not in s:
+        return []
+    s = s.replace(r"\{", " ").replace(r"\}", " ")
+    out: list[str] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        if s[i] == "\\":
+            j = i + 1
+            while j < n and s[j].isalpha():
+                j += 1
+            if j == i + 1:
+                i = min(n, i + 2)
+                continue
+            i = j
+            while i < n and s[i] == " ":
+                i += 1
+            if i < n and s[i] == "[":
+                end_b = s.find("]", i + 1)
+                if end_b != -1:
+                    i = end_b + 1
+            for _ in range(2):
+                k = i
+                while k < n and s[k] == " ":
+                    k += 1
+                if k < n and s[k] == "{":
+                    arg = _extract_brace_arg(s, k)
+                    if arg is None:
+                        break
+                    inner, i = arg
+                    out.extend(_detect_unsubstituted_placeholders(inner))
+                else:
+                    break
+            continue
+        if s[i] in ("_", "^"):
+            k = i + 1
+            while k < n and s[k] == " ":
+                k += 1
+            if k < n and s[k] == "{":
+                arg = _extract_brace_arg(s, k)
+                if arg is not None:
+                    inner, i = arg
+                    out.extend(_detect_unsubstituted_placeholders(inner))
+                    continue
+            i += 1
+            continue
+        if s[i] == "{":
+            arg = _extract_brace_arg(s, i)
+            if arg is not None:
+                inner, nxt = arg
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", inner.strip()):
+                    out.append("{" + inner.strip() + "}")
+                else:
+                    out.extend(_detect_unsubstituted_placeholders(inner))
+                i = nxt
+                continue
+        i += 1
+    return list(dict.fromkeys(out))
+
+
+def _safe_unicode_fallback(content: str) -> str | None:
+    """Convert a failing math fragment (without $ delimiters) to lossless Unicode text, or None if unsafe."""
+    if _detect_unsubstituted_placeholders(content):
+        return None
+    uni = latex_to_unicode(content)
+    if not uni:
+        return None
+    if "$" in uni or "¿" in uni or "\ufffd" in uni:
+        return None
+    if re.search(r"\\[A-Za-z]+", uni):
+        return None
+    return uni
+
+
+def _line_to_typst(
+    text: str,
+    *,
+    fallback_map: dict[tuple[str, bool], str] | None = None,
+    collect: dict[tuple[str, bool], list[str]] | None = None,
+    context: str | None = None,
+) -> str:
     parts: list[str] = []
     for kind, content, is_display in tokenize_math_text(text):
         if kind == "text":
             parts.append(f'#"{_typst_escape_str(_humanize_plain_math(content))}"')
         else:
+            key = (content, is_display)
+            if collect is not None:
+                locs = collect.setdefault(key, [])
+                if context and context not in locs:
+                    locs.append(context)
+            if fallback_map is not None and key in fallback_map:
+                parts.append(f'#"{_typst_escape_str(fallback_map[key])}"')
+                continue
             tm = latex_to_typst_math(content)
             if not tm:
                 continue
@@ -454,7 +569,7 @@ def svg_to_png_bytes(svg: str, width_pt: int = 260) -> bytes | None:
         return None
 
 
-def compile_exam_typst_pdf(
+def _compile_exam_typst_with_source(
     title: str,
     subtitle: str,
     sections: list[dict[str, Any]],
@@ -464,7 +579,7 @@ def compile_exam_typst_pdf(
     section_names: list[str] | None = None,
     layout: str = "a4_single",
     spacing: str = "writing",
-) -> bytes:
+) -> tuple[bytes, str]:
     """
     Compile an authentic Chinese Zhongkao/Gaokao exam PDF via Typst:
     - layout: a4_single (A4 单栏) | a4_double (A4 双栏) | a3_double (A3 横向双栏骑马钉)
@@ -615,7 +730,15 @@ def compile_exam_typst_pdf(
                  box_scale=0.42, min_box=42, blank_gap=3.5, compact_cover=True, choice_rg=3.5, sec_above=4.2, sec_below=1.8, lined_box=False),
         ]
 
-    def _build_source(prof: dict[str, Any]) -> tuple[str, dict[str, str]]:
+    def _build_source(
+        prof: dict[str, Any],
+        *,
+        fallback_map: dict[tuple[str, bool], str] | None = None,
+        collect: dict[tuple[str, bool], list[str]] | None = None,
+    ) -> tuple[str, dict[str, str]]:
+        def _lt(text: str, ctx: str) -> str:
+            return _line_to_typst(text, fallback_map=fallback_map, collect=collect, context=ctx)
+
         compact = bool(prof["compact_cover"])
         notice_sz = 8.0 if compact else 8.8
         notice_pad = "(x: 6pt, y: 4pt)" if compact else "(x: 8pt, y: 6pt)"
@@ -651,9 +774,9 @@ def compile_exam_typst_pdf(
         sub_pt = 8.6 if compact else 9.5
         header_typst = (
             (f'#align(left, text(size: {8 if compact else 9}pt, weight: "bold", fill: luma(70))[绝密 ★ 启用前])\n' if not is_key else "")
-            + f'#align(center, text(size: {tag_pt}pt, fill: luma(60))[{_line_to_typst(exam_tag)}])\n'
-            + f'#align(center, text(size: {title_pt}pt, weight: "bold")[{_line_to_typst(title)}])\n'
-            + f'#align(center, text(size: {sub_pt}pt, fill: luma(70))[{_line_to_typst(subtitle)}])\n'
+            + f'#align(center, text(size: {tag_pt}pt, fill: luma(60))[{_lt(exam_tag, "卷头标签")}])\n'
+            + f'#align(center, text(size: {title_pt}pt, weight: "bold")[{_lt(title, "试卷标题")}])\n'
+            + f'#align(center, text(size: {sub_pt}pt, fill: luma(70))[{_lt(subtitle, "试卷副标题")}])\n'
             + f'#v({1.5 if compact else 2.5}pt)\n'
             + notice_block
         )
@@ -668,6 +791,7 @@ def compile_exam_typst_pdf(
                 question.clear()
 
         fig_counter = 0
+        current_q = "试卷正文"
         sec_title_pt = round(float(prof["text_pt"]) + 0.9, 1)
         sec_note_pt = round(max(7.8, float(prof["text_pt"]) - 1.1), 1)
         muted_pt = round(max(7.8, float(prof["text_pt"]) - 0.9), 1)
@@ -678,15 +802,15 @@ def compile_exam_typst_pdf(
             flush_question()
             if sec.get("heading"):
                 body_lines.append(
-                    f'#v({prof["sec_above"]}pt)\n#text(size: {sec_title_pt}pt, weight: "bold")[{_line_to_typst(sec["heading"])}]\n#v({prof["sec_below"]}pt)'
+                    f'#v({prof["sec_above"]}pt)\n#text(size: {sec_title_pt}pt, weight: "bold")[{_lt(sec["heading"], "分节标题")}]\n#v({prof["sec_below"]}pt)'
                 )
             for line in sec.get("lines", []):
                 if line.get("spacer"):
                     flush_question()
                 elif line.get("section_header"):
                     flush_question()
-                    hdr = _line_to_typst(line["section_header"])
-                    note = _line_to_typst(line.get("section_note", ""))
+                    hdr = _lt(line["section_header"], "大题标题")
+                    note = _lt(line.get("section_note", ""), "大题说明")
                     body_lines.append(
                         f'#block(sticky: true, breakable: false, above: {prof["sec_above"]}pt, below: {prof["sec_below"]}pt)[#text(size: {sec_title_pt}pt, weight: "bold")[{hdr}]　#text(size: {sec_note_pt}pt, fill: luma(75))[{note}]]'
                     )
@@ -695,7 +819,7 @@ def compile_exam_typst_pdf(
                     max_len = max(len(str(c)) for c in ch_list) if ch_list else 10
                     limit = 7 if layout == "a4_double" else 14
                     cols = "1fr, " * (4 if max_len <= limit else 2 if max_len <= limit * 2 else 1)
-                    cells = ", ".join(f"[{_line_to_typst(c)}]" for c in ch_list)
+                    cells = ", ".join(f"[{_lt(c, f'{current_q} 选项')}]" for c in ch_list)
                     ch_after = 3.5 if prof.get("lined_box") else 2.0
                     question.append(
                         f'#pad(left: 1.2em, grid(columns: ({cols}), row-gutter: {prof["choice_rg"]}pt, column-gutter: 8pt, {cells}))\n#v({ch_after}pt)'
@@ -703,8 +827,9 @@ def compile_exam_typst_pdf(
                 elif line.get("answer_box"):
                     box_scale = float(prof["box_scale"])
                     min_box = int(prof.get("min_box", 40))
+                    max_box = int(prof.get("max_box", 240))
                     raw_h = int(line.get("height_pt", 110))
-                    h_pt = max(min_box, min(240, int(round(raw_h * box_scale))))
+                    h_pt = max(min_box, min(max_box, int(round(raw_h * box_scale))))
                     guide_lines: list[str] = []
                     if prof.get("lined_box") and h_pt >= 64:
                         step_pt = 21
@@ -725,7 +850,7 @@ def compile_exam_typst_pdf(
                     if prof.get("lined_box") and len(labels) >= 2:
                         # Spacious 2-column grid with real writing clearance for multi-blank / experiment answers
                         cells = ", ".join(
-                            f'[#text(size: {muted_pt}pt, fill: luma(80))[{_line_to_typst(lb)}　#box(width: 1fr, baseline: 2pt, line(length: 100%, stroke: 0.5pt + luma(135)))]]'
+                            f'[#text(size: {muted_pt}pt, fill: luma(80))[{_lt(lb, f"{current_q} 填空标签")}　#box(width: 1fr, baseline: 2pt, line(length: 100%, stroke: 0.5pt + luma(135)))]]'
                             for lb in labels
                         )
                         question.append(
@@ -734,7 +859,7 @@ def compile_exam_typst_pdf(
                     else:
                         blanks = "　".join(f"{lb} ____________" for lb in labels)
                         question.append(
-                            f'#v(1.5pt)\n#text(size: {muted_pt}pt, fill: luma(80))[{_line_to_typst("答：" + blanks)}]\n#v({max(2, round(blank_gap * 0.4))}pt)'
+                            f'#v(1.5pt)\n#text(size: {muted_pt}pt, fill: luma(80))[{_lt("答：" + blanks, f"{current_q} 填空标签")}]\n#v({max(2, round(blank_gap * 0.4))}pt)'
                         )
                 elif line.get("fill_blank"):
                     question.append(
@@ -754,14 +879,27 @@ def compile_exam_typst_pdf(
                     question.append(f'#align(center)[#image("{fname}", width: {width_pct}%, height: auto)]')
                     if line.get("caption"):
                         question.append(
-                            f'#align(center, text(size: {cap_pt}pt, fill: luma(95))[{_line_to_typst(line["caption"])}]) #parbreak()'
+                            f'#align(center, text(size: {cap_pt}pt, fill: luma(95))[{_lt(line["caption"], f"{current_q} 图注")}]) #parbreak()'
                         )
                 elif line.get("muted"):
-                    question.append(f'#text(size: {muted_pt}pt, fill: luma(75))[{_line_to_typst(line["text"])}] #parbreak()')
+                    raw_t = str(line["text"])
+                    field_lbl = "采分点" if raw_t.startswith("· 采分点") else "解析"
+                    question.append(f'#text(size: {muted_pt}pt, fill: luma(75))[{_lt(raw_t, f"{current_q} {field_lbl}")}] #parbreak()')
                 elif line.get("bold"):
-                    question.append(f'#text(weight: "bold")[{_line_to_typst(line["text"])}] #parbreak()')
+                    raw_t = str(line["text"])
+                    if m_q := re.match(r"^\s*(\d+)\.\s*", raw_t):
+                        current_q = f"第 {m_q.group(1)} 题"
+                    question.append(f'#text(weight: "bold")[{_lt(raw_t, f"{current_q} 题干")}] #parbreak()')
                 else:
-                    question.append(f'{_line_to_typst(line["text"])} #parbreak()')
+                    raw_t = str(line["text"])
+                    if m_q := re.match(r"^\s*(\d+)\.\s*", raw_t):
+                        current_q = f"第 {m_q.group(1)} 题"
+                        field_lbl = "题干"
+                    elif raw_t.startswith(("　", " ", "（", "(")):
+                        field_lbl = "小问"
+                    else:
+                        field_lbl = "正文"
+                    question.append(f'{_lt(raw_t, f"{current_q} {field_lbl}")} #parbreak()')
 
         flush_question()
         body_flow = "\n".join(body_lines)
@@ -773,7 +911,69 @@ def compile_exam_typst_pdf(
             source = setup + header_typst + body_flow
         return source, svg_assets
 
-    def _compile_source(root: Path, source: str, svg_assets: dict[str, str]) -> bytes:
+    export_fallbacks: dict[tuple[str, bool], str] = {}
+    verified_math_ok: set[tuple[str, bool]] = set()
+
+    def _probe_math_batch(root: Path, text_pt: float, batch: list[tuple[str, bool]]) -> bool:
+        if not batch:
+            return True
+        snippets: list[str] = []
+        for content, is_display in batch:
+            tm = latex_to_typst_math(content)
+            if not tm:
+                continue
+            snippets.append(f"[$ {tm} $]" if is_display else f"[${tm}$]")
+        if not snippets:
+            return True
+        probe_src = (
+            '#set text(font: ("SimSun", "Songti SC", "STSong", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC"), '
+            f'size: {text_pt}pt, fill: luma(20))\n'
+            '#set page(width: 210mm, height: auto, margin: 10mm)\n'
+            + "\n".join(snippets)
+            + "\n"
+        )
+        probe_file = root / "_math_probe.typ"
+        probe_file.write_text(probe_src, encoding="utf-8")
+        try:
+            typst.compile(str(probe_file))
+            return True
+        except typst.TypstError:
+            return False
+
+    def _find_failing_math(
+        root: Path,
+        text_pt: float,
+        candidates: list[tuple[str, bool]],
+        budget: list[int],
+    ) -> list[tuple[str, bool]]:
+        if not candidates or budget[0] <= 0:
+            return []
+        budget[0] -= 1
+        if _probe_math_batch(root, text_pt, candidates):
+            verified_math_ok.update(candidates)
+            return []
+        if len(candidates) == 1:
+            return candidates
+        mid = len(candidates) // 2
+        left = _find_failing_math(root, text_pt, candidates[:mid], budget)
+        right = _find_failing_math(root, text_pt, candidates[mid:], budget)
+        return left + right
+
+    def _compile_source(
+        root: Path,
+        prof: dict[str, Any],
+        source: str,
+        svg_assets: dict[str, str],
+        collected: dict[tuple[str, bool], list[str]],
+    ) -> tuple[bytes, str]:
+        for key, locs_list in collected.items():
+            content, _is_display = key
+            placeholders = _detect_unsubstituted_placeholders(content)
+            if placeholders:
+                locs = "、".join(locs_list or ["未知位置"])
+                raise ValueError(
+                    f"{locs} 含疑似未代入模板变量 {'、'.join(placeholders)}（公式片段：{content[:60]}），请教师核对后再导出"
+                )
         for fname, content in svg_assets.items():
             target = root / fname
             if not target.exists():
@@ -781,101 +981,201 @@ def compile_exam_typst_pdf(
         main_typ = root / "exam.typ"
         main_typ.write_text(source, encoding="utf-8")
         try:
-            return typst.compile(str(main_typ))
-        except typst.TypstError:
-            # Retain layout, answers, diagrams and options on an unsupported math expression.
-            # Only replace the math fragments emitted by _line_to_typst, never user text.
-            plain = source
-            for sec in sections:
-                for row in sec.get("lines", []):
-                    for value in (row.get("text"), row.get("caption"), *(row.get("choices") or [])):
-                        if value and "$" in value:
-                            plain = plain.replace(_line_to_typst(value), '#"' + _typst_escape_str(latex_to_unicode(value)) + '"')
-            if plain == source:
+            return typst.compile(str(main_typ)), source
+        except typst.TypstError as orig_exc:
+            # Localized per-fragment isolation: NEVER rewrite healthy math fragments or whole lines!
+            candidates = [k for k in collected if k not in export_fallbacks and k not in verified_math_ok]
+            if not candidates:
                 raise
-            main_typ.write_text(plain, encoding="utf-8")
-            return typst.compile(str(main_typ))
+            text_pt = float(prof["text_pt"])
+            # Single batch check: if ALL math fragments compile cleanly, this is a non-math layout error.
+            if _probe_math_batch(root, text_pt, candidates):
+                verified_math_ok.update(candidates)
+                raise
+            failing = _find_failing_math(root, text_pt, candidates, [96])
+            if not failing:
+                raise
+            for key in failing:
+                content, _is_display = key
+                locs = "、".join(collected.get(key) or ["未知位置"])
+                placeholders = _detect_unsubstituted_placeholders(content)
+                if placeholders:
+                    raise ValueError(
+                        f"{locs} 含疑似未代入模板变量 {'、'.join(placeholders)}（公式片段：{content[:60]}），请教师核对后再导出"
+                    ) from orig_exc
+                uni = _safe_unicode_fallback(content)
+                if uni is None:
+                    raise ValueError(
+                        f"{locs} 含无法无损排版的公式片段（{content[:60]}），请教师核对后再导出"
+                    ) from orig_exc
+                export_fallbacks[key] = uni
+            # Rebuild via _build_source with ONLY the localized failing fragment(s) degraded; never loop.
+            rebuilt_source, rebuilt_assets = _build_source(prof, fallback_map=export_fallbacks, collect=None)
+            for fname, content in rebuilt_assets.items():
+                target = root / fname
+                if not target.exists():
+                    target.write_text(content, encoding="utf-8")
+            main_typ.write_text(rebuilt_source, encoding="utf-8")
+            return typst.compile(str(main_typ)), rebuilt_source
 
-    def _render(root: Path, prof: dict[str, Any]) -> tuple[bytes, int, int]:
-        source, svg_assets = _build_source(prof)
-        pdf_bytes = _compile_source(root, source, svg_assets)
+    def _render(root: Path, prof: dict[str, Any]) -> tuple[bytes, str, int, int]:
+        collected: dict[tuple[str, bool], list[str]] = {}
+        source, svg_assets = _build_source(prof, fallback_map=export_fallbacks, collect=collected)
+        pdf_bytes, final_source = _compile_source(root, prof, source, svg_assets, collected)
         pages, fill = _pdf_layout_metrics(pdf_bytes, landscape_two_col=is_a3)
-        return pdf_bytes, pages, fill
+        return pdf_bytes, final_source, pages, fill
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         if is_key:
-            last_pdf = b""
+            last_pdf, last_src = b"", ""
             for idx, prof in enumerate(key_profiles):
-                pdf_bytes, pages, _ = _render(root, prof)
-                last_pdf = pdf_bytes
+                pdf_bytes, final_src, pages, _ = _render(root, prof)
+                last_pdf, last_src = pdf_bytes, final_src
                 if not is_a3 or idx == len(key_profiles) - 1 or pages <= 2:
-                    return last_pdf
-            return last_pdf
+                    return last_pdf, last_src
+            return last_pdf, last_src
 
         if is_a3:
             if spacing_mode == "writing":
                 # Pick the MOST spacious writing profile that fits comfortably on 1 A3 sheet (<= 2 pages).
-                # If even W3 overflows onto 2 A3 sheets (ultra-long custom exam), keep spacious W1!
-                pdf_w1, p_w1, fill_w1 = _render(root, a3_w_profiles[1])
+                # If W0 still leaves the back face half-empty (< 58%), try an extra-generous W+ boost so
+                # students get maximum calculation room and both back panels balance cleanly!
+                pdf_w1, src_w1, p_w1, fill_w1 = _render(root, a3_w_profiles[1])
                 if p_w1 <= 2:
                     if p_w1 == 1 or fill_w1 < 68:
-                        pdf_w0, p_w0, _ = _render(root, a3_w_profiles[0])
+                        pdf_w0, src_w0, p_w0, fill_w0 = _render(root, a3_w_profiles[0])
                         if p_w0 <= 2:
-                            return pdf_w0
-                    return pdf_w1
-                pdf_w2, p_w2, _ = _render(root, a3_w_profiles[2])
+                            if p_w0 == 2 and fill_w0 < 58:
+                                # Progressively expand essay calculation boxes so panel 3 & panel 4 balance cleanly!
+                                best_pdf, best_src, best_fill = pdf_w0, src_w0, fill_w0
+                                for scale_mul, cap_pt, qa, qb, bg in (
+                                    (1.75, 290, 7.2, 10.8, 16),
+                                    (2.25, 360, 8.0, 12.0, 18),
+                                    (2.65, 420, 8.6, 13.0, 20),
+                                ):
+                                    w_plus = {
+                                        **a3_w_profiles[0],
+                                        "q_above": qa,
+                                        "q_below": qb,
+                                        "box_scale": scale_mul,
+                                        "max_box": cap_pt,
+                                        "blank_gap": bg,
+                                    }
+                                    pdf_wp, src_wp, p_wp, fill_wp = _render(root, w_plus)
+                                    if p_wp <= 2 and fill_wp > best_fill:
+                                        best_pdf, best_src, best_fill = pdf_wp, src_wp, fill_wp
+                                        if best_fill >= 65:
+                                            break
+                                return best_pdf, best_src
+                            return pdf_w0, src_w0
+                    return pdf_w1, src_w1
+                pdf_w2, src_w2, p_w2, _ = _render(root, a3_w_profiles[2])
                 if p_w2 <= 2:
-                    return pdf_w2
-                pdf_w3, p_w3, _ = _render(root, a3_w_profiles[3])
+                    return pdf_w2, src_w2
+                pdf_w3, src_w3, p_w3, _ = _render(root, a3_w_profiles[3])
                 if p_w3 <= 2:
-                    return pdf_w3
-                return pdf_w1
+                    return pdf_w3, src_w3
+                return pdf_w1, src_w1
             else:
-                last_pdf = b""
-                for idx, prof in enumerate(a3_c_profiles):
-                    pdf_bytes, pages, _ = _render(root, prof)
-                    last_pdf = pdf_bytes
-                    if idx == len(a3_c_profiles) - 1 or pages <= 2:
-                        return last_pdf
-                return last_pdf
+                # Compact A3: avoid leaving an orphan 1-question back face (fill < 45%)!
+                # First try tightening one readable step (C1) to pull a lone trailing question onto page 1;
+                # if it genuinely requires 2 pages, redistribute spare room on page 2 to essay boxes!
+                pdf_c0, src_c0, p_c0, fill_c0 = _render(root, a3_c_profiles[0])
+                if p_c0 == 1:
+                    return pdf_c0, src_c0
+                if p_c0 == 2:
+                    if fill_c0 < 52:
+                        pdf_c1, src_c1, p_c1, _ = _render(root, a3_c_profiles[1])
+                        if p_c1 == 1:
+                            return pdf_c1, src_c1
+                        # Still needs 2 pages -> balance page 2 cleanly by giving essays more breathing room
+                        best_pdf, best_src, best_fill = pdf_c0, src_c0, fill_c0
+                        for b_scale, qa, qb, l_box in (
+                            (0.84, 4.4, 6.4, True),
+                            (1.08, 5.0, 7.4, True),
+                        ):
+                            c_balanced = {
+                                **a3_c_profiles[0],
+                                "q_above": qa,
+                                "q_below": qb,
+                                "box_scale": b_scale,
+                                "min_box": 64,
+                                "lined_box": l_box,
+                            }
+                            pdf_cb, src_cb, p_cb, fill_cb = _render(root, c_balanced)
+                            if p_cb == 2 and fill_cb > best_fill:
+                                best_pdf, best_src, best_fill = pdf_cb, src_cb, fill_cb
+                                if best_fill >= 62:
+                                    break
+                        return best_pdf, best_src
+                    return pdf_c0, src_c0
+                pdf_c1, src_c1, p_c1, _ = _render(root, a3_c_profiles[1])
+                if p_c1 <= 2:
+                    return pdf_c1, src_c1
+                pdf_c2, src_c2, _, _ = _render(root, a3_c_profiles[2])
+                return pdf_c2, src_c2
 
         # A4 single / A4 double: maximize double-sided sheet utilization (even page counts & balanced fill)
         if spacing_mode == "writing":
-            pdf_w1, p_w1, fill_w1 = _render(root, a4_w_profiles[1])
+            pdf_w1, src_w1, p_w1, fill_w1 = _render(root, a4_w_profiles[1])
             if p_w1 == 1:
                 if fill_w1 < 72:
-                    pdf_w0, p_w0, _ = _render(root, a4_w_profiles[0])
+                    pdf_w0, src_w0, p_w0, _ = _render(root, a4_w_profiles[0])
                     if p_w0 == 1:
-                        return pdf_w0
-                return pdf_w1
+                        return pdf_w0, src_w0
+                return pdf_w1, src_w1
             if p_w1 % 2 == 1:
                 # Odd page count (e.g. 3 or 5 pages -> blank back side): first see if gentle W2 saves an entire sheet.
-                pdf_w2, p_w2, _ = _render(root, a4_w_profiles[2])
+                pdf_w2, src_w2, p_w2, _ = _render(root, a4_w_profiles[2])
                 if p_w2 <= p_w1 - 1:
-                    return pdf_w2
+                    return pdf_w2, src_w2
                 # Otherwise expand writing boxes cleanly with W0 to fill the paired even page (p_w1 + 1)!
-                pdf_w0, p_w0, _ = _render(root, a4_w_profiles[0])
+                pdf_w0, src_w0, p_w0, _ = _render(root, a4_w_profiles[0])
                 if p_w0 <= p_w1 + 1:
-                    return pdf_w0
-                return pdf_w1
+                    return pdf_w0, src_w0
+                return pdf_w1, src_w1
             # Even page count (2, 4, ...): if final page still has spare room, expand writing boxes within same sheet count!
             if fill_w1 < 74:
-                pdf_w0, p_w0, _ = _render(root, a4_w_profiles[0])
+                pdf_w0, src_w0, p_w0, _ = _render(root, a4_w_profiles[0])
                 if p_w0 == p_w1:
-                    return pdf_w0
-            return pdf_w1
+                    return pdf_w0, src_w0
+            return pdf_w1, src_w1
 
         # A4 compact: pull odd trailing pages down to minimum even sheet count without ever over-squeezing pointlessly
-        pdf_c0, p_c0, fill_c0 = _render(root, a4_c_profiles[0])
+        pdf_c0, src_c0, p_c0, fill_c0 = _render(root, a4_c_profiles[0])
         if p_c0 <= 1:
-            return pdf_c0
+            return pdf_c0, src_c0
         target = (p_c0 - 1) if (p_c0 % 2 == 1) else (p_c0 - 2 if fill_c0 < 32 and p_c0 >= 4 else p_c0)
         if target < p_c0:
-            pdf_c1, p_c1, _ = _render(root, a4_c_profiles[1])
+            pdf_c1, src_c1, p_c1, _ = _render(root, a4_c_profiles[1])
             if p_c1 <= target:
-                return pdf_c1
-        return pdf_c0
+                return pdf_c1, src_c1
+        return pdf_c0, src_c0
+
+
+def compile_exam_typst_pdf(
+    title: str,
+    subtitle: str,
+    sections: list[dict[str, Any]],
+    *,
+    exam_tag: str = "标准化测评",
+    is_key: bool = False,
+    section_names: list[str] | None = None,
+    layout: str = "a4_single",
+    spacing: str = "writing",
+) -> bytes:
+    pdf_bytes, _src = _compile_exam_typst_with_source(
+        title,
+        subtitle,
+        sections,
+        exam_tag=exam_tag,
+        is_key=is_key,
+        section_names=section_names,
+        layout=layout,
+        spacing=spacing,
+    )
+    return pdf_bytes
 
 
 # ==================== Word (.docx) Native OMML Math Renderer ====================
@@ -1218,8 +1518,10 @@ def build_word_docx(
                                 cp.add_run(latex_to_unicode(content_tok))
 
         if show_key:
+            from app.services.paper_scoring import aligned_rubric_for_display
+
             append_math_paragraph(document, "【解析】" + explanation_fn(item), muted=True)
-            for step in item.get("rubric", []):
+            for step in aligned_rubric_for_display(item):
                 append_math_paragraph(
                     document,
                     f"采分点：{step['name']}（{step['points']} 分）",

@@ -10,9 +10,11 @@ import {
   Copy,
   FileText,
   KeyRound,
+  Play,
   RefreshCw,
   Shield,
   Sparkles,
+  Square,
   Terminal,
   Trash2,
   XCircle,
@@ -31,6 +33,7 @@ type BridgeConfig = Awaited<ReturnType<typeof api.getAgentBridgeConfig>>
 type BridgeJob = Awaited<ReturnType<typeof api.listAgentJobs>>[number]
 type SystemLogsResponse = Awaited<ReturnType<typeof api.getSystemLogs>>
 type SelfCheckReport = Awaited<ReturnType<typeof api.runSystemSelfCheck>>
+type ManagedWorkerStatus = Awaited<ReturnType<typeof api.getManagedWorkerStatus>>
 
 const LOG_LEVEL_OPTIONS: { value: 'DEBUG' | 'INFO' | 'WARNING' | 'ERROR'; label: string }[] = [
   { value: 'INFO', label: 'INFO 及以上（全流程）' },
@@ -106,6 +109,74 @@ export function AgentBridgePanel({
   const [jobStreamConnected, setJobStreamConnected] = useState(false)
   const logQueryCommittedRef = useRef('')
   const [committedLogQuery, setCommittedLogQuery] = useState('')
+
+  // Managed local/desktop resident Worker state
+  const [workerStatus, setWorkerStatus] = useState<ManagedWorkerStatus | null>(null)
+  const [workerRunner, setWorkerRunner] = useState<'codex' | 'gemini' | 'claude' | 'exec'>('codex')
+  const [workerExecCmd, setWorkerExecCmd] = useState('')
+  const [workerBusy, setWorkerBusy] = useState(false)
+  const [workerLogsOpen, setWorkerLogsOpen] = useState(false)
+
+  const loadWorkerStatus = async () => {
+    try {
+      const ws = await api.getManagedWorkerStatus()
+      setWorkerStatus(ws)
+      if (ws.running && ws.runner && ['codex', 'gemini', 'claude', 'exec'].includes(ws.runner)) {
+        setWorkerRunner(ws.runner as 'codex' | 'gemini' | 'claude' | 'exec')
+      } else if (!ws.running) {
+        setWorkerRunner((prev) => {
+          if (prev === 'exec') return prev
+          if (ws.detected_clis[prev]) return prev
+          if (ws.detected_clis.codex) return 'codex'
+          if (ws.detected_clis.gemini) return 'gemini'
+          if (ws.detected_clis.claude) return 'claude'
+          return prev
+        })
+      }
+    } catch {
+      // ignore if unavailable
+    }
+  }
+
+  const handleStartWorker = async () => {
+    setWorkerBusy(true)
+    setStatusMsg(null)
+    try {
+      const ws = await api.startManagedWorker({
+        runner: workerRunner,
+        exec_cmd: workerRunner === 'exec' ? workerExecCmd.trim() : '',
+        subjects: tokenSubjects.length > 0 ? tokenSubjects : [...ALL_SUBJECTS],
+        interval: 3,
+        max_retries: 3,
+      })
+      setWorkerStatus(ws)
+      setWorkerLogsOpen(true)
+      await loadAll(true)
+      setStatusMsg({
+        ok: true,
+        text: `桌面常驻 Worker 已启动（处理器：${ws.runner}，PID ${ws.pid ?? '-'}），将自动接单并按校验门禁回写待复核。`,
+      })
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '启动桌面托管 Worker 失败' })
+    } finally {
+      setWorkerBusy(false)
+    }
+  }
+
+  const handleStopWorker = async () => {
+    setWorkerBusy(true)
+    setStatusMsg(null)
+    try {
+      const ws = await api.stopManagedWorker()
+      setWorkerStatus(ws)
+      await loadAll(true)
+      setStatusMsg({ ok: true, text: '已停止桌面托管 Worker 并自动吊销其临时托管令牌。' })
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '停止桌面托管 Worker 失败' })
+    } finally {
+      setWorkerBusy(false)
+    }
+  }
 
   const loadLogs = async (
     opts?: {
@@ -204,6 +275,7 @@ export function AgentBridgePanel({
       if (cfg.setup_snippets[pref]) setSnippetTab(pref)
       onModeChange?.(cfg.ai_execution_mode, cfg.preferred_agent_name)
       void loadLogs(undefined, true)
+      void loadWorkerStatus()
     } catch (err) {
       setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '加载 Agent 接入配置失败' })
     } finally {
@@ -214,6 +286,15 @@ export function AgentBridgePanel({
   useEffect(() => {
     void loadAll()
   }, [])
+
+  // Refresh managed desktop worker logs & counters while running
+  useEffect(() => {
+    if (!workerStatus?.running) return
+    const timer = window.setInterval(() => {
+      void loadWorkerStatus()
+    }, 3500)
+    return () => window.clearInterval(timer)
+  }, [workerStatus?.running])
 
   // Real-time SSE stream for runtime diagnostics logs (auto-reconnects when filters change)
   useEffect(() => {
@@ -442,6 +523,16 @@ export function AgentBridgePanel({
       await loadAll(true)
     } catch (err) {
       setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '取消任务失败' })
+    }
+  }
+
+  const handleRetryJob = async (jobId: number) => {
+    try {
+      await api.retryAgentJob(jobId)
+      await loadAll(true)
+      setStatusMsg({ ok: true, text: `任务 #${jobId} 已重新入队，等待 Agent 接单。` })
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '重新入队失败' })
     }
   }
 
@@ -822,6 +913,139 @@ export function AgentBridgePanel({
         </div>
       </div>
 
+      {/* 2.8 Built-in Desktop Resident Worker Supervisor */}
+      {workerStatus && workerStatus.supported && (
+        <div className="space-y-3 rounded-2xl bg-white border border-slate-200/90 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Bot className="w-4 h-4 text-teal-700 shrink-0" />
+              <span className="text-xs font-semibold text-slate-900">
+                桌面常驻自动接单 Worker（一键托管）
+              </span>
+              {workerStatus.running ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10px] font-semibold">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  运行中 · PID {workerStatus.pid}
+                </span>
+              ) : (
+                <span className="rounded-full bg-slate-100 text-slate-600 px-2 py-0.5 text-[10px] font-semibold">
+                  已停止
+                </span>
+              )}
+              {(workerStatus.processed_count > 0 || workerStatus.failed_count > 0) && (
+                <span className="text-[11px] text-slate-500 tabular-nums">
+                  已回写 {workerStatus.processed_count} · 拦截/异常 {workerStatus.failed_count}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              {workerStatus.logs.length > 0 && (
+                <Button
+                  variant="glass"
+                  size="sm"
+                  type="button"
+                  onClick={() => setWorkerLogsOpen((v) => !v)}
+                >
+                  {workerLogsOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  {workerLogsOpen ? '收起输出' : `查看输出 (${workerStatus.logs.length})`}
+                </Button>
+              )}
+              {workerStatus.can_control &&
+                (workerStatus.running ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    type="button"
+                    disabled={workerBusy}
+                    onClick={() => void handleStopWorker()}
+                  >
+                    <Square className="w-3.5 h-3.5 text-rose-600" />
+                    {workerBusy ? '停止中…' : '停止 Worker'}
+                  </Button>
+                ) : (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    type="button"
+                    disabled={workerBusy || !workerStatus.worker_script_found}
+                    onClick={() => void handleStartWorker()}
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    {workerBusy ? '启动中…' : '一键启动自动接单'}
+                  </Button>
+                ))}
+            </div>
+          </div>
+
+          <p className="text-[11px] text-slate-500 leading-relaxed">
+            启动后由本机桌面服务托管运行 <code className="font-mono text-slate-700">agent-bridge/worker.py</code>，
+            自动签发临时分权令牌并通过进程环境变量传递（不落盘、停止即自动吊销），自动领取拍卷与变式任务并在失败时安全释放重试。
+          </p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">本机执行处理器</label>
+              <Select
+                aria-label="托管 Worker 处理器"
+                disabled={workerBusy || workerStatus.running}
+                value={workerRunner}
+                onChange={(e) => setWorkerRunner(e.target.value as 'codex' | 'gemini' | 'claude' | 'exec')}
+                className="w-full text-xs"
+              >
+                <option value="codex">
+                  Codex CLI {workerStatus.detected_clis.codex ? '（已检测到）' : '（未检测到）'}
+                </option>
+                <option value="gemini">
+                  Gemini CLI {workerStatus.detected_clis.gemini ? '（已检测到）' : '（未检测到）'}
+                </option>
+                <option value="claude">
+                  Claude Code CLI {workerStatus.detected_clis.claude ? '（已检测到）' : '（未检测到）'}
+                </option>
+                <option value="exec">自定义本地命令（--exec）</option>
+              </Select>
+            </div>
+            {workerRunner === 'exec' ? (
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  自定义处理器命令（从 stdin 读任务 JSON，向 stdout 写结果 JSON）
+                </label>
+                <Input
+                  aria-label="自定义 Worker 命令"
+                  disabled={workerBusy || workerStatus.running}
+                  value={workerExecCmd}
+                  onChange={(e) => setWorkerExecCmd(e.target.value)}
+                  placeholder="例如：python my_handler.py"
+                  className="w-full text-xs font-mono"
+                />
+              </div>
+            ) : (
+              <div className="flex items-end">
+                <div className="flex flex-wrap gap-1.5 text-[11px]">
+                  {(['codex', 'gemini', 'claude'] as const).map((cli) => (
+                    <span
+                      key={cli}
+                      className={`rounded-full px-2.5 py-1 border font-medium ${
+                        workerStatus.detected_clis[cli]
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : 'bg-slate-50 text-slate-400 border-slate-200'
+                      }`}
+                    >
+                      {cli} {workerStatus.detected_clis[cli] ? '✓ 已就绪' : '未安装'}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {workerLogsOpen && workerStatus.logs.length > 0 && (
+            <pre className="max-h-48 overflow-auto rounded-xl bg-slate-900 text-slate-100 p-3 text-[11px] leading-relaxed font-mono">
+              {workerStatus.logs.map((row) => `[${row.ts}] ${row.line}`).join('\n')}
+            </pre>
+          )}
+        </div>
+      )}
+
       {/* 3. Issue & Manage Scoped Tokens */}
       <div className="space-y-3 rounded-2xl bg-white border border-slate-200/90 p-4">
         <div className="flex items-center gap-2">
@@ -1070,9 +1294,11 @@ export function AgentBridgePanel({
                       className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                         j.status === 'completed'
                           ? 'bg-emerald-100 text-emerald-800'
-                          : j.status === 'cancelled'
-                            ? 'bg-slate-200 text-slate-600'
-                            : 'bg-teal-100 text-teal-800'
+                          : j.status === 'rejected'
+                            ? 'bg-rose-100 text-rose-800'
+                            : j.status === 'cancelled'
+                              ? 'bg-slate-200 text-slate-600'
+                              : 'bg-teal-100 text-teal-800'
                       }`}
                     >
                       {j.status === 'pending'
@@ -1081,7 +1307,9 @@ export function AgentBridgePanel({
                           ? 'Agent 处理中'
                           : j.status === 'completed'
                             ? '已验算回写'
-                            : '已取消'}
+                            : j.status === 'rejected'
+                              ? '失败待重试'
+                              : '已取消'}
                     </span>
                   </div>
                   {j.validation_error && (
@@ -1104,6 +1332,12 @@ export function AgentBridgePanel({
                         取消
                       </Button>
                     </>
+                  )}
+                  {(j.status === 'rejected' || j.status === 'cancelled') && (
+                    <Button variant="glass" size="sm" type="button" onClick={() => void handleRetryJob(j.id)}>
+                      <RefreshCw className="w-3 h-3" />
+                      重新入队
+                    </Button>
                   )}
                 </div>
               </div>

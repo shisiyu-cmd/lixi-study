@@ -391,9 +391,15 @@ def test_v5_figures_in_generated_papers_exports_and_manual_crop(client, school, 
         spec = item["figure_spec"]
         assert spec["strict_match"] and spec["type"] == "vt_graph"
         params = spec["params"]
-        assert params["brake"] == 2 * params["a"]
-        assert f"{params['t']} s" in item["stem"] and f">{params['t']}</text>" in item["figure_svg"]
-        assert "L198 44 L270 154" in item["figure_svg"]
+        if params.get("mode") == "accelerate_brake":
+            assert params["brake"] == 2 * params["a"]
+            assert f"{params['t']} s" in item["stem"] and f">{params['t']}</text>" in item["figure_svg"]
+            assert "L198 44 L270 154" in item["figure_svg"]
+        else:
+            assert params.get("mode") == "decel"
+            assert f"v_0={params['v0']}" in item["stem"] and f"v₀={params['v0']}" in item["figure_svg"]
+            assert f"a={params['a']}" in item["stem"] and f"−{params['a']} m/s²" in item["figure_svg"]
+    assert any(it["figure_spec"]["params"].get("mode") == "accelerate_brake" for it in p_phys["items"])
     pdf_bytes = client.get(API + f"/papers/{p_phys['id']}/pdf/student", headers=t).content
     assert pdf_bytes.startswith(b"%PDF")
     import pypdfium2 as pdfium

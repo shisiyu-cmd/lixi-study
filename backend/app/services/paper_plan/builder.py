@@ -9,7 +9,12 @@ from app.schemas.paper_requests import Blueprint
 from app.seeds.knowledge_graph import SUBJECT_LABELS
 from app.services.catalog import PEP_BOOK_TITLES, catalog
 from app.services.diagnosis.practice import practice_points
-from app.services.paper_plan import compatible_innovation_count, compute_module_summary, expand_blueprint_sections
+from app.services.paper_plan import (
+    compatible_innovation_count,
+    compatible_innovation_indices,
+    compute_module_summary,
+    expand_blueprint_sections,
+)
 from app.services.tiered_bank import EXAM_BLUEPRINTS
 from app.services.variants import (
     band_to_tier, book_of, ensure_section_slots, node_progression_key, order_selection_by_slots, plan,
@@ -235,9 +240,9 @@ def build_paper_plan(
             for i in range(n_sel)
             if expanded_meta[i]["question_kind"] != "multi_choice"
         ]
-        # Only mark slots whose assigned node has a genuinely slot-compatible innovation template!
-        compat_counts = {
-            i: compatible_innovation_count(
+        # Only mark slots whose assigned node has a genuinely unused slot-compatible innovation template!
+        compat_idxs_by_slot = {
+            i: compatible_innovation_indices(
                 stage,
                 b.subject,
                 selection[i][0].code,
@@ -247,17 +252,17 @@ def build_paper_plan(
             )
             for i in non_mc
         }
-        essay_back = [i for i in reversed(non_mc) if effective_slots[i] == "essay" and compat_counts[i] > 0]
-        other_back = [i for i in reversed(non_mc) if effective_slots[i] != "essay" and compat_counts[i] > 0]
+        essay_back = [i for i in reversed(non_mc) if effective_slots[i] == "essay" and compat_idxs_by_slot[i]]
+        other_back = [i for i in reversed(non_mc) if effective_slots[i] != "essay" and compat_idxs_by_slot[i]]
         ordered_inn = essay_back + other_back
-        used_per_key: Counter[tuple[str, str, str]] = Counter()
+        used_inn_pool_idxs: set[int] = set()
         for i in ordered_inn:
             if len(inn_slot_set) >= target_inn:
                 break
-            key = (selection[i][0].code, expanded_meta[i]["slot_kind"], expanded_meta[i]["question_kind"])
-            if used_per_key[key] < compat_counts[i]:
+            free_idx = next((p_idx for p_idx in compat_idxs_by_slot[i] if p_idx not in used_inn_pool_idxs), None)
+            if free_idx is not None:
                 inn_slot_set.add(i)
-                used_per_key[key] += 1
+                used_inn_pool_idxs.add(free_idx)
         if inn_only and len(inn_slot_set) < n_sel:
             missing_idx = next(i for i in range(n_sel) if i not in inn_slot_set)
             nd_miss = selection[missing_idx][0]

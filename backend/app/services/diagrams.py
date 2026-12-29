@@ -102,13 +102,43 @@ def _fig_vt_graph(stem: str, params: dict | None = None) -> tuple[str, str]:
     return _svg_wrap(body), cap
 
 
+def _extract_explicit_incline_angle(text: str) -> int | None:
+    """Extract an incline angle ONLY when explicitly stated with an angle unit or angle keyword."""
+    s = str(text or "")
+    m = re.search(
+        r"(?:倾角|夹角|角度|θ|α)\s*(?:为|是|=)?\s*\$?\s*(\d{1,2})\s*(?:\^?\\?circ|°|\\degree|度)",
+        s,
+    )
+    if not m:
+        m = re.search(r"(?<!\d)(15|30|37|45|53|60)\s*(?:\^?\\?circ|°|\\degree|度)", s)
+    if m:
+        val = int(m.group(1))
+        if 10 <= val <= 75:
+            return val
+    return None
+
+
+def _extract_explicit_height_m(text: str) -> float | None:
+    """Extract incline height h in meters when explicitly specified in stem."""
+    return _opt_num_from(
+        text or "",
+        [
+            r"(?:高(?:度为?)?|斜面高)\s*\$?\s*h\s*=\s*([\d.]+)\s*(?:\\text\{\s*m\s*\}|m|米)",
+            r"\bh\s*=\s*([\d.]+)\s*(?:\\text\{\s*m\s*\}|m|米)",
+            r"(?:从|由)高\s*\$?\s*([\d.]+)\s*(?:\\text\{\s*m\s*\}|m|米)\s*(?:的)?(?:光滑|粗糙)?斜面",
+        ],
+    )
+
+
 def _draw_exact_incline(
     deg: int,
     *,
     mass_label: str = "m",
     angle_label: str | None = None,
     force_label: str = "f / F",
+    show_along_force: bool = True,
     horizontal_F: float | None = None,
+    height_label: str | None = None,
     B_val: Any = None,
     L_val: Any = None,
 ) -> str:
@@ -179,14 +209,22 @@ def _draw_exact_incline(
             f'<line x1="{fx1:.1f}" y1="{cy:.1f}" x2="{fx2:.1f}" y2="{cy:.1f}" stroke="#be123c" stroke-width="2" marker-end="url(#arr-rose)"/>',
             f'<text x="{fx1:.1f}" y="{cy - 8:.1f}" font-size="10.5" font-weight="bold" fill="#be123c">F={_fmt_num(float(horizontal_F))} N</text>',
         ]
-    else:
-        # Along-slope force f / F
+    elif show_along_force:
+        # Along-slope force f / F (drawn only when friction, pulling force, or B-field current is present)
         ux, uy = math.cos(rad), -math.sin(rad)
         fx2 = cx + 52.0 * ux
         fy2 = cy + 52.0 * uy
         parts += [
             f'<line x1="{cx:.1f}" y1="{cy:.1f}" x2="{fx2:.1f}" y2="{fy2:.1f}" stroke="#be123c" stroke-width="1.8" marker-end="url(#arr-rose)"/>',
             f'<text x="{min(308.0, fx2 + 6):.1f}" y="{max(16.0, fy2 - 4):.1f}" font-size="10.5" font-weight="bold" fill="#be123c">{_esc(force_label)}</text>',
+        ]
+
+    if height_label:
+        hx = min(306.0, x1 + 14.0)
+        parts += [
+            f'<line x1="{x1:.1f}" y1="{y2:.1f}" x2="{hx + 4:.1f}" y2="{y2:.1f}" stroke="#64748b" stroke-width="1" stroke-dasharray="3,2"/>',
+            f'<line x1="{hx:.1f}" y1="{y2 + 2:.1f}" x2="{hx:.1f}" y2="{y0 - 2:.1f}" stroke="#0369a1" stroke-width="1.2" stroke-dasharray="3,2"/>',
+            f'<text x="{min(334.0, hx + 6):.1f}" y="{(y2 + y0) / 2 + 4:.1f}" font-size="10" font-weight="bold" fill="#0369a1">{_esc(height_label)}</text>',
         ]
 
     if B_val is not None:
@@ -204,13 +242,41 @@ def _draw_exact_incline(
 def _fig_mechanics_block(stem: str) -> tuple[str, str]:
     text = stem or ""
     if any(k in text for k in ("斜面", "倾角", "θ", "30°", "37°", "45°", "53°")):
-        deg = 53 if "53" in text else 37 if "37" in text else 45 if "45" in text else 30
+        explicit_deg = _extract_explicit_incline_angle(text)
+        deg = explicit_deg if explicit_deg is not None else 30
+        ang_lbl = f"{explicit_deg}°" if explicit_deg is not None else "θ"
         m_val = _opt_num_from(text, [r"m\s*=\s*([\d.]+)", r"质量为?\s*\$?\s*([\d.]+)"])
         mass_lbl = f"{_fmt_num(m_val)}kg" if m_val is not None else "m"
-        ang_lbl = f"{deg}°" if str(deg) in text else "θ"
+        h_val = _extract_explicit_height_m(text)
+        height_lbl = f"h={_fmt_num(h_val)}m" if h_val is not None else None
         f_horiz = _opt_num_from(text, [r"水平推力[^0-9]*([\d.]+)"])
-        body = _draw_exact_incline(deg, mass_label=mass_lbl, angle_label=ang_lbl, horizontal_F=f_horiz)
-        return _svg_wrap(body), f"图：倾角 {ang_lbl} 斜面物块受力分析示意图"
+        is_smooth = "光滑" in text
+        has_friction = any(k in text for k in ("粗糙", "摩擦", "μ", "动摩擦"))
+        has_pull = any(k in text for k in ("拉力", "牵引力", "外力", "恒力", "沿斜面向上拉", "沿斜面向下推", "推力", "F=", "F ="))
+        show_along = (has_friction or has_pull) if is_smooth else True
+        if not show_along and not has_friction and not has_pull:
+            along_lbl = ""
+        elif has_friction and not has_pull:
+            along_lbl = "f"
+        elif has_pull and not has_friction:
+            along_lbl = "F"
+        else:
+            along_lbl = "f / F"
+        body = _draw_exact_incline(
+            deg,
+            mass_label=mass_lbl,
+            angle_label=ang_lbl,
+            force_label=along_lbl or "f / F",
+            show_along_force=show_along,
+            horizontal_F=f_horiz,
+            height_label=height_lbl,
+        )
+        if is_smooth and not show_along:
+            extra = f"（h={_fmt_num(h_val)} m）" if h_val is not None else ""
+            cap = f"图：{'倾角 ' + ang_lbl + ' ' if explicit_deg is not None else ''}光滑斜面下滑示意图{extra}"
+        else:
+            cap = f"图：倾角 {ang_lbl} 斜面物块受力分析示意图"
+        return _svg_wrap(body), cap
 
     if any(k in text for k in ("轻绳", "连接体", "相连", "m_1", "m₁")):
         m1 = _opt_num_from(text, [r"m_?1\s*=\s*([\d.]+)"])
@@ -248,23 +314,42 @@ def _fig_mechanics_block(stem: str) -> tuple[str, str]:
 
 def _fig_force_incline(stem: str, params: dict | None = None) -> tuple[str, str]:
     params = params or {}
-    deg = int(params.get("angle", 37 if "37" in (stem or "") else 53 if "53" in (stem or "") else 30))
+    text = stem or ""
+    param_angle = params.get("angle")
+    explicit_deg = int(param_angle) if param_angle is not None else _extract_explicit_incline_angle(text)
+    deg = explicit_deg if explicit_deg is not None else 30
+    ang_lbl = f"{explicit_deg}°" if explicit_deg is not None else "θ"
     mass = params.get("mass")
     mass_lbl = f"{_fmt_num(float(mass))}kg" if isinstance(mass, (int, float)) else (str(mass) if mass else "m")
+    height = params.get("height")
+    if height is None:
+        height = _extract_explicit_height_m(text)
+    height_lbl = f"h={_fmt_num(float(height))}m" if isinstance(height, (int, float)) else (str(height) if height else None)
     has_field = "B" in params
     f_horiz = params.get("F_horizontal")
+    is_smooth = bool(params.get("smooth")) or ("光滑" in text)
+    has_friction = bool(params.get("mu") is not None) or any(k in text for k in ("粗糙", "摩擦", "μ", "动摩擦"))
+    has_pull = bool(params.get("F_along") is not None) or any(k in text for k in ("拉力", "牵引力", "外力", "恒力", "F=", "F ="))
+    show_along = has_field or (has_friction or has_pull if is_smooth else True)
+    force_lbl = "I" if has_field else ("f" if (has_friction and not has_pull) else "F" if (has_pull and not has_friction) else "f / F")
     body = _draw_exact_incline(
         deg,
         mass_label=mass_lbl,
-        angle_label=f"{deg}°",
-        force_label="I" if has_field else "f / F",
+        angle_label=ang_lbl,
+        force_label=force_lbl,
+        show_along_force=show_along,
         horizontal_F=float(f_horiz) if f_horiz is not None else None,
+        height_label=height_lbl,
         B_val=params.get("B"),
         L_val=params.get("L"),
     )
-    cap = f"图：倾角 {deg}° 斜面上{'导体棒' if has_field else '物块'}受力分析示意图" + (
-        f"（B={params['B']} T）" if has_field else ""
-    )
+    if is_smooth and not show_along:
+        extra = f"（h={_fmt_num(float(height))} m）" if isinstance(height, (int, float)) else ""
+        cap = f"图：{'倾角 ' + ang_lbl + ' ' if explicit_deg is not None else ''}光滑斜面下滑示意图{extra}"
+    else:
+        cap = f"图：倾角 {ang_lbl} 斜面上{'导体棒' if has_field else '物块'}受力分析示意图" + (
+            f"（B={params['B']} T）" if has_field else ""
+        )
     return _svg_wrap(body), cap
 
 

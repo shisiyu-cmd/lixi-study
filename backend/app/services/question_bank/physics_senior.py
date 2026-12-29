@@ -331,6 +331,7 @@ def _sp07_m(rng: random.Random):
         f"由机械能守恒 $mgh=\\dfrac12mv^2$，得 $v=\\sqrt{{2gh}}={v}\\text{{ m/s}}$。",
         [v // 2, v + 5, h],
         unit="m/s",
+        figure_spec={"type": "force_incline", "params": {"height": h, "smooth": True}, "strict_match": True},
     )
 
 

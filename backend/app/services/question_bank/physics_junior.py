@@ -526,7 +526,7 @@ def _jp19_m(rng: random.Random):
     return mk(
         f"一辆汽车以 ${v}\\text{{ m/s}}$ 做匀速直线运动，若它受到的一切外力同时消失，此后汽车的速度是多少 m/s？",
         v,
-        "由牛顿第一定律，运动物体不受外力时保持原来的速度做匀速直线运动，故仍为 ${v}\\text{ m/s}$。",
+        f"由牛顿第一定律，运动物体不受外力时保持原来的速度做匀速直线运动，故仍为 ${v}\\text{{ m/s}}$。",
         [0, v * 2, v + 5],
         unit="m/s",
     )
@@ -631,6 +631,7 @@ def _jp23_h(rng: random.Random):
         f"机械能守恒 $mgh=\\dfrac12mv^2$，$v=\\sqrt{{2gh}}={v}\\text{{ m/s}}$。",
         [v // 2, v + 2, h],
         unit="m/s",
+        figure_spec={"type": "force_incline", "params": {"height": h, "smooth": True}, "strict_match": True},
     )
 
 

@@ -176,6 +176,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
   const [uncleanBannerDismissed, setUncleanBannerDismissed] = useState(false)
   const [activePaperDoc, setActivePaperDoc] = useState<Paper | undefined>(undefined)
   const openRequest = useRef(0)
+  const mainScrollRef = useRef<HTMLElement>(null)
   const studioActionsRef = useRef<{
     openPreflight?: () => void
     undo?: () => Promise<void>
@@ -255,6 +256,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
     chooseReview(undefined)
     setSelectedStudentId(null)
     setTab(next)
+    mainScrollRef.current?.scrollTo(0, 0)
     window.scrollTo(0, 0)
   }
   function navigate(next: NavTab) {
@@ -714,6 +716,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
   }, [tab, navTitle, computedSaveState, activePaperDoc, studioMetaTick])
 
   useEffect(() => {
+    mainScrollRef.current?.scrollTo(0, 0)
     window.scrollTo(0, 0)
   }, [tab, selectedStudentId])
   const navGroups: { label: string; items: { id: NavTab; label: string; icon: typeof LayoutDashboard }[] }[] =
@@ -778,118 +781,139 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
     )
   }
 
+  const isFullWorkbenchTab =
+    tab === 'papers' || tab === 'builder' || tab === 'exams' || tab === 'kg'
+
   return (
-    <div className="min-h-screen flex bg-[var(--bg-canvas)]">
-      {/* Collapsible Sidebar */}
-      <aside
-        aria-hidden={sidebarCollapsed || undefined}
-        className={`no-print shrink-0 sticky top-0 h-dvh bg-slate-50/90 backdrop-blur-md hidden md:flex flex-col justify-between transition-[width,opacity] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          sidebarCollapsed
-            ? 'w-0 opacity-0 border-r-0 overflow-hidden pointer-events-none'
-            : 'w-56 opacity-100 border-r border-slate-200/80'
-        }`}
-      >
-        <div className="overflow-y-auto w-56">
-          <div className="px-4 py-3.5 border-b border-slate-200/60 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 text-slate-900 min-w-0">
-              <div className="w-8 h-8 rounded-xl bg-teal-700 text-white flex items-center justify-center shrink-0 shadow-xs">
-                <BookOpen className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-[14.5px] font-bold tracking-tight leading-tight">理析学情</div>
-                <div className="text-[11px] text-slate-500 truncate mt-0.5">
-                  {dashboard?.tenant_name || user.tenants[0]?.name || '教学工作空间'}
+    <div className="min-h-screen md:h-dvh md:overflow-hidden flex bg-[var(--bg-canvas)]">
+      {/* Collapsible Sidebar + edge-docked quick collapse handle */}
+      <div className="no-print relative hidden md:flex shrink-0 h-dvh select-none">
+        <aside
+          aria-hidden={sidebarCollapsed || undefined}
+          className={`shrink-0 h-dvh bg-[#f5f7fa] flex flex-col justify-between transition-[width,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            sidebarCollapsed
+              ? 'w-0 opacity-0 border-r-0 overflow-hidden pointer-events-none'
+              : 'w-56 opacity-100 border-r border-[#d8e1eb]'
+          }`}
+        >
+          <div className="overflow-y-auto workbench-scroll w-56 flex-1 min-h-0">
+            <div className="px-3.5 h-11 border-b border-[#d8e1eb] flex items-center justify-between gap-2 bg-[#f6f8fa]">
+              <div className="flex items-center gap-2 text-slate-900 min-w-0">
+                <div className="w-7 h-7 rounded-lg bg-teal-700 text-white flex items-center justify-center shrink-0">
+                  <BookOpen className="w-4 h-4" strokeWidth={1.85} />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[13.5px] font-bold tracking-tight leading-tight">理析学情</div>
+                  <div className="text-[10.5px] text-slate-500 truncate leading-tight">
+                    {dashboard?.tenant_name || user.tenants[0]?.name || '教学工作空间'}
+                  </div>
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={toggleSidebar}
+                aria-label="收起侧栏"
+                title="收起左侧边栏 (Ctrl+B)"
+                className="w-7 h-7 rounded-md inline-flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 transition-colors shrink-0"
+              >
+                <PanelLeftClose className="w-4 h-4" strokeWidth={1.85} />
+              </button>
             </div>
-            <button
+
+            <nav className="p-2.5 space-y-3.5">
+              {navGroups.map((group) => (
+                <div key={group.label} className="space-y-0.5">
+                  <div className="px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-slate-400">
+                    {group.label}
+                  </div>
+                  {group.items.map((item) => {
+                    const Icon = item.icon
+                    const active = tab === item.id
+                    return (
+                      <Pressable
+                        key={item.id}
+                        aria-current={active ? 'page' : undefined}
+                        onClick={() => {
+                          setSelectedStudentId(null)
+                          navigate(item.id)
+                        }}
+                        className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-[13px] transition-colors border ${
+                          active
+                            ? 'teacher-active bg-white border-[#c7e6e1] text-teal-900 font-semibold'
+                            : 'border-transparent text-slate-600 hover:bg-white/80 hover:text-slate-900 font-medium'
+                        }`}
+                      >
+                        <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-teal-700' : 'text-slate-500'}`} strokeWidth={1.8} />
+                        <span className="truncate">{item.label}</span>
+                        {item.id === 'exams' && (dashboard?.pending_review_submissions || 0) > 0 && (
+                          <span className="ml-auto text-[11px] px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 font-bold tabular-nums">
+                            {dashboard?.pending_review_submissions}
+                          </span>
+                        )}
+                      </Pressable>
+                    )
+                  })}
+                </div>
+              ))}
+            </nav>
+          </div>
+
+          <div className="p-2.5 border-t border-[#d8e1eb] space-y-1.5 bg-[#f1f5f9] w-56 shrink-0">
+            <Button
+              variant="glass"
+              size="sm"
               type="button"
-              onClick={toggleSidebar}
-              aria-label="收起侧栏"
-              title="收起左侧边栏 (Ctrl+B)"
-              className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-white/90 transition-colors shrink-0"
+              onClick={() => setAboutState({ open: true, tab: 'sponsor' })}
+              className="w-full border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100"
             >
-              <PanelLeftClose className="w-4 h-4" />
-            </button>
-          </div>
-
-          <nav className="p-3 space-y-4">
-            {navGroups.map((group) => (
-              <div key={group.label} className="space-y-0.5">
-                <div className="px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-slate-400">
-                  {group.label}
-                </div>
-                {group.items.map((item) => {
-                  const Icon = item.icon
-                  const active = tab === item.id
-                  return (
-                    <Pressable
-                      key={item.id}
-                      aria-current={active ? 'page' : undefined}
-                      onClick={() => {
-                        setSelectedStudentId(null)
-                        navigate(item.id)
-                      }}
-                      className={`w-full flex items-center gap-2.5 px-3.5 py-2 rounded-full text-[13px] transition-all border ${
-                        active
-                          ? 'teacher-active bg-teal-50 border-teal-100 text-teal-900 font-semibold'
-                          : 'border-transparent text-slate-600 hover:bg-white/75 hover:text-slate-900 font-medium'
-                      }`}
-                    >
-                      <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-teal-700' : 'text-slate-400'}`} />
-                      <span className="truncate">{item.label}</span>
-                      {item.id === 'exams' && (dashboard?.pending_review_submissions || 0) > 0 && (
-                        <span className="ml-auto text-[11px] px-1.5 py-0.5 rounded-full bg-sky-100 text-sky-800 font-bold tabular-nums">
-                          {dashboard?.pending_review_submissions}
-                        </span>
-                      )}
-                    </Pressable>
-                  )
-                })}
+              <CupSoda className="w-4 h-4 text-amber-600" strokeWidth={1.8} />
+              请开发者喝奶茶
+            </Button>
+            <Button variant="glass" size="sm" onClick={onSwitchToParentPreview} className="w-full">
+              <Smartphone className="w-4 h-4" strokeWidth={1.8} />
+              切换至家长端视角
+            </Button>
+            <div className="flex items-center gap-2 px-1.5 pt-1">
+              <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-teal-100 text-xs text-teal-900 font-bold">
+                {user.full_name?.trim()[0] || '师'}
+              </span>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-800 truncate">{user.full_name}</div>
+                <div className="text-[11px] text-slate-400 truncate">{user.phone_or_email}</div>
               </div>
-            ))}
-          </nav>
-        </div>
-
-        <div className="p-3 border-t border-slate-200/60 space-y-2 bg-slate-50/50 w-56">
-          <Button
-            variant="glass"
-            size="sm"
-            type="button"
-            onClick={() => setAboutState({ open: true, tab: 'sponsor' })}
-            className="w-full border-amber-200/90 bg-amber-50/75 text-amber-900 hover:bg-amber-100/80"
-          >
-            <CupSoda className="w-3.5 h-3.5 text-amber-600" />
-            请开发者喝奶茶
-          </Button>
-          <Button variant="glass" size="sm" onClick={onSwitchToParentPreview} className="w-full">
-            <Smartphone className="w-3.5 h-3.5" />
-            切换至家长端视角
-          </Button>
-          <div className="flex items-center gap-2 px-2 py-1">
-            <span className="grid size-8 shrink-0 place-items-center rounded-full bg-teal-100 text-sm text-teal-900 font-bold">
-              {user.full_name?.trim()[0] || '师'}
-            </span>
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-slate-800 truncate">{user.full_name}</div>
-              <div className="text-[11px] text-slate-400 truncate">{user.phone_or_email}</div>
+              <Pressable
+                onClick={handleLogoutSafe}
+                title="退出登录"
+                className="ml-auto p-1.5 rounded-md text-slate-500 hover:text-rose-600 hover:bg-rose-50"
+              >
+                <LogOut className="w-4 h-4" strokeWidth={1.8} />
+              </Pressable>
             </div>
-            <Pressable
-              onClick={handleLogoutSafe}
-              title="退出登录"
-              className="ml-auto p-2 rounded-full text-slate-500 hover:text-rose-600 hover:bg-rose-50"
-            >
-              <LogOut className="w-4 h-4" />
-            </Pressable>
           </div>
-        </div>
-      </aside>
+        </aside>
+
+        <button
+          type="button"
+          onClick={toggleSidebar}
+          aria-label={sidebarCollapsed ? '展开导航边栏' : '收起导航边栏'}
+          title={sidebarCollapsed ? '展开左侧导航栏 (Ctrl+B)' : '收起左侧导航栏 (Ctrl+B)'}
+          className={`workbench-edge-handle absolute top-1/2 -translate-y-1/2 z-30 ${
+            sidebarCollapsed ? 'left-0 rounded-l-none border-l-0' : '-right-[9px]'
+          }`}
+        >
+          {sidebarCollapsed ? (
+            <PanelLeftOpen className="w-3.5 h-3.5" strokeWidth={2} />
+          ) : (
+            <PanelLeftClose className="w-3.5 h-3.5" strokeWidth={2} />
+          )}
+        </button>
+      </div>
 
       {/* Main Content */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar — minimal modern chrome: sidebar toggle + title on left, Settings popover on right */}
-        <header className="no-print sticky top-0 z-30 ui-glass-bar border-b border-slate-200/75 px-4 sm:px-5 h-13 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col md:overflow-hidden">
+        {/* Top Bar — native workbench toolbar matching Windows caption bar (#F6F8FA) */}
+        <header className="no-print shrink-0 z-30 bg-[#f6f8fa] border-b border-[#d8e1eb] px-3.5 h-11 flex items-center justify-between gap-2 select-none">
+          <div className="flex items-center gap-2 min-w-0">
             {sidebarCollapsed && (
               <Button
                 variant="glass"
@@ -900,7 +924,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
                 className="hidden md:inline-flex shrink-0"
                 onClick={toggleSidebar}
               >
-                <PanelLeftOpen className="w-4 h-4 text-teal-700" />
+                <PanelLeftOpen className="w-4 h-4 text-teal-700" strokeWidth={1.85} />
                 <span>展开侧栏</span>
               </Button>
             )}
@@ -1034,7 +1058,15 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
           />
         )}
 
-        <main key={tab} className="motion-enter flex-1 p-4 sm:p-6 max-w-[1380px] w-full mx-auto space-y-5">
+        <main
+          ref={mainScrollRef}
+          key={tab}
+          className={`motion-enter flex-1 min-h-0 md:overflow-y-auto workbench-scroll w-full space-y-3.5 ${
+            isFullWorkbenchTab
+              ? 'pl-5 pr-4 py-3 max-w-none'
+              : 'p-4 sm:p-5 max-w-[1460px] mx-auto'
+          }`}
+        >
           {baseError && (
             <LoadIssue
               message={baseError}
@@ -1453,7 +1485,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
 
         <StatusBar
           runtimeMode={buildInfo?.runtime_mode || (shell.connected ? 'desktop' : 'web')}
-          buildVersion={buildInfo?.product_version || '1.2.3'}
+          buildVersion={buildInfo?.product_version || '1.2.4'}
           updateAvailableVersion={updateAvailableVersion}
           saveState={computedSaveState}
           saveDetail={computedSaveDetail}

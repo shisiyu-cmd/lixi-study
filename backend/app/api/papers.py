@@ -1,6 +1,7 @@
 import io
 import json
 import random
+import re
 import secrets
 import statistics
 import zipfile
@@ -56,7 +57,7 @@ from app.services.paper_variations import (
     _pick_same_node_replacement, _renumber,
 )
 from app.services.paper_documents import _commit_with_revision, summary
-from app.services.paper_scoring import align_scores, verify_scores, needs_approval
+from app.services.paper_scoring import align_scores, needs_approval, prepare_persisted_items, verify_scores
 from app.services.paper_items import _QTYPE_LABELS, _difficulty_of, _public_item, _qtype_of, _tier_band
 
 router = APIRouter(prefix="/api/v1")
@@ -107,7 +108,7 @@ def clone_as_private_draft(db: Session, p, tenant_id: int, user_id: int, suffix:
     """Clone any accessible paper/draft into a fresh private draft owned by user_id."""
     from app.services.paper_snapshot import stamp_paper_manifest
 
-    cloned_items = [dict(it) for it in (p.items or [])]
+    cloned_items = align_scores([dict(it) for it in (p.items or [])])
     total = sum(int(it.get("points", 5)) for it in cloned_items)
     base_title = p.exam.title or "专项练习"
     title = base_title if base_title.endswith(suffix) else f"{base_title}{suffix}"
@@ -573,10 +574,11 @@ def clone_paper_to_draft(
 @router.get("/papers/{pid}/pdf/{kind}")
 def download(
     pid: int,
-    kind: Literal["student", "key", "card", "sheet", "zip", "word", "answers"],
+    kind: Literal["student", "key", "card", "sheet", "zip", "zip_student", "word", "answers"],
     layout: Layout | None = None,
     spacing: SpacingMode = "writing",
     expected_revision: str | None = None,
+    student_only: bool = False,
     user=Depends(get_current_user),
     tid: int | None = tenant_header,
     db: Session = Depends(get_db),
@@ -597,22 +599,30 @@ def download(
         )
     if kind == "card" and not omr.supports_card(p.items):
         raise HTTPException(422, f"OMR 识别卡只支持 1 至 {omr.MAX_ITEMS} 道四选项单选或多选题，请分卷或使用普通答题卡")
-    if kind == "zip":
+    if kind in ("zip", "zip_student"):
+        only_student = student_only or kind == "zip_student"
+        parts = ("student", "sheet") if only_student else ("student", "key", "sheet")
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-            for item in db.query(Paper).filter_by(exam_id=p.exam_id):
+            for item in db.query(Paper).filter_by(exam_id=p.exam_id).order_by(Paper.id.asc()):
                 _, item_role = access(db, user, tid, item.id)
                 if item_role != "teacher":
                     raise HTTPException(403, "无权导出该试卷")
-                sid = db.get(Enrollment, item.student_id).sid
-                for part in ("student", "key", "sheet"):
-                    _, data = preview_render.document(item, sid, part, layout or "a4_single", spacing=spacing)
+                enr = db.get(Enrollment, item.student_id)
+                stu_sid = enr.sid if enr else "________"
+                safe_name = re.sub(r'[\\/:*?"<>|\s]+', "", str(getattr(item.student, "name", "") or ""))[:20]
+                prefix = f"{safe_name}-{stu_sid}-{item.id}" if (only_student and safe_name) else f"{stu_sid}-{item.id}"
+                for part in parts:
+                    _, data = preview_render.document(item, stu_sid, part, layout or "a4_single", spacing=spacing)
                     suffix = "-" + (layout or "a4_single") if part == "sheet" else ""
-                    z.writestr(f"{sid}-{item.id}-{part}{suffix}.pdf", data)
+                    z.writestr(f"{prefix}-{part}{suffix}.pdf", data)
                 if omr.supports_card(item.items):
-                    z.writestr(f"{sid}-{item.id}-card.pdf", omr.pdf(item, sid, "card"))
+                    z.writestr(f"{prefix}-card.pdf", omr.pdf(item, stu_sid, "card"))
         return Response(buf.getvalue(), media_type="application/zip")
-    return Response(omr.pdf(p, sid, kind, layout=layout or "a4_single", spacing=spacing), media_type="application/pdf")
+    try:
+        return Response(omr.pdf(p, sid, kind, layout=layout or "a4_single", spacing=spacing), media_type="application/pdf")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 class ReplaceItemBody(BaseModel):
@@ -1229,14 +1239,14 @@ def grade(
 ):
     if len(answers) != len(p.items):
         raise HTTPException(422, "答案数量不符")
-    manual = any(i.get("kind") == "manual" for i in p.items)
-    verify_scores(p.items)
-    unreviewed_external = any(needs_approval(i) for i in p.items)
+    grading_items = prepare_persisted_items(p.items)
+    manual = any(i.get("kind") == "manual" for i in grading_items)
+    unreviewed_external = any(needs_approval(i) for i in grading_items)
     if p.submission_id:
         raise HTTPException(409, "这份练习已提交")
     if any(
         len(a) > (3000 if i.get("kind") == "manual" else 600 if i.get("kind") == "multi_blank" else 240)
-        for i, a in zip(p.items, answers)
+        for i, a in zip(grading_items, answers)
     ):
         raise HTTPException(422, "答案过长")
     total = p.total_score
@@ -1287,7 +1297,7 @@ def grade(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(image)
         sub.raw_images = ["/uploads/" + path.relative_to(get_settings().upload_path).as_posix()]
-    for i, (item, answer) in enumerate(zip(p.items, answers)):
+    for i, (item, answer) in enumerate(zip(grading_items, answers)):
         human = item.get("kind") == "manual"
         points = item.get("points", round(scores[i + 1] - scores[i], 2))
         needs_review = human
@@ -1350,7 +1360,7 @@ def grade(
                 ],
             )
         if image:
-            total_items = len(p.items)
+            total_items = len(grading_items)
             pts = omr.centers(i, total=total_items)
             y = pts[0][1]
             x1_px = max(40, pts[0][0] - 90) if total_items > 20 else 80

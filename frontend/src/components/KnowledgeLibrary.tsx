@@ -10,6 +10,7 @@ import {
   GitBranch,
   Lightbulb,
   Loader2,
+  PanelLeftOpen,
   Scale,
   Search,
   Sparkles,
@@ -36,6 +37,21 @@ export function KnowledgeLibrary({
   admin?: boolean
 }) {
   const [copiedDistill, setCopiedDistill] = useState(false)
+  const [dirFolded, setDirFolded] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('lixi_kb_dir_collapsed') === '1'
+    } catch {
+      return false
+    }
+  })
+  const toggleDir = (next: boolean) => {
+    setDirFolded(next)
+    try {
+      localStorage.setItem('lixi_kb_dir_collapsed', next ? '1' : '0')
+    } catch {
+      // ignore
+    }
+  }
   const model = useKnowledgeLibrary()
   const {
     data,
@@ -247,9 +263,29 @@ export function KnowledgeLibrary({
 
       {/* Split Master-Detail Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        <LibraryDirectory {...model} />
+        {!dirFolded && <LibraryDirectory {...model} onCollapse={() => toggleDir(true)} />}
         {/* Right Editorial Detail Workspace */}
-        <div className="lg:col-span-8 space-y-4">
+        <div className={`${dirFolded ? 'lg:col-span-12' : 'lg:col-span-8'} space-y-3`}>
+          {dirFolded && (
+            <div className="no-print flex items-center justify-between gap-2 rounded-lg border border-[#d5dfe9] bg-white px-3 py-1.5 text-xs select-none">
+              <Button
+                variant="glass"
+                size="sm"
+                type="button"
+                aria-label="展开教材目录栏"
+                title="展开左侧四级教材目录"
+                onClick={() => toggleDir(false)}
+              >
+                <PanelLeftOpen className="w-4 h-4 text-teal-700" strokeWidth={1.85} />
+                <span>展开教材目录</span>
+              </Button>
+              {activeNode && (
+                <span className="text-slate-500 truncate">
+                  当前：{activeNode.code} · {activeNode.name}
+                </span>
+              )}
+            </div>
+          )}
           {!activeNode ? (
             <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center text-sm text-slate-400">
               从左侧选择一个知识点，查看人教版蒸馏精讲卡、配套矢量图、先修关系与真题变式。

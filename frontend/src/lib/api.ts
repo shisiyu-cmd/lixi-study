@@ -899,7 +899,7 @@ export const api = {
       method: 'DELETE',
     }),
 
-  listAgentJobs: (status: 'pending' | 'claimed' | 'completed' | 'cancelled' | 'all' = 'all', limit = 30, resource?: {kind: 'draft' | 'paper'; id: number}) =>
+  listAgentJobs: (status: 'pending' | 'claimed' | 'completed' | 'rejected' | 'cancelled' | 'all' = 'all', limit = 30, resource?: {kind: 'draft' | 'paper'; id: number}) =>
     request<
       {
         id: number
@@ -908,8 +908,9 @@ export const api = {
         job_type: 'ai_variant' | 'grade_submission' | 'review_hints' | 'innovate_question' | 'step_check' | 'distill_card'
         target_agent: string
         target_agent_name: string
-        status: 'pending' | 'claimed' | 'completed' | 'cancelled'
+        status: 'pending' | 'claimed' | 'completed' | 'rejected' | 'cancelled'
         claimed_by_agent: string | null
+        retry_count?: number
         resource_kind: string
         resource_id: number | null
         slot_index: number | null
@@ -933,8 +934,9 @@ export const api = {
       job_type: 'ai_variant' | 'grade_submission' | 'review_hints' | 'innovate_question' | 'step_check' | 'distill_card'
       target_agent: string
       target_agent_name: string
-      status: 'pending' | 'claimed' | 'completed' | 'cancelled'
+      status: 'pending' | 'claimed' | 'completed' | 'rejected' | 'cancelled'
       claimed_by_agent: string | null
+      retry_count?: number
       resource_kind: string
       resource_id: number | null
       slot_index: number | null
@@ -985,6 +987,11 @@ export const api = {
 
   cancelAgentJob: (jobId: number) =>
     request<{ id: number; status: string }>(`/api/v1/agent-bridge/jobs/${jobId}/cancel`, {
+      method: 'POST',
+    }),
+
+  retryAgentJob: (jobId: number) =>
+    request<{ id: number; status: string }>(`/api/v1/agent-bridge/jobs/${jobId}/retry`, {
       method: 'POST',
     }),
 
@@ -1118,6 +1125,83 @@ export const api = {
       requires_relaunch: boolean
       message: string
     }>('/api/v1/system/update/rollback', {
+      method: 'POST',
+    }),
+
+  getManagedWorkerStatus: () =>
+    request<{
+      supported: boolean
+      can_control: boolean
+      worker_script_found: boolean
+      detected_clis: { codex: boolean; gemini: boolean; claude: boolean }
+      running: boolean
+      pid: number | null
+      runner: string
+      agent_kind: string
+      token_id: number | null
+      interval: number
+      max_retries: number
+      started_at: string | null
+      stopped_at: string | null
+      exit_code: number | null
+      processed_count: number
+      failed_count: number
+      last_activity_at: string | null
+      logs: { ts: string; line: string }[]
+    }>('/api/v1/agent-bridge/worker/status'),
+
+  startManagedWorker: (payload: {
+    runner: 'codex' | 'gemini' | 'claude' | 'exec'
+    exec_cmd?: string
+    subjects?: SubjectType[]
+    interval?: number
+    max_retries?: number
+  }) =>
+    request<{
+      supported: boolean
+      can_control: boolean
+      worker_script_found: boolean
+      detected_clis: { codex: boolean; gemini: boolean; claude: boolean }
+      running: boolean
+      pid: number | null
+      runner: string
+      agent_kind: string
+      token_id: number | null
+      interval: number
+      max_retries: number
+      started_at: string | null
+      stopped_at: string | null
+      exit_code: number | null
+      processed_count: number
+      failed_count: number
+      last_activity_at: string | null
+      logs: { ts: string; line: string }[]
+    }>('/api/v1/agent-bridge/worker/start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  stopManagedWorker: () =>
+    request<{
+      supported: boolean
+      can_control: boolean
+      worker_script_found: boolean
+      detected_clis: { codex: boolean; gemini: boolean; claude: boolean }
+      running: boolean
+      pid: number | null
+      runner: string
+      agent_kind: string
+      token_id: number | null
+      interval: number
+      max_retries: number
+      started_at: string | null
+      stopped_at: string | null
+      exit_code: number | null
+      processed_count: number
+      failed_count: number
+      last_activity_at: string | null
+      logs: { ts: string; line: string }[]
+    }>('/api/v1/agent-bridge/worker/stop', {
       method: 'POST',
     }),
 }

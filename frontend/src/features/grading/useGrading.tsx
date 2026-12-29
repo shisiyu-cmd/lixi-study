@@ -152,7 +152,44 @@ export function useGrading({
       const idx = selectedSub.questions.findIndex((q) => q.id === activeQId)
       if (idx < 0) return
       const cur = selectedSub.questions[idx]
-      if (/^[0-9]$/.test(e.key) && !(selectedSub.parser_provider === 'rubric' && cur.rubric?.length)) {
+      const lockRubric = selectedSub.parser_provider === 'rubric' && Boolean(cur.rubric?.length)
+      if (e.key === 'ArrowDown' || e.key === 'j' || e.key === 'J') {
+        e.preventDefault()
+        const nextQ = selectedSub.questions[idx + 1]
+        if (nextQ) setActiveQId(nextQ.id)
+      } else if (e.key === 'ArrowUp' || e.key === 'k' || e.key === 'K') {
+        e.preventDefault()
+        const prevQ = selectedSub.questions[idx - 1]
+        if (prevQ) setActiveQId(prevQ.id)
+      } else if ((e.key === 'f' || e.key === 'F') && !lockRubric) {
+        e.preventDefault()
+        setSelectedSub((prev) =>
+          prev
+            ? {
+                ...prev,
+                questions: prev.questions.map((q) =>
+                  q.id === cur.id
+                    ? { ...q, obtained_score: cur.max_score, is_correct: true, teacher_verified: true }
+                    : q,
+                ),
+              }
+            : prev,
+        )
+      } else if ((e.key === 'z' || e.key === 'Z') && !lockRubric) {
+        e.preventDefault()
+        setSelectedSub((prev) =>
+          prev
+            ? {
+                ...prev,
+                questions: prev.questions.map((q) =>
+                  q.id === cur.id
+                    ? { ...q, obtained_score: 0, is_correct: false, teacher_verified: true }
+                    : q,
+                ),
+              }
+            : prev,
+        )
+      } else if (/^[0-9]$/.test(e.key) && !lockRubric) {
         e.preventDefault()
         const num = Math.min(cur.max_score, Number(e.key))
         setSelectedSub((prev) =>
@@ -184,7 +221,8 @@ export function useGrading({
               }
             : prev,
         )
-        const nextQ = selectedSub.questions[idx + 1]
+        const nextUnverified = selectedSub.questions.slice(idx + 1).find((q) => !q.teacher_verified)
+        const nextQ = nextUnverified || selectedSub.questions[idx + 1]
         if (nextQ) setActiveQId(nextQ.id)
       }
     }

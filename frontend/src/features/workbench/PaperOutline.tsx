@@ -1,11 +1,11 @@
 import './PaperOutline.css'
-import { Plus, Send } from 'lucide-react'
+import { PanelLeftClose, Plus, Send } from 'lucide-react'
 import { kinds } from '../../components/Answers'
 import { Button, Card, Hint, Input, Pressable, Select } from '../../components/ui'
 
 import { blank } from './models'
 import type { useEditor } from './useEditor'
-export function PaperOutline(model: ReturnType<typeof useEditor>) {
+export function PaperOutline(model: ReturnType<typeof useEditor> & { onCollapse?: () => void }) {
   const {
     doc,
     modified,
@@ -28,11 +28,25 @@ export function PaperOutline(model: ReturnType<typeof useEditor>) {
   return (
     <>
       <Card>
-        <div className="flex flex-wrap items-center gap-2.5 justify-between">
-          <h2>题目清单</h2>
-          <Hint>
-            {doc.items.length} 题 · {sum} 分
-          </Hint>
+        <div className="flex items-center gap-2 justify-between">
+          <div className="min-w-0">
+            <h2>题目清单</h2>
+            <Hint>
+              {doc.items.length} 题 · {sum} 分
+            </Hint>
+          </div>
+          {model.onCollapse && (
+            <button
+              type="button"
+              onClick={model.onCollapse}
+              aria-label="收起题目清单栏"
+              title="收起左侧题目清单栏，全宽编辑或预览"
+              className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-xs font-medium text-slate-500 hover:text-teal-900 hover:bg-teal-50 border border-transparent hover:border-teal-200 transition-colors shrink-0 select-none"
+            >
+              <PanelLeftClose className="w-4 h-4" strokeWidth={1.85} />
+              <span>收起</span>
+            </button>
+          )}
         </div>
         <div className="space-y-1 max-h-96 overflow-y-auto">
           {doc.items.map((it, i) => (

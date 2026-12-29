@@ -84,6 +84,7 @@ interface Props {
   layout: Layout
   spacing: SpacingMode
   onSheet: () => void
+  onJumpToQuestion?: (index: number) => void
   busy: boolean
   initialPage?: number
   onPageChange?: (page: number) => void
@@ -99,6 +100,7 @@ export function ProofPageView({
   spacing,
   kind,
   onSheet,
+  onJumpToQuestion,
   busy,
   initialPage,
   onPageChange,
@@ -128,12 +130,28 @@ export function ProofPageView({
       })
     return () => abort.abort()
   }, [root, query, paper, attempt])
-  if (error)
+  if (error) {
+    const qMatch = error.match(/第\s*(\d+)\s*题/)
+    const badQNo = qMatch ? Number(qMatch[1]) : null
+    const canJump = Boolean(onJumpToQuestion && badQNo && badQNo >= 1 && badQNo <= paper.items.length)
     return (
-      <div className="p-6 text-center" role="alert">
-        {error} <Button onClick={retry}>重试</Button>
+      <div className="p-6 text-center space-y-3" role="alert">
+        <div className="text-sm text-rose-800 bg-rose-50 border border-rose-200 rounded-xl px-4 py-3 inline-block max-w-2xl text-left">
+          {error}
+        </div>
+        <div className="flex items-center justify-center gap-2">
+          {canJump && badQNo != null && (
+            <Button variant="primary" size="sm" onClick={() => onJumpToQuestion?.(badQNo - 1)}>
+              定位到第 {badQNo} 题核对
+            </Button>
+          )}
+          <Button variant="secondary" size="sm" onClick={retry}>
+            重试
+          </Button>
+        </div>
       </div>
     )
+  }
   if (!result || result.paper !== paper)
     return (
       <div className="stage-loading" role="status">
@@ -166,6 +184,10 @@ export function ProofPageView({
         showRail={showRail}
         onToggleRail={onToggleRail}
         renderPage={(index, mini, active) => {
+          const dpr = typeof window !== 'undefined' ? Math.min(2, Math.max(1, window.devicePixelRatio || 1)) : 1
+          const pageScale = mini
+            ? Number(Math.min(1.1, 0.65 * dpr).toFixed(2))
+            : Number(Math.min(2.5, Math.max(1.85, 1.65 * dpr)).toFixed(2))
           const url =
             root +
             '/preview-pages/' +
@@ -175,7 +197,7 @@ export function ProofPageView({
             '&revision=' +
             meta.revision +
             '&scale=' +
-            (mini ? 0.5 : 1.7)
+            pageScale
           return (
             <ProofImage
               key={url}

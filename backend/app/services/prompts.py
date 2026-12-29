@@ -144,9 +144,18 @@ def build_agent_job_instruction(
     resource_id: int | None,
     slot_index: int | None,
     payload: dict[str, Any],
+    mode: str = "mcp",
 ) -> str:
-    """Build a versioned, prompt-injection-safe instruction string for any external Agent."""
+    """Build a versioned, prompt-injection-safe instruction string (NEVER includes host filesystem paths)."""
     p = payload or {}
+    worker_mode = mode == "worker"
+
+    def _finish(tool_name: str, extra: str = "") -> str:
+        if worker_mode:
+            return "完成后请仅向标准输出返回严格合法的结果 JSON 对象，由本地常驻进程代为校验并提交（切勿自行重复调用 MCP 提交工具）。"
+        suffix = f"（{extra}）" if extra else ""
+        return f"完成后调用 {tool_name}(job_id={job_id}, ...) 提交{suffix}。"
+
     if job_type == "ai_variant":
         orig = wrap_untrusted_data("original_question", p.get("original_stem") or "按指定考点与难度独立创作新情境变式", max_len=1500)
         return (
@@ -156,17 +165,22 @@ def build_agent_job_instruction(
             f"{DATA_FENCE_RULE}\n{orig}\n"
             f"要求：保留同一考点与难度，设计全新的现实情境或推理路径（严禁只改数字）；"
             f"单选题必须提供 4 个互异选项且答案明确，必须提供独立计算表达式 verify_expr（如 2*10+5，不可只重复答案常数）与 answer_value 供本地 SymPy 独立验算；"
-            f"完成后调用 lixi_submit_variant(job_id={job_id}, ...) 提交并通过本地验算。"
+            f"{_finish('lixi_submit_variant', '并通过本地验算')}"
         )
     if job_type == "grade_submission":
-        imgs = p.get("local_image_paths") or p.get("raw_images") or []
+        img_count = int(p.get("image_count") or 0)
+        if worker_mode:
+            img_hint = f"共 {img_count} 页原卷图（由本地常驻进程下载到隔离临时目录并通过下方临时文件列表提供）"
+        else:
+            idx_range = f"0..{img_count - 1}" if img_count > 1 else "0"
+            img_hint = f"共 {img_count} 页原卷图（请调用 lixi_get_job_image(job_id={job_id}, image_index={idx_range}) 按页读取原图）"
         return (
             f"[{PROMPT_VERSIONS['exam_parse_whole']}] 理析学情拍卷批改任务 #{job_id}\n"
             f"学科：{subject}｜提交号：{resource_id}｜试卷：{p.get('exam_title', '')}｜满分：{p.get('expected_total_score', 100)}\n"
             f"{DATA_FENCE_RULE}\n"
-            f"试卷图片：{imgs}\n"
-            f"要求：逐题识别题干与学生作答、对照采分点判分并标注错因与考点代码；"
-            f"完成后调用 lixi_submit_grading(job_id={job_id}, ...) 写入待复核队列（严禁跳过教师复核）。"
+            f"原卷获取：{img_hint}\n"
+            f"要求：逐题识别题干与学生作答、对照采分点判分并标注错因与考点代码；每题必须显式提供 max_score、obtained_score、confidence(0~1) 与合法页码 page；"
+            f"{_finish('lixi_submit_grading', '写入待复核队列，严禁跳过教师复核')}"
         )
     if job_type == "review_hints":
         qs = p.get("questions") or []
@@ -175,7 +189,7 @@ def build_agent_job_instruction(
             f"提交号：{resource_id}｜待核验主观题：{len(qs)} 道\n"
             f"{DATA_FENCE_RULE}\n"
             f"要求：仅依据题干、学生作答摘要和采分点逐条给出命中/部分命中/未命中/待核对及简短依据，严禁改动任何分数；"
-            f"完成后调用 lixi_submit_review_hints(job_id={job_id}, items=[{{'id': 题ID, 'checks': [...]}}]) 提交。"
+            f"{_finish('lixi_submit_review_hints', 'items 列表格式')}"
         )
     if job_type == "innovate_question":
         mat = wrap_untrusted_data("background_material", p.get("background_material") or "", max_len=1200)
@@ -184,7 +198,7 @@ def build_agent_job_instruction(
             f"学科：{subject}｜考点：{p.get('node_code', '')} {p.get('node_name', '')}｜形态：{p.get('innovation_type', 'tech_context')}\n"
             f"{DATA_FENCE_RULE}\n{mat}\n"
             f"要求：结合素材命制贴合中高考要求的高质量原创创新题（含明确答案、完整解析、适用条件与采分点）；"
-            f"完成后调用 lixi_submit_innovate_question(job_id={job_id}, ...) 提交并通过本地校验。"
+            f"{_finish('lixi_submit_innovate_question', '并通过本地校验')}"
         )
     if job_type == "distill_card":
         excerpt = wrap_untrusted_data("textbook_excerpt", p.get("raw_text") or "", max_len=3000)
@@ -193,14 +207,19 @@ def build_agent_job_instruction(
             f"考点：{p.get('node_code', '')} {p.get('node_name', '')}｜教材：{p.get('textbook_book', '')} · {p.get('section_title', '')}\n"
             f"{DATA_FENCE_RULE}\n{excerpt}\n"
             f"要求：原创转述核心概念、适用前提与边界条件、经典解题模型与易错陷阱（严禁照搬原文）；"
-            f"完成后调用 lixi_submit_knowledge_card(job_id={job_id}, ...) 保存。"
+            f"{_finish('lixi_submit_knowledge_card', '保存')}"
         )
+    step_img_hint = (
+        "由本地常驻进程下载到隔离临时目录并提供临时文件路径"
+        if worker_mode
+        else f"请调用 lixi_get_job_image(job_id={job_id}, image_index=0) 获取照片"
+    )
     return (
         f"[{PROMPT_VERSIONS['step_photo_rubric']}] 理析学情手写解答步骤拍照核对任务 #{job_id}\n"
         f"学科：{subject}｜题位：{(slot_index or 0) + 1}\n"
         f"{DATA_FENCE_RULE}\n"
-        f"手写照片：{p.get('local_image_path') or p.get('step_image_url', '')}\n"
+        f"手写照片：{step_img_hint}\n"
         f"采分点：{p.get('rubric', [])}\n"
         f"要求：对照采分点逐条判定 hit/partial/miss 并给出照片依据；"
-        f"完成后调用 lixi_submit_step_check(job_id={job_id}, ...) 回写结果。"
+        f"{_finish('lixi_submit_step_check', '回写结果')}"
     )

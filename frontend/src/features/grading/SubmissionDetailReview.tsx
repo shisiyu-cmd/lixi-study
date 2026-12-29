@@ -22,6 +22,7 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
   const [copiedPrompt, setCopiedPrompt] = useState('')
   const [savingBankQid, setSavingBankQid] = useState<number | null>(null)
   const [confirmMaxAdjust, setConfirmMaxAdjust] = useState(false)
+  const [focusPriorityOnly, setFocusPriorityOnly] = useState(false)
   const toast = useToast()
   const {
     onOpenStudentReport,
@@ -47,6 +48,7 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
 
   useEffect(() => {
     setConfirmMaxAdjust(false)
+    setFocusPriorityOnly(false)
   }, [selectedSub?.id])
 
   useEffect(() => {
@@ -122,6 +124,50 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
     }),
     { earned: 0, possible: 0 },
   )
+
+  const OBJECTIVE_TYPES = new Set(['choice', 'single_choice', 'multi_choice', 'blank', 'fill'])
+  const isHighConfObjective = (q: NonNullable<typeof selectedSub>['questions'][number]) => {
+    if (!OBJECTIVE_TYPES.has(q.question_type)) return false
+    if (q.confidence < 0.9) return false
+    if (q.appeal) return false
+    if (q.audit_flags && q.audit_flags.length > 0) return false
+    if (q.rubric && q.rubric.some((r) => r.status === 'pending')) return false
+    return true
+  }
+  const isPriorityQuestion = (q: NonNullable<typeof selectedSub>['questions'][number]) =>
+    !q.teacher_verified && (!isHighConfObjective(q) || q.confidence < 0.85)
+
+  const highConfUnverifiedCount = selectedSub
+    ? selectedSub.questions.filter((q) => !q.teacher_verified && isHighConfObjective(q)).length
+    : 0
+  const priorityQuestionCount = selectedSub ? selectedSub.questions.filter(isPriorityQuestion).length : 0
+  const visibleQuestions = selectedSub
+    ? focusPriorityOnly
+      ? selectedSub.questions.filter(isPriorityQuestion)
+      : selectedSub.questions
+    : []
+
+  const handleBatchVerifyHighConf = () => {
+    if (!selectedSub || selectedSub.status !== 'review_needed' || highConfUnverifiedCount === 0) return
+    let count = 0
+    model.setSelectedSub((prev) => {
+      if (!prev) return prev
+      const nextQs = prev.questions.map((q) => {
+        if (!q.teacher_verified && isHighConfObjective(q)) {
+          count += 1
+          return { ...q, teacher_verified: true }
+        }
+        return q
+      })
+      return { ...prev, questions: nextQs }
+    })
+    const firstPriority = selectedSub.questions.find(isPriorityQuestion)
+    if (firstPriority) setActiveQId(firstPriority.id)
+    toast(
+      `已在草稿中批量标记 ${count || highConfUnverifiedCount} 道高置信度客观题为已核（仍需检查其余题并点击「保存并确认入库」）。`,
+      'success',
+    )
+  }
 
   async function checkSteps(model: boolean) {
     if (!selectedSub || selectedSub.status !== 'review_needed') return
@@ -330,11 +376,35 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
               </Button>
             </div>
           )}
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="secondary" size="sm" onClick={() => setCrossOpen(true)}>
               <Users className="w-3.5 h-3.5" />
               整班同题复核
             </Button>
+            {selectedSub.status === 'review_needed' && (
+              <>
+                <Button
+                  variant={focusPriorityOnly ? 'primary' : 'glass'}
+                  size="sm"
+                  type="button"
+                  onClick={() => setFocusPriorityOnly((v) => !v)}
+                >
+                  {focusPriorityOnly ? '显示全部题目' : `仅看重点待核题 (${priorityQuestionCount})`}
+                </Button>
+                {highConfUnverifiedCount > 0 && (
+                  <Button
+                    variant="glass"
+                    size="sm"
+                    type="button"
+                    disabled={saving}
+                    onClick={handleBatchVerifyHighConf}
+                  >
+                    <Check className="w-3.5 h-3.5 text-emerald-700" />
+                    一键核验高置信度客观题 ({highConfUnverifiedCount})
+                  </Button>
+                )}
+              </>
+            )}
             {onOpenStudentReport && (
               <Button
                 variant="secondary"
@@ -364,10 +434,12 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
 
           <div className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
             <span>
-              极速快捷键复核：点击任意题卡选中后，按键盘{' '}
-              <kbd className="px-1 py-0.5 bg-white border rounded font-mono">0-9</kbd> 改分，按{' '}
-              <kbd className="px-1 py-0.5 bg-white border rounded font-mono">Enter</kbd>{' '}
-              标记已核并跳至下一题。
+              极速快捷键复核：选中题卡后按{' '}
+              <kbd className="px-1 py-0.5 bg-white border rounded font-mono">0-9</kbd> 改分、
+              <kbd className="px-1 py-0.5 bg-white border rounded font-mono">F</kbd> 满分、
+              <kbd className="px-1 py-0.5 bg-white border rounded font-mono">Z</kbd> 零分、
+              <kbd className="px-1 py-0.5 bg-white border rounded font-mono">↑/↓</kbd> 切题、
+              <kbd className="px-1 py-0.5 bg-white border rounded font-mono">Enter</kbd> 标记已核并跳至下一待核题。
             </span>
             <span className="text-teal-700 font-medium">
               当前焦点：
@@ -395,7 +467,15 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
             )}
 
             <fieldset disabled={selectedSub.status !== 'review_needed'} className={`${selectedSub.raw_images.length > 0 ? 'lg:col-span-7' : ''} space-y-3`}>
-              {selectedSub.questions.map((q) => {
+              {focusPriorityOnly && visibleQuestions.length === 0 && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+                  <span>全部重点待核题均已核验完成，可直接点击上方「保存并确认入库」或切回全部题目抽查。</span>
+                  <Button size="sm" variant="glass" type="button" onClick={() => setFocusPriorityOnly(false)}>
+                    显示全部题目
+                  </Button>
+                </div>
+              )}
+              {visibleQuestions.map((q) => {
                 const lowConf = q.confidence < 0.8 && !q.teacher_verified
                 const isFocused = activeQId === q.id
                 return (
@@ -426,6 +506,11 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
                         <span className="text-xs font-bold px-2 py-0.5 rounded bg-slate-900 text-white">
                           第 {q.question_no} 题
                         </span>
+                        {q.teacher_verified && (
+                          <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
+                            <Check className="w-3 h-3" /> 已核
+                          </span>
+                        )}
                         <span className="text-xs text-slate-500">
                           {(
                             {

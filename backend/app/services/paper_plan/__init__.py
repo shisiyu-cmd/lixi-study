@@ -15,6 +15,7 @@ from .contracts import (
 from .validate import (
     compatible_innovation_codes,
     compatible_innovation_count,
+    compatible_innovation_indices,
     compute_module_summary,
     is_raw_innovation_compatible,
     validate_generated_items,
@@ -34,6 +35,7 @@ __all__ = [
     "normalize_planned_slot",
     "compatible_innovation_codes",
     "compatible_innovation_count",
+    "compatible_innovation_indices",
     "compute_module_summary",
     "is_raw_innovation_compatible",
     "validate_generated_items",

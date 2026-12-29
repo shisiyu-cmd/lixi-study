@@ -1,9 +1,9 @@
 .paper-preview { min-width: 0; container-type: inline-size; }
 .stage-toolbar, .stage-dock, .stage-tools {
-  color: #334155; background: rgba(255,255,255,.95); backdrop-filter: blur(18px);
-  border: 1px solid #dce5ed; box-shadow: 0 3px 12px #1e3a5f09;
+  color: #334155; background: #ffffff;
+  border: 1px solid #d5dfe9; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
 }
-.stage-toolbar { display: grid; gap: 9px; border-radius: 16px; padding: 12px; }
+.stage-toolbar { display: grid; gap: 8px; border-radius: 10px; padding: 9px 12px; }
 .stage-toolbar > div, .stage-toolbar-sub-left, .stage-actions, .stage-proof-label, .stage-dock, .stage-dock > div {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
 }
@@ -12,14 +12,14 @@
 .stage-toolbar .ui-segments > button { padding: 7px 11px; min-height: 32px; font-size: 12px; white-space: nowrap; }
 .stage-actions { margin-left: auto; gap: 4px; }
 .stage-format {
-  color: #115e59; font-weight: 500; background: #f0fdfa; padding: 6px 10px;
-  border: 1px solid #ccfbf1; border-radius: 30px; font-size: 12px;
+  color: #115e59; font-weight: 500; background: #f0fdfa; padding: 4px 9px;
+  border: 1px solid #ccfbf1; border-radius: 6px; font-size: 12px;
 }
-.stage-proof-label { padding: 0 6px; font-size: 13px; color: #334155; }
+.stage-proof-label { padding: 0 4px; font-size: 12.5px; color: #334155; }
 .sheet-stage {
-  display: grid; grid-template-columns: 0px minmax(0, 1fr); grid-template-rows: clamp(430px, 65dvh, 900px) auto;
-  overflow: hidden; background: #e5ebf3; border-radius: 16px; border: 1px solid #d6e0ec;
-  transition: grid-template-columns 240ms cubic-bezier(.22, 1, .36, 1);
+  display: grid; grid-template-columns: 0px minmax(0, 1fr); grid-template-rows: clamp(460px, calc(100dvh - 240px), 960px) auto;
+  overflow: hidden; background: #dfe6ef; border-radius: 10px; border: 1px solid #cbd5e1;
+  transition: grid-template-columns 220ms cubic-bezier(.22, 1, .36, 1);
 }
 .sheet-stage[data-rail=true] { grid-template-columns: 152px minmax(0, 1fr); }
 .stage-strip {
@@ -92,14 +92,14 @@
 .stage-proof { font-size: 24px; }
 .stage-proof img { width: 100%; height: 100%; object-fit: contain; }
 .stage-dock {
-  grid-column: 1/-1; gap: 4px 18px; margin: 2px auto 10px; padding: 5px 8px;
-  width: fit-content; max-width: calc(100% - 12px); justify-content: center; border-radius: 26px;
-  font-size: 12px; font-variant-numeric: tabular-nums; box-shadow: 0 2px 8px #1e3a5f0d;
+  grid-column: 1/-1; gap: 4px 16px; margin: 4px auto 8px; padding: 4px 8px;
+  width: fit-content; max-width: calc(100% - 12px); justify-content: center; border-radius: 8px;
+  font-size: 12px; font-variant-numeric: tabular-nums; box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06);
 }
 .stage-dock > div { justify-content: center; gap: 3px; }
 .stage-dock button {
-  display: inline-flex; align-items: center; gap: 1px; font-weight: 550; line-height: 1;
-  min-height: 32px; padding-inline: 7px; border-radius: 20px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 2px; font-weight: 550; line-height: 1;
+  min-height: 28px; padding-inline: 8px; border-radius: 6px; cursor: pointer;
 }
 .stage-dock button[aria-pressed=true], .stage-dock button:enabled:hover { background: #e4f5f3; color: #115e59; }
 .stage-dock button:disabled { opacity: .38; cursor: default; }

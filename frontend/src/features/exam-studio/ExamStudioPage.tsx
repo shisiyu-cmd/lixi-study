@@ -1,4 +1,4 @@
-import { ShieldCheck, Sparkles } from 'lucide-react'
+import { PanelLeftClose, PanelLeftOpen, ShieldCheck, Sparkles } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Button, Card, Collapse, EmptyState, Meter, Notice, SectionHeader } from '../../components/ui'
 
@@ -88,7 +88,7 @@ export function ExamStudioPage(props: StudioProps) {
       </Card>
     )
   return (
-    <div className="space-y-4 outline-none" ref={settingsRef} tabIndex={-1} role="region" aria-label={teacher ? '智能出卷工作台' : '学习任务'}>
+    <div className="space-y-3 outline-none" ref={settingsRef} tabIndex={-1} role="region" aria-label={teacher ? '智能出卷工作台' : '学习任务'}>
       <Notice message={msg} />
       {model.conflictMsg && (
         <div
@@ -113,14 +113,15 @@ export function ExamStudioPage(props: StudioProps) {
           description={model.draft ? '当前仅生成试卷，可编辑和导出，不会派发给学生。' : '按学情和教学进度安排练习'}
           action={
             <div className="flex flex-wrap items-center gap-2">
-              <div role="group" aria-label="题库与创新" className="ui-glass-bar flex flex-wrap items-center gap-1 rounded-full p-1">
+              <div role="group" aria-label="题库与创新" className="ui-glass-bar flex flex-wrap items-center gap-1 rounded-lg border p-1">
               {bank}
               <Button variant="glass" size="sm" onClick={() => setInnModalOpen(true)}>
-                <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                <Sparkles className="w-4 h-4 text-indigo-600" strokeWidth={1.8} />
                 校本题库与创新题
               </Button>
               </div>
-              <Button onClick={() => fold(!folded)} aria-expanded={!folded}>
+              <Button variant="glass" size="sm" onClick={() => fold(!folded)} aria-expanded={!folded}>
+                {folded ? <PanelLeftOpen className="w-4 h-4 text-teal-700" strokeWidth={1.85} /> : <PanelLeftClose className="w-4 h-4" strokeWidth={1.85} />}
                 {folded ? '展开设置' : '收起设置'}
               </Button>
             </div>
@@ -128,12 +129,26 @@ export function ExamStudioPage(props: StudioProps) {
         />
       )}
 
-      <div className={teacher ? 'studio-layout' : 'space-y-4'} data-folded={folded}>
+      <div className={teacher ? 'studio-layout relative' : 'space-y-3'} data-folded={folded}>
         {!onlyTasks && (
           <Collapse open={!folded}>
             <Card className="no-print studio-settings">
               <SectionHeader
                 title={teacher ? '01　试卷结构' : student ? '举一反三' : '今晚 20 分钟巩固练习'}
+                action={
+                  teacher ? (
+                    <button
+                      type="button"
+                      onClick={() => fold(true)}
+                      aria-label="收起出卷设置栏"
+                      title="收起左侧出卷设置栏，专注预览试卷"
+                      className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-xs font-medium text-slate-500 hover:text-teal-900 hover:bg-teal-50 border border-transparent hover:border-teal-200 transition-colors shrink-0 select-none"
+                    >
+                      <PanelLeftClose className="w-4 h-4" strokeWidth={1.85} />
+                      <span>收起</span>
+                    </button>
+                  ) : undefined
+                }
               />
               {teacher && <BlueprintPicker {...model} />}
               <PracticeSettings {...model} />
@@ -256,7 +271,7 @@ export function ExamStudioPage(props: StudioProps) {
             </Card>
           </Collapse>
         )}
-        <div ref={previewRef} tabIndex={-1} className="min-w-0 space-y-4 scroll-mt-20 outline-none">
+        <div ref={previewRef} tabIndex={-1} className="min-w-0 space-y-3 scroll-mt-16 outline-none">
           {model.draft && !opened && (
             <Card className="gap-2">
               <h2>直接出卷</h2>

@@ -85,7 +85,7 @@ def verify(folder: Path, profile: Path):
             assert child.returncode == 0
     assert not (profile / "desktop-runtime.json").exists(), "desktop-runtime.json should be cleaned on exit"
     assert (profile / "data/study_diag.db").is_file()
-    assert not list((profile / "uploads").iterdir())
+    assert (profile / "uploads").is_dir()
 
 
 def check_http(client: httpx.Client, token: str, folder: Path, service_ready_ms: int, profile: Path):
@@ -281,6 +281,90 @@ def check_http(client: httpx.Client, token: str, folder: Path, service_ready_ms:
                     os.environ.pop("LIXI_DESKTOP_HOME", None)
                 else:
                     os.environ["LIXI_DESKTOP_HOME"] = old_home
+
+        # Verify packaged worker.py E2E through live PrivateApp: success, crash->pending->recover, 422->rejected->retry->recover, and RBAC blocks
+        worker_script = folder / "agent-bridge" / "worker.py"
+        if worker_script.is_file():
+            import io as _io
+            from PIL import Image as _Image
+
+            img_buf = _io.BytesIO()
+            _Image.new("RGB", (240, 160), (250, 250, 248)).save(img_buf, format="JPEG", quality=88)
+            jpg_bytes = img_buf.getvalue()
+            sub_ids = []
+            for label in ("verify_ok", "verify_crash", "verify_422"):
+                up = client.post(
+                    "/api/v1/submissions/upload",
+                    data={"student_id": str(student["id"]), "subject": "physics", "title": label, "total_score": "5"},
+                    files={"files": (f"{label}.jpg", jpg_bytes, "image/jpeg")},
+                ).raise_for_status().json()
+                assert up["status"] == "pending_agent"
+                sub_ids.append(up["id"])
+
+            jobs_before = ext_agent.get(
+                "/api/v1/agent-bridge/jobs/next",
+                headers={"Authorization": f"Bearer {issued['token']}"},
+            ).raise_for_status().json()
+            assert len(jobs_before) >= 3
+            jid_ok, jid_crash, jid_422 = [j["id"] for j in jobs_before[:3]]
+
+            # Security checks through live PrivateApp: Agent token MUST be rejected (403) on teacher-only cancel/retry & cross-origin release
+            assert ext_agent.post(f"/api/v1/agent-bridge/jobs/{jid_ok}/cancel", headers={"Authorization": f"Bearer {issued['token']}"}).status_code == 403
+            assert ext_agent.post(f"/api/v1/agent-bridge/jobs/{jid_ok}/retry", headers={"Authorization": f"Bearer {issued['token']}"}).status_code == 403
+            assert ext_agent.post(
+                f"/api/v1/agent-bridge/jobs/{jid_ok}/release",
+                headers={"Authorization": f"Bearer {issued['token']}", "Origin": "https://evil.invalid"},
+                json={"reason": "bad-origin", "retryable": True},
+            ).status_code == 403
+
+            py_bin = folder / ("runtime/python.exe" if sys.platform == "win32" else "runtime/bin/python3")
+            wrk_env = {**os.environ, "LIXI_AGENT_TOKEN": issued["token"]}
+            handler_1 = (
+                f"import json, sys; env=json.load(sys.stdin); jid=env['job']['id']; "
+                f"sys.exit(2) if jid=={jid_crash} else "
+                f"print(json.dumps({{'questions':[{{'question_no':'1','max_score':5,'confidence':95,'knowledge_codes':['SP-01']}}]}})) if jid=={jid_422} else "
+                f"print(json.dumps({{'ai_summary':'OK','questions':[{{'question_no':'1','max_score':5,'obtained_score':4,'is_correct':False,'confidence':0.91,'page':1,'knowledge_codes':['SP-01']}}]}}))"
+            )
+            p1 = subprocess.run(
+                [str(py_bin), "-B", str(worker_script), "--url", str(client.base_url), "--once", "--exec", f'"{py_bin}" -c "{handler_1}"'],
+                env=wrk_env, capture_output=True, text=True, encoding="utf-8", timeout=60,
+            )
+            assert p1.returncode == 1, (p1.returncode, p1.stdout, p1.stderr)
+            r1 = json.loads(p1.stdout)
+            by_id = {x["job_id"]: x for x in r1["processed"]}
+            assert by_id[jid_ok]["status"] == "submitted"
+            assert by_id[jid_crash]["status"] == "handler_error" and by_id[jid_crash]["release_http_status"] == 200 and by_id[jid_crash]["release_ok"] is True and by_id[jid_crash]["released_to"] == "pending"
+            assert by_id[jid_422]["status"] == "submit_rejected" and by_id[jid_422]["http_status"] == 422 and by_id[jid_422]["release_http_status"] == 200 and by_id[jid_422]["release_ok"] is True and by_id[jid_422]["released_to"] == "rejected"
+
+            # Healthy pass 2: automatically recovers crashed job (retry_count=1 -> completed), leaves rejected job paused!
+            handler_ok = (
+                "import json, sys; json.load(sys.stdin); "
+                "print(json.dumps({'ai_summary':'恢复成功','questions':[{'question_no':'1','max_score':5,"
+                "'obtained_score':4,'is_correct':False,'confidence':0.92,'page':1,'knowledge_codes':['SP-01']}]}))"
+            )
+            p2 = subprocess.run(
+                [str(py_bin), "-B", str(worker_script), "--url", str(client.base_url), "--once", "--exec", f'"{py_bin}" -c "{handler_ok}"'],
+                env=wrk_env, capture_output=True, text=True, encoding="utf-8", timeout=60,
+            )
+            assert p2.returncode == 0, (p2.returncode, p2.stdout, p2.stderr)
+            r2 = json.loads(p2.stdout)
+            assert [x["job_id"] for x in r2["processed"]] == [jid_crash] and r2["processed"][0]["status"] == "submitted"
+
+            # Teacher retries rejected job -> retry_count resets to 0 -> pass 3 completes it!
+            retried_j = client.post(f"/api/v1/agent-bridge/jobs/{jid_422}/retry").raise_for_status().json()
+            assert retried_j["status"] == "pending" and retried_j["retry_count"] == 0
+            p3 = subprocess.run(
+                [str(py_bin), "-B", str(worker_script), "--url", str(client.base_url), "--once", "--exec", f'"{py_bin}" -c "{handler_ok}"'],
+                env=wrk_env, capture_output=True, text=True, encoding="utf-8", timeout=60,
+            )
+            assert p3.returncode == 0, (p3.returncode, p3.stdout, p3.stderr)
+            r3 = json.loads(p3.stdout)
+            assert [x["job_id"] for x in r3["processed"]] == [jid_422] and r3["processed"][0]["status"] == "submitted"
+            for sid_sub in sub_ids:
+                assert client.get(f"/api/v1/submissions/{sid_sub}").raise_for_status().json()["status"] == "review_needed"
+            # Formal mastery/weak-points must remain clean prior to teacher confirmation
+            diag_before_confirm = client.get(f"/api/v1/students/{student['id']}/plan?subject=physics").raise_for_status().json()
+            assert diag_before_confirm.get("weak") == []
 
     # Verify desktop UI self-check & redacted runtime logs endpoints + live SSE streams + on-disk JSONL hygiene
     ui_sc = client.post("/api/v1/system/self-check", json={"include_bank_check": True}).raise_for_status().json()

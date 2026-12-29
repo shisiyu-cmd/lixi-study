@@ -40,6 +40,8 @@ from app.services.agent_bridge import (
     has_active_agent_route,
     list_visible_jobs,
     notify_agent_jobs_changed,
+    release_agent_job,
+    retry_agent_job,
     slot_snapshot,
     openai_function_tools_schema,
     openapi_plugin_spec,
@@ -66,6 +68,11 @@ from app.services.runtime_logs import (
     unsubscribe_runtime_logs,
 )
 from app.services.self_check import run_non_destructive_self_check
+from app.services.worker_host import (
+    get_managed_worker_status,
+    start_managed_worker,
+    stop_managed_worker,
+)
 
 router = APIRouter()
 
@@ -285,7 +292,7 @@ def pending_approvals(
 
 @router.get("/api/v1/agent-bridge/jobs")
 def list_workbench_jobs(
-    status: Literal["pending", "claimed", "completed", "cancelled", "all"] = "all",
+    status: Literal["pending", "claimed", "completed", "rejected", "cancelled", "all"] = "all",
     limit: int = 30,
     resource_kind: Literal["draft", "paper"] | None = None,
     resource_id: int | None = None,
@@ -427,7 +434,7 @@ def create_workbench_job(
 @router.get("/api/v1/agent-bridge/jobs/stream")
 async def stream_workbench_jobs(
     request: Request,
-    status: Literal["pending", "claimed", "completed", "cancelled", "all"] = "all",
+    status: Literal["pending", "claimed", "completed", "rejected", "cancelled", "all"] = "all",
     limit: int = 12,
     once: bool = False,
     ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
@@ -488,6 +495,7 @@ async def stream_workbench_jobs(
 def agent_next_jobs(
     job_type: str | None = None,
     limit: int = 10,
+    prompt_mode: Literal["mcp", "worker"] = "mcp",
     auth=Depends(_resolve_agent_or_teacher),
     db: Session = Depends(get_db),
 ):
@@ -505,7 +513,7 @@ def agent_next_jobs(
     out = []
     for j in rows:
         item = serialize_job(j)
-        item["prompt"] = build_agent_prompt_for_job(j)
+        item["prompt"] = build_agent_prompt_for_job(j, mode=prompt_mode)
         out.append(item)
     return out
 
@@ -615,16 +623,57 @@ def agent_get_job_image(
     return Response(content=path.read_bytes(), media_type=mime)
 
 
+@router.post("/api/v1/agent-bridge/jobs/{job_id}/retry")
+def retry_workbench_job(
+    job_id: int,
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    tenant, member = ctx
+    job = retry_agent_job(db, job_id, tenant=tenant, member=member)
+    out = serialize_job(job)
+    out["prompt"] = build_agent_prompt_for_job(job)
+    return out
+
+
+class ReleaseJobBody(BaseModel):
+    reason: str = Field(default="", max_length=600)
+    retryable: bool = True
+    max_retries: int = Field(default=3, ge=1, le=10)
+
+
+@router.post("/api/v1/agent-bridge/jobs/{job_id}/release")
+def agent_release_job(
+    job_id: int,
+    body: ReleaseJobBody | None = None,
+    auth=Depends(_resolve_agent_or_teacher),
+    db: Session = Depends(get_db),
+):
+    tenant, member, token_row = auth
+    job = release_agent_job(
+        db,
+        job_id,
+        tenant=tenant,
+        member=member,
+        token_row=token_row,
+        reason=(body.reason if body else ""),
+        retryable=(body.retryable if body else True),
+        max_retries=(body.max_retries if body else 3),
+    )
+    return serialize_job(job)
+
+
 @router.post("/api/v1/agent-bridge/jobs/{job_id}/claim")
 def agent_claim_job(
     job_id: int,
+    prompt_mode: Literal["mcp", "worker"] = "mcp",
     auth=Depends(_resolve_agent_or_teacher),
     db: Session = Depends(get_db),
 ):
     tenant, member, token_row = auth
     job = claim_agent_job(db, job_id, tenant=tenant, member=member, token_row=token_row)
     out = serialize_job(job)
-    out["prompt"] = build_agent_prompt_for_job(job)
+    out["prompt"] = build_agent_prompt_for_job(job, mode=prompt_mode)
     return out
 
 
@@ -847,3 +896,51 @@ def run_system_self_check_endpoint(
         member=member,
         include_bank_check=include_bank,
     )
+
+
+# -------- Managed Desktop / Local Resident Worker Host (Owner-Only) --------
+class ManagedWorkerStartBody(BaseModel):
+    runner: Literal["codex", "gemini", "claude", "exec"] = "codex"
+    exec_cmd: str = Field(default="", max_length=300)
+    subjects: list[SubjectType] | None = None
+    interval: float = Field(default=3.0, ge=1.0, le=60.0)
+    max_retries: int = Field(default=3, ge=1, le=10)
+
+
+@router.get("/api/v1/agent-bridge/worker/status")
+def managed_worker_status_endpoint(
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+):
+    tenant, member = ctx
+    return get_managed_worker_status(tenant.id, can_control=(member.role == "owner"))
+
+
+@router.post("/api/v1/agent-bridge/worker/start")
+def managed_worker_start_endpoint(
+    request: Request,
+    body: ManagedWorkerStartBody,
+    ctx: tuple[Tenant, TenantMembership] = Depends(owner),
+    db: Session = Depends(get_db),
+):
+    tenant, member = ctx
+    base_url = str(request.base_url).rstrip("/")
+    return start_managed_worker(
+        db,
+        tenant=tenant,
+        member=member,
+        base_url=base_url,
+        runner=body.runner,
+        exec_cmd=body.exec_cmd,
+        subjects=body.subjects,
+        interval=body.interval,
+        max_retries=body.max_retries,
+    )
+
+
+@router.post("/api/v1/agent-bridge/worker/stop")
+def managed_worker_stop_endpoint(
+    ctx: tuple[Tenant, TenantMembership] = Depends(owner),
+    db: Session = Depends(get_db),
+):
+    tenant, _ = ctx
+    return stop_managed_worker(db, tenant_id=tenant.id, can_control=True)
