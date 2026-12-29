@@ -1039,42 +1039,62 @@ def _compile_exam_typst_with_source(
         if is_a3:
             if spacing_mode == "writing":
                 # Pick the MOST spacious writing profile that fits comfortably on 1 A3 sheet (<= 2 pages).
-                # If W0 still leaves the back face half-empty (< 58%), try an extra-generous W+ boost so
-                # students get maximum calculation room and both back panels balance cleanly!
+                # Whenever the chosen 2-page profile leaves the back face under-utilized (< 58%),
+                # progressively expand essay calculation boxes on top of that base profile while keeping <= 2 pages!
+                def _balance_a3_writing(
+                    base_prof: dict[str, Any],
+                    cur_pdf: bytes,
+                    cur_src: str,
+                    cur_fill: int,
+                ) -> tuple[bytes, str]:
+                    best_pdf, best_src, best_fill = cur_pdf, cur_src, cur_fill
+                    if best_fill >= 58:
+                        return best_pdf, best_src
+                    base_scale = float(base_prof.get("box_scale", 1.0))
+                    base_qa = float(base_prof.get("q_above", 6.0))
+                    base_qb = float(base_prof.get("q_below", 9.0))
+                    base_bg = float(base_prof.get("blank_gap", 14.0))
+                    for factor, cap_pt in (
+                        (1.22, 260),
+                        (1.48, 310),
+                        (1.85, 370),
+                        (2.30, 420),
+                    ):
+                        w_plus = {
+                            **base_prof,
+                            "q_above": round(base_qa * min(1.35, 0.92 + 0.18 * factor), 2),
+                            "q_below": round(base_qb * min(1.35, 0.92 + 0.18 * factor), 2),
+                            "box_scale": round(base_scale * factor, 3),
+                            "max_box": cap_pt,
+                            "blank_gap": round(min(22.0, base_bg + (factor - 1.0) * 6.0), 1),
+                        }
+                        pdf_wp, src_wp, p_wp, fill_wp = _render(root, w_plus)
+                        if p_wp <= 2 and fill_wp > best_fill:
+                            best_pdf, best_src, best_fill = pdf_wp, src_wp, fill_wp
+                            if best_fill >= 65:
+                                break
+                    return best_pdf, best_src
+
                 pdf_w1, src_w1, p_w1, fill_w1 = _render(root, a3_w_profiles[1])
                 if p_w1 <= 2:
                     if p_w1 == 1 or fill_w1 < 68:
                         pdf_w0, src_w0, p_w0, fill_w0 = _render(root, a3_w_profiles[0])
                         if p_w0 <= 2:
                             if p_w0 == 2 and fill_w0 < 58:
-                                # Progressively expand essay calculation boxes so panel 3 & panel 4 balance cleanly!
-                                best_pdf, best_src, best_fill = pdf_w0, src_w0, fill_w0
-                                for scale_mul, cap_pt, qa, qb, bg in (
-                                    (1.75, 290, 7.2, 10.8, 16),
-                                    (2.25, 360, 8.0, 12.0, 18),
-                                    (2.65, 420, 8.6, 13.0, 20),
-                                ):
-                                    w_plus = {
-                                        **a3_w_profiles[0],
-                                        "q_above": qa,
-                                        "q_below": qb,
-                                        "box_scale": scale_mul,
-                                        "max_box": cap_pt,
-                                        "blank_gap": bg,
-                                    }
-                                    pdf_wp, src_wp, p_wp, fill_wp = _render(root, w_plus)
-                                    if p_wp <= 2 and fill_wp > best_fill:
-                                        best_pdf, best_src, best_fill = pdf_wp, src_wp, fill_wp
-                                        if best_fill >= 65:
-                                            break
-                                return best_pdf, best_src
+                                return _balance_a3_writing(a3_w_profiles[0], pdf_w0, src_w0, fill_w0)
                             return pdf_w0, src_w0
+                    if p_w1 == 2 and fill_w1 < 58:
+                        return _balance_a3_writing(a3_w_profiles[1], pdf_w1, src_w1, fill_w1)
                     return pdf_w1, src_w1
-                pdf_w2, src_w2, p_w2, _ = _render(root, a3_w_profiles[2])
+                pdf_w2, src_w2, p_w2, fill_w2 = _render(root, a3_w_profiles[2])
                 if p_w2 <= 2:
+                    if p_w2 == 2 and fill_w2 < 58:
+                        return _balance_a3_writing(a3_w_profiles[2], pdf_w2, src_w2, fill_w2)
                     return pdf_w2, src_w2
-                pdf_w3, src_w3, p_w3, _ = _render(root, a3_w_profiles[3])
+                pdf_w3, src_w3, p_w3, fill_w3 = _render(root, a3_w_profiles[3])
                 if p_w3 <= 2:
+                    if p_w3 == 2 and fill_w3 < 58:
+                        return _balance_a3_writing(a3_w_profiles[3], pdf_w3, src_w3, fill_w3)
                     return pdf_w3, src_w3
                 return pdf_w1, src_w1
             else:
