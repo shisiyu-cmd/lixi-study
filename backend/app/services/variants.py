@@ -1291,7 +1291,11 @@ def plan(
     base_pool = list(nodes)
     is_junior_sci = all(getattr(n, "code", "").startswith(("JP-", "JC-", "JB-")) for n in base_pool)
     if is_junior_sci:
-        random.shuffle(base_pool)
+        if plan_seed:
+            base_pool.sort(key=node_progression_key)
+            random.Random(plan_seed).shuffle(base_pool)
+        else:
+            random.shuffle(base_pool)
         ranked = sorted(
             base_pool,
             key=lambda n: (

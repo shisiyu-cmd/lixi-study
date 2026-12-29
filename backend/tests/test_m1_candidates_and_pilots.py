@@ -596,7 +596,10 @@ def test_m2_pilot4_jc23_and_jb12_3part_essays_rubric_and_replace(client):
             json={"stage": "junior", "subject": subject, "blueprint": bp_id, "plan_seed": 2},
         ).json()
         slots = plan["slots"]
-        es_slot = next(s for s in slots if s.get("question_kind") == "essay_multi_part")
+        es_slot = (
+            next((s for s in slots if s.get("question_kind") == "essay_multi_part" and s.get("code") == code), None)
+            or next(s for s in slots if s.get("question_kind") == "essay_multi_part")
+        )
         es_slot["node_id"] = target["id"]
         es_slot["code"] = code
         es_slot["locked"] = True

@@ -1048,31 +1048,81 @@ def _compile_exam_typst_with_source(
                     cur_fill: int,
                 ) -> tuple[bytes, str]:
                     best_pdf, best_src, best_fill = cur_pdf, cur_src, cur_fill
-                    if best_fill >= 58:
+                    if best_fill >= 60:
                         return best_pdf, best_src
                     base_scale = float(base_prof.get("box_scale", 1.0))
                     base_qa = float(base_prof.get("q_above", 6.0))
                     base_qb = float(base_prof.get("q_below", 9.0))
                     base_bg = float(base_prof.get("blank_gap", 14.0))
-                    for factor, cap_pt in (
-                        (1.22, 260),
-                        (1.48, 310),
-                        (1.85, 370),
-                        (2.30, 420),
-                    ):
-                        w_plus = {
+                    base_crg = float(base_prof.get("choice_rg", 5.5))
+
+                    # Stage 1: Expand ONLY essay answer boxes first (keeping Page 1 spacing stable
+                    # so a boundary essay doesn't tumble onto Page 2 prematurely) + 2-step midpoint
+                    # refinement between the last 2-page factor and first 3-page overflow.
+                    lo_f, hi_f = 1.0, None
+                    for factor in (1.20, 1.45, 1.75, 2.10, 2.50):
+                        w_box = {
                             **base_prof,
-                            "q_above": round(base_qa * min(1.35, 0.92 + 0.18 * factor), 2),
-                            "q_below": round(base_qb * min(1.35, 0.92 + 0.18 * factor), 2),
                             "box_scale": round(base_scale * factor, 3),
-                            "max_box": cap_pt,
-                            "blank_gap": round(min(22.0, base_bg + (factor - 1.0) * 6.0), 1),
+                            "max_box": int(min(460, round(240 + (factor - 1.0) * 165))),
                         }
-                        pdf_wp, src_wp, p_wp, fill_wp = _render(root, w_plus)
-                        if p_wp <= 2 and fill_wp > best_fill:
-                            best_pdf, best_src, best_fill = pdf_wp, src_wp, fill_wp
-                            if best_fill >= 65:
+                        pdf_wp, src_wp, p_wp, fill_wp = _render(root, w_box)
+                        if p_wp <= 2:
+                            lo_f = factor
+                            if fill_wp > best_fill:
+                                best_pdf, best_src, best_fill = pdf_wp, src_wp, fill_wp
+                            if best_fill >= 68:
+                                return best_pdf, best_src
+                        else:
+                            hi_f = factor
+                            break
+                    if hi_f is not None and best_fill < 66:
+                        lo, hi = lo_f, hi_f
+                        for _ in range(3):
+                            mid = round((lo + hi) / 2.0, 3)
+                            if hi - lo < 0.04:
                                 break
+                            w_mid = {
+                                **base_prof,
+                                "box_scale": round(base_scale * mid, 3),
+                                "max_box": int(min(460, round(240 + (mid - 1.0) * 165))),
+                            }
+                            pdf_wp, src_wp, p_wp, fill_wp = _render(root, w_mid)
+                            if p_wp <= 2:
+                                lo = mid
+                                if fill_wp > best_fill:
+                                    best_pdf, best_src, best_fill = pdf_wp, src_wp, fill_wp
+                                if best_fill >= 68:
+                                    return best_pdf, best_src
+                            else:
+                                hi = mid
+
+                    # Stage 2: If Stage 1 still left the back face under-utilized (e.g. Q13 perched
+                    # on the edge of Page 1 Col 2 while Q14+Q15 sit in Page 2 Col 3 leaving Col 4 empty),
+                    # gently expand Page 1 vertical rhythm with modest essay boxes so one boundary essay
+                    # flows cleanly onto Page 2, filling both Page 2 columns naturally within 2 pages!
+                    if best_fill < 60:
+                        for rhythm, box_mul, cap_pt in (
+                            (1.16, 1.00, 260),
+                            (1.30, 0.96, 260),
+                            (1.44, 0.90, 250),
+                            (1.24, 1.18, 300),
+                            (1.38, 1.12, 300),
+                        ):
+                            w_flow = {
+                                **base_prof,
+                                "q_above": round(base_qa * rhythm, 2),
+                                "q_below": round(base_qb * rhythm, 2),
+                                "choice_rg": round(base_crg * min(1.35, rhythm), 2),
+                                "blank_gap": round(min(22.0, base_bg * rhythm), 1),
+                                "box_scale": round(base_scale * box_mul, 3),
+                                "max_box": cap_pt,
+                            }
+                            pdf_wp, src_wp, p_wp, fill_wp = _render(root, w_flow)
+                            if p_wp <= 2 and fill_wp > best_fill:
+                                best_pdf, best_src, best_fill = pdf_wp, src_wp, fill_wp
+                                if best_fill >= 66:
+                                    break
                     return best_pdf, best_src
 
                 pdf_w1, src_w1, p_w1, fill_w1 = _render(root, a3_w_profiles[1])
@@ -1080,32 +1130,32 @@ def _compile_exam_typst_with_source(
                     if p_w1 == 1 or fill_w1 < 68:
                         pdf_w0, src_w0, p_w0, fill_w0 = _render(root, a3_w_profiles[0])
                         if p_w0 <= 2:
-                            if p_w0 == 2 and fill_w0 < 58:
+                            if p_w0 == 2 and fill_w0 < 60:
                                 return _balance_a3_writing(a3_w_profiles[0], pdf_w0, src_w0, fill_w0)
                             return pdf_w0, src_w0
-                    if p_w1 == 2 and fill_w1 < 58:
+                    if p_w1 == 2 and fill_w1 < 60:
                         return _balance_a3_writing(a3_w_profiles[1], pdf_w1, src_w1, fill_w1)
                     return pdf_w1, src_w1
                 pdf_w2, src_w2, p_w2, fill_w2 = _render(root, a3_w_profiles[2])
                 if p_w2 <= 2:
-                    if p_w2 == 2 and fill_w2 < 58:
+                    if p_w2 == 2 and fill_w2 < 60:
                         return _balance_a3_writing(a3_w_profiles[2], pdf_w2, src_w2, fill_w2)
                     return pdf_w2, src_w2
                 pdf_w3, src_w3, p_w3, fill_w3 = _render(root, a3_w_profiles[3])
                 if p_w3 <= 2:
-                    if p_w3 == 2 and fill_w3 < 58:
+                    if p_w3 == 2 and fill_w3 < 60:
                         return _balance_a3_writing(a3_w_profiles[3], pdf_w3, src_w3, fill_w3)
                     return pdf_w3, src_w3
                 return pdf_w1, src_w1
             else:
-                # Compact A3: avoid leaving an orphan 1-question back face (fill < 45%)!
+                # Compact A3: avoid leaving an orphan 1-question back face (fill < 52%)!
                 # First try tightening one readable step (C1) to pull a lone trailing question onto page 1;
                 # if it genuinely requires 2 pages, redistribute spare room on page 2 to essay boxes!
                 pdf_c0, src_c0, p_c0, fill_c0 = _render(root, a3_c_profiles[0])
                 if p_c0 == 1:
                     return pdf_c0, src_c0
                 if p_c0 == 2:
-                    if fill_c0 < 52:
+                    if fill_c0 < 54:
                         pdf_c1, src_c1, p_c1, _ = _render(root, a3_c_profiles[1])
                         if p_c1 == 1:
                             return pdf_c1, src_c1
@@ -1114,6 +1164,7 @@ def _compile_exam_typst_with_source(
                         for b_scale, qa, qb, l_box in (
                             (0.84, 4.4, 6.4, True),
                             (1.08, 5.0, 7.4, True),
+                            (1.36, 5.4, 8.0, True),
                         ):
                             c_balanced = {
                                 **a3_c_profiles[0],
@@ -1121,12 +1172,13 @@ def _compile_exam_typst_with_source(
                                 "q_below": qb,
                                 "box_scale": b_scale,
                                 "min_box": 64,
+                                "max_box": 340,
                                 "lined_box": l_box,
                             }
                             pdf_cb, src_cb, p_cb, fill_cb = _render(root, c_balanced)
                             if p_cb == 2 and fill_cb > best_fill:
                                 best_pdf, best_src, best_fill = pdf_cb, src_cb, fill_cb
-                                if best_fill >= 62:
+                                if best_fill >= 64:
                                     break
                         return best_pdf, best_src
                     return pdf_c0, src_c0
