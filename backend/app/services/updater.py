@@ -381,7 +381,7 @@ def repoint_current_junction(programs_dir: Path, target_dir: Path) -> Path:
     """Atomically point ``<programs_dir>/current`` to ``target_dir`` so Agent configs survive upgrades/pruning."""
     link = programs_dir / "current"
     if link.exists() or link.is_symlink():
-        if sys.platform == "win32":
+        if os.name == "nt":
             # Removing a directory junction via os.rmdir removes ONLY the junction link, never target files.
             try:
                 os.rmdir(link)
@@ -394,7 +394,7 @@ def repoint_current_junction(programs_dir: Path, target_dir: Path) -> Path:
                 )
         else:
             link.unlink()
-    if sys.platform == "win32":
+    if os.name == "nt":
         res = subprocess.run(
             ["cmd", "/c", "mklink", "/J", str(link), str(target_dir)],
             capture_output=True,
@@ -476,7 +476,7 @@ if (Test-Path -LiteralPath $uninstallScript) {
     Set-ItemProperty -Path $regPath -Name "UninstallString" -Value "powershell.exe -ExecutionPolicy Bypass -File `"$uninstallScript`""
 }
 """
-    if sys.platform == "win32" and not os.environ.get("LIXI_SKIP_SHORTCUTS_FOR_TEST"):
+    if os.name == "nt" and not os.environ.get("LIXI_SKIP_SHORTCUTS_FOR_TEST"):
         res = subprocess.run(
             [
                 "powershell.exe",

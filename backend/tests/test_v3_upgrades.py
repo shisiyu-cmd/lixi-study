@@ -399,7 +399,19 @@ def test_v5_figures_in_generated_papers_exports_and_manual_crop(client, school, 
             assert params.get("mode") == "decel"
             assert f"v_0={params['v0']}" in item["stem"] and f"v₀={params['v0']}" in item["figure_svg"]
             assert f"a={params['a']}" in item["stem"] and f"−{params['a']} m/s²" in item["figure_svg"]
-    assert any(it["figure_spec"]["params"].get("mode") == "accelerate_brake" for it in p_phys["items"])
+    # Deterministically verify the accelerate_brake capstone diagram regardless of random draw
+    import random as _rand
+    from app.services.diagrams import build_question_figure
+    from app.services.question_bank.capstones import braking as _sp01_braking
+
+    cap_raw = _sp01_braking(_rand.Random(7))
+    cap_spec = cap_raw["figure_spec"]
+    cap_params = cap_spec["params"]
+    cap_svg, _ = build_question_figure("SP-01", cap_raw["stem"], figure_spec=cap_spec)
+    assert cap_spec["strict_match"] and cap_spec["type"] == "vt_graph"
+    assert cap_params["brake"] == 2 * cap_params["a"]
+    assert f"{cap_params['t']} s" in cap_raw["stem"] and f">{cap_params['t']}</text>" in cap_svg
+    assert "L198 44 L270 154" in cap_svg
     pdf_bytes = client.get(API + f"/papers/{p_phys['id']}/pdf/student", headers=t).content
     assert pdf_bytes.startswith(b"%PDF")
     import pypdfium2 as pdfium

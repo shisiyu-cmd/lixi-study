@@ -418,8 +418,9 @@ def _collect_same_node_candidates(
                 cand["figure_caption"] = row.figure_caption
             accept(cand, str(getattr(row, "tier", None) or requested_tier))
 
-    # 4.5) Local 107k open-bank clean solved items ONLY fill remaining slots (never overwrite built-in candidates!)
-    if include_open_bank and len(found) < collect_cap:
+    # 4.5) Local 107k open-bank clean solved items: when teacher explicitly enables `include_open_bank`,
+    # fill remaining slots OR reserve 1 slot (when limit >= 2) so enabling the toggle always surfaces a clean option.
+    if include_open_bank:
         from app.services.open_bank import sample_clean_open_bank_items
 
         qk_ob = str(
@@ -436,10 +437,23 @@ def _collect_same_node_candidates(
             limit=need_ob + 2,
             rng=rng,
         )
+        added_ob: list[dict[str, Any]] = []
         for raw_ob in ob_cands:
-            if len(found) >= collect_cap:
-                break
-            accept(raw_ob, requested_tier)
+            if len(found) < collect_cap:
+                before_n = len(found)
+                accept(raw_ob, requested_tier)
+                if len(found) > before_n:
+                    added_ob.append(found[-1])
+            elif not added_ob and limit >= 2:
+                before_n = len(found)
+                accept(raw_ob, requested_tier)
+                if len(found) > before_n:
+                    added_ob.append(found[-1])
+                    break
+        if added_ob and not any(str(c.get("provider") or "").startswith("open-bank:") for c in found[:limit]):
+            ob_item = added_ob[0]
+            rest = [c for c in found if c is not ob_item]
+            found = rest[: max(0, limit - 1)] + [ob_item] + rest[max(0, limit - 1) :]
 
     # 5) Basic parametric BANK fallback (distinct family from current stem)
     if len(found) < collect_cap and not old.get("sub_questions") and old.get("question_kind") != "multi_choice":

@@ -202,6 +202,7 @@ def test_desktop_streaming_update_sha256_backup_rollback_and_rbac(client, monkey
         ],
     }
 
+    monkeypatch.setattr(updater.sys, "platform", "win32")
     monkeypatch.setenv("LIXI_DESKTOP_MODE", "1")
     monkeypatch.setenv("LIXI_DESKTOP_HOME", str(fake_home))
     monkeypatch.setenv("LIXI_PROGRAMS_DIR", str(fake_programs))
