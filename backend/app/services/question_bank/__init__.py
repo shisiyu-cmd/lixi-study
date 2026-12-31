@@ -30,6 +30,7 @@ _MODULE_NAMES = [
     "pilot24_extensions",
     "junior_math_essays",
     "depth_extensions",
+    "gaokao_hard",
 ]
 
 

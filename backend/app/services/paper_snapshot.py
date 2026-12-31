@@ -115,8 +115,22 @@ def compute_manifest_version(
                 "label": s.get("label") or "",
                 "prompt": s.get("prompt") or "",
                 "points": s.get("points"),
-                "answer": s.get("answer") or "",
+                "answer": "" if s.get("answer") is None else s.get("answer"),
                 "unit": s.get("unit") or "",
+                **{
+                    rk: s[rk]
+                    for rk in (
+                        "expected_direction",
+                        "direction",
+                        "require_direction",
+                        "require_condition",
+                        "allow_coefficient_multiples",
+                        "require_simplest_ratio",
+                        "abs_tol",
+                        "rel_tol",
+                    )
+                    if rk in s and s[rk] is not None
+                },
             }
             for s in (it.get("sub_questions") or [])
         ]
@@ -127,6 +141,20 @@ def compute_manifest_version(
         ]
         fig_raw = str(it.get("figure_svg") or "")
         fig_hash = hashlib.sha256(fig_raw.encode("utf-8")).hexdigest()[:12] if fig_raw else ""
+        rule_extras = {
+            rk: it[rk]
+            for rk in (
+                "expected_direction",
+                "direction",
+                "require_direction",
+                "require_condition",
+                "allow_coefficient_multiples",
+                "require_simplest_ratio",
+                "abs_tol",
+                "rel_tol",
+            )
+            if rk in it and it[rk] is not None
+        }
         canonical_items.append(
             {
                 "slot_id": str(it.get("slot_id") or f"s{idx + 1}"),
@@ -138,12 +166,13 @@ def compute_manifest_version(
                 "points": it.get("points"),
                 "stem": it.get("stem") or "",
                 "choices": list(it.get("choices") or []),
-                "key": it.get("key") or "",
+                "key": "" if it.get("key") is None else it.get("key"),
                 "unit": it.get("unit") or "",
                 "partial_credit": bool(it.get("partial_credit")),
                 "rubric": rubric,
                 "figure_hash": fig_hash,
                 "sub_questions": subs,
+                **rule_extras,
             }
         )
     payload = {
@@ -234,11 +263,17 @@ def _record_identity(q: QuestionRecord) -> str:
 def class_item_statistics(db: Session, exam: Exam, allowed_student_ids) -> dict[str, Any]:
     """Compute class item stats grouped by TRUE question identity (slot + family_id / stem).
 
-    Never blindly merges different questions that happen to share a question number (同号异题).
+    Never blindly merges different questions that happen to share a question number (同号异题),
+    and excludes suspect / unconfirmed grading records from accuracy, error distribution, discrimination, and alpha.
     """
+    from app.services.grading_evidence import collect_question_assessments
+
     submissions = (
         db.query(ExamSubmission)
-        .options(joinedload(ExamSubmission.questions))
+        .options(
+            joinedload(ExamSubmission.exam),
+            joinedload(ExamSubmission.questions),
+        )
         .filter(
             ExamSubmission.student_id.in_(allowed_student_ids),
             ExamSubmission.exam_id == exam.id,
@@ -249,15 +284,20 @@ def class_item_statistics(db: Session, exam: Exam, allowed_student_ids) -> dict[
     )
     n = len(submissions)
     if not n:
-        return dict(count=0, items=[], alpha=None, mixed_slots=0)
+        return dict(count=0, items=[], alpha=None, mixed_slots=0, excluded_question_count=0)
 
+    excluded_qids, _ = collect_question_assessments(db, submissions)
+    comparable_subs = [
+        s for s in submissions if s.questions and not any(q.id in excluded_qids for q in s.questions)
+    ]
+    comp_n = len(comparable_subs)
     max_k = max((len(s.questions) for s in submissions), default=0)
-    totals = [s.total_obtained for s in submissions]
-    variance = statistics.pvariance(totals) if n > 1 else 0.0
-    group = max(1, round(n * 0.27))
+    totals = [s.total_obtained for s in comparable_subs]
+    variance = statistics.pvariance(totals) if comp_n > 1 else 0.0
+    group = max(1, round(comp_n * 0.27))
 
-    # Map submission_id -> rank in sorted submissions for discrimination index d
-    rank_of = {s.id: idx for idx, s in enumerate(submissions)}
+    # Map comparable submission_id -> rank in sorted comparable submissions for discrimination index d
+    rank_of = {s.id: idx for idx, s in enumerate(comparable_subs)}
 
     result: list[dict[str, Any]] = []
     variances = 0.0
@@ -266,10 +306,33 @@ def class_item_statistics(db: Session, exam: Exam, allowed_student_ids) -> dict[
 
     for i in range(max_k):
         slot_qs: list[tuple[ExamSubmission, QuestionRecord]] = []
+        slot_excluded = 0
         for s in submissions:
             if i < len(s.questions):
-                slot_qs.append((s, s.questions[i]))
+                q_row = s.questions[i]
+                if q_row.id in excluded_qids:
+                    slot_excluded += 1
+                    continue
+                slot_qs.append((s, q_row))
         if not slot_qs:
+            if slot_excluded > 0:
+                all_homogeneous = False
+                result.append(
+                    dict(
+                        number=i + 1,
+                        slot_id=f"s{i + 1}",
+                        family_id=None,
+                        same_question=True,
+                        mixed_versions=False,
+                        variant_count=0,
+                        sample_size=0,
+                        excluded_count=slot_excluded,
+                        p=None,
+                        d=None,
+                        choices={},
+                        notice="本题位全部记录均处于判分待核状态，暂不计入班级失分率。",
+                    )
+                )
             continue
 
         by_fid: dict[str, list[tuple[ExamSubmission, QuestionRecord]]] = defaultdict(list)
@@ -285,13 +348,14 @@ def class_item_statistics(db: Session, exam: Exam, allowed_student_ids) -> dict[
             only_fid = next(iter(by_fid))
             qs = [q for _, q in slot_qs]
             rates = [q.obtained_score / q.max_score for q in qs if q.max_score > 0]
-            if len(qs) == n:
-                variances += statistics.pvariance(q.obtained_score for q in qs)
-            top_rates = [q.obtained_score / q.max_score for s, q in slot_qs if rank_of[s.id] < group and q.max_score > 0]
-            bot_rates = [q.obtained_score / q.max_score for s, q in slot_qs if rank_of[s.id] >= n - group and q.max_score > 0]
+            comp_slot_qs = [(s, q) for s, q in slot_qs if s.id in rank_of]
+            if len(comp_slot_qs) == comp_n and comp_n > 1:
+                variances += statistics.pvariance(q.obtained_score for _, q in comp_slot_qs)
+            top_rates = [q.obtained_score / q.max_score for s, q in comp_slot_qs if rank_of[s.id] < group and q.max_score > 0]
+            bot_rates = [q.obtained_score / q.max_score for s, q in comp_slot_qs if rank_of[s.id] >= comp_n - group and q.max_score > 0]
             disc = (
                 round(statistics.mean(top_rates) - statistics.mean(bot_rates), 3)
-                if n > 1 and variance and top_rates and bot_rates
+                if comp_n > 1 and variance and top_rates and bot_rates and len(comp_slot_qs) == comp_n
                 else None
             )
             result.append(
@@ -303,6 +367,7 @@ def class_item_statistics(db: Session, exam: Exam, allowed_student_ids) -> dict[
                     mixed_versions=False,
                     variant_count=1,
                     sample_size=len(qs),
+                    excluded_count=slot_excluded,
                     p=round(statistics.mean(rates), 3) if rates else 0.0,
                     d=disc,
                     choices=Counter(
@@ -339,6 +404,7 @@ def class_item_statistics(db: Session, exam: Exam, allowed_student_ids) -> dict[
                     mixed_versions=True,
                     variant_count=len(by_fid),
                     sample_size=len(slot_qs),
+                    excluded_count=slot_excluded,
                     p=None,
                     d=None,
                     choices={},
@@ -349,13 +415,18 @@ def class_item_statistics(db: Session, exam: Exam, allowed_student_ids) -> dict[
 
     alpha = (
         round(max_k / (max_k - 1) * (1 - variances / variance), 3)
-        if all_homogeneous and max_k > 1 and variance and all(len(s.questions) == max_k for s in submissions)
+        if all_homogeneous and max_k > 1 and comp_n > 1 and variance and all(len(s.questions) == max_k for s in comparable_subs)
         else None
     )
-    return dict(
+    out = dict(
         count=n,
+        comparable_count=comp_n,
+        excluded_question_count=len(excluded_qids),
         items=result,
         alpha=alpha,
         homogeneous=all_homogeneous,
         mixed_slots=mixed_slots,
     )
+    if excluded_qids and comp_n < n:
+        out["notice"] = f"已隔离 {len(excluded_qids)} 道判分待核记录，整卷区分度与信度仅基于 {comp_n} 份完整可比答卷计算。"
+    return out

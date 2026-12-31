@@ -25,8 +25,8 @@ PRODUCT_NAME = "理析学情"
 APP_BUNDLE_NAME = "理析学情.app"
 EXECUTABLE_NAME = "LixiStudy"
 BUNDLE_ID = "com.lixistudy.desktop"
-PRODUCT_VERSION = "1.2.4"
-SCHEMA_VERSION = 8
+PRODUCT_VERSION = "1.2.5"
+SCHEMA_VERSION = 9
 
 STANDALONE_PYTHONS: dict[str, tuple[str, str]] = {
     "arm64": (
@@ -191,6 +191,11 @@ def copy_backend(resources_dir: Path) -> None:
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
     )
     shutil.copyfile(ROOT / "desktop" / "server.py", backend_dest / "server.py")
+    for script_name in ("backup_db.py", "audit_grading_evidence.py"):
+        src_script = ROOT / "backend" / "scripts" / script_name
+        if src_script.is_file():
+            (backend_dest / "scripts").mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src_script, backend_dest / "scripts" / script_name)
     bridge_src = ROOT / "agent-bridge"
     if bridge_src.is_dir():
         shutil.copytree(

@@ -185,7 +185,7 @@ export function SettingsMenu({
         },
         {
           id: 'nav.ai',
-          label: '模型供应商与数据备份中心',
+          label: 'AI 与 Agent 接入设置',
           icon: Cpu,
           action: () => onCommand('nav.ai'),
         },

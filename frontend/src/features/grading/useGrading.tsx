@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { marks } from '../../components/Answers'
+import { applyScoreShortcut, buildQuestionReviewPayload } from '../../components/Answers'
 import type { CheckpointRow } from '../../desktop/RecentDocsModal'
 import type { DesktopTaskRecord } from '../../desktop/TaskCenterModal'
 import { notifyDirtyChange, registerDirtySource } from '../../desktop/leaveGuard'
@@ -152,7 +152,6 @@ export function useGrading({
       const idx = selectedSub.questions.findIndex((q) => q.id === activeQId)
       if (idx < 0) return
       const cur = selectedSub.questions[idx]
-      const lockRubric = selectedSub.parser_provider === 'rubric' && Boolean(cur.rubric?.length)
       if (e.key === 'ArrowDown' || e.key === 'j' || e.key === 'J') {
         e.preventDefault()
         const nextQ = selectedSub.questions[idx + 1]
@@ -161,51 +160,21 @@ export function useGrading({
         e.preventDefault()
         const prevQ = selectedSub.questions[idx - 1]
         if (prevQ) setActiveQId(prevQ.id)
-      } else if ((e.key === 'f' || e.key === 'F') && !lockRubric) {
+      } else if (e.key === 'f' || e.key === 'F' || e.key === 'z' || e.key === 'Z' || /^[0-9]$/.test(e.key)) {
         e.preventDefault()
+        const action: 'full' | 'zero' | number =
+          e.key === 'f' || e.key === 'F' ? 'full' : e.key === 'z' || e.key === 'Z' ? 'zero' : Number(e.key)
+        const res = applyScoreShortcut(cur, selectedSub, action)
+        if (!res.ok) {
+          setSaveMessage(res.message)
+          return
+        }
+        setSaveMessage('')
         setSelectedSub((prev) =>
           prev
             ? {
                 ...prev,
-                questions: prev.questions.map((q) =>
-                  q.id === cur.id
-                    ? { ...q, obtained_score: cur.max_score, is_correct: true, teacher_verified: true }
-                    : q,
-                ),
-              }
-            : prev,
-        )
-      } else if ((e.key === 'z' || e.key === 'Z') && !lockRubric) {
-        e.preventDefault()
-        setSelectedSub((prev) =>
-          prev
-            ? {
-                ...prev,
-                questions: prev.questions.map((q) =>
-                  q.id === cur.id
-                    ? { ...q, obtained_score: 0, is_correct: false, teacher_verified: true }
-                    : q,
-                ),
-              }
-            : prev,
-        )
-      } else if (/^[0-9]$/.test(e.key) && !lockRubric) {
-        e.preventDefault()
-        const num = Math.min(cur.max_score, Number(e.key))
-        setSelectedSub((prev) =>
-          prev
-            ? {
-                ...prev,
-                questions: prev.questions.map((q) =>
-                  q.id === cur.id
-                    ? {
-                        ...q,
-                        obtained_score: num,
-                        is_correct: num >= q.max_score * 0.99,
-                        teacher_verified: true,
-                      }
-                    : q,
-                ),
+                questions: prev.questions.map((q) => (q.id === cur.id ? { ...q, ...res.patch } : q)),
               }
             : prev,
         )
@@ -643,18 +612,9 @@ export function useGrading({
               adjustment_reason: opts.adjustmentReason || '教师在复核台确认按当前已核对题目调整原卷满分',
             }
           : {}),
-        questions: selectedSub.questions.map((q) => ({
-          id: q.id,
-          appeal_id: q.appeal_id,
-          marks: marks(q, selectedSub, !opts.confirm),
-          obtained_score: Number(q.obtained_score),
-          max_score: Number(q.max_score),
-          is_correct: q.obtained_score >= q.max_score * 0.99,
-          error_type: q.obtained_score >= q.max_score * 0.99 ? null : q.error_type || null,
-          ai_analysis: q.ai_analysis,
-          knowledge_node_ids: q.knowledge_node_ids,
-          teacher_verified: opts.confirm,
-        })),
+        questions: selectedSub.questions.map((q) =>
+          buildQuestionReviewPayload(q, selectedSub, { confirm: opts.confirm }),
+        ),
       })
       setSelectedSub(updated)
       setSaveMessage(

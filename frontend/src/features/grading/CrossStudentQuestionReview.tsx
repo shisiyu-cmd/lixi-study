@@ -1,7 +1,7 @@
 import { Check, ChevronLeft, ChevronRight, Loader2, Save, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Pressable } from '../../components/ui'
-import { marks } from '../../components/Answers'
+import { applyScoreShortcut, buildQuestionReviewPayload } from '../../components/Answers'
 import {
   STAGE_LABELS,
   SUBJECT_META,
@@ -449,18 +449,7 @@ export function CrossStudentQuestionReview({
           expected_review_version: det.review_version,
           confirm: true,
           confirm_question_ids: [qId],
-          questions: [{
-            id: q.id,
-            appeal_id: q.appeal_id,
-            marks: marks(q, det),
-            obtained_score: Number(q.obtained_score),
-            max_score: Number(q.max_score),
-            is_correct: q.obtained_score >= q.max_score,
-            error_type: q.is_correct ? null : q.error_type || null,
-            ai_analysis: q.ai_analysis,
-            knowledge_node_ids: q.knowledge_node_ids,
-            teacher_verified: true,
-          }],
+          questions: [buildQuestionReviewPayload(q, det, { confirm: true })],
         })
         if (gen !== loadGenRef.current) return
         // Merge ONLY the confirmed student into the latest details map so concurrent retries are never overwritten
@@ -510,7 +499,7 @@ export function CrossStudentQuestionReview({
       const det = details[d.id]
       const q = det?.questions.find((x) => x.question_no === activeQNo)
       if (!det || !q || det.status !== 'review_needed') continue
-      if (q.teacher_verified || isHardAnomaly(q) || needsAttention(q)) continue
+      if (q.teacher_verified || q.grading_meta?.assessment === 'suspect' || isHardAnomaly(q) || needsAttention(q)) continue
       out.push({ studentId: d.id, q, det })
     }
     return out
@@ -529,18 +518,7 @@ export function CrossStudentQuestionReview({
           expected_review_version: target.det.review_version,
           confirm: true,
           confirm_question_ids: [target.q.id],
-          questions: [{
-            id: target.q.id,
-            appeal_id: target.q.appeal_id,
-            marks: marks(target.q, target.det),
-            obtained_score: Number(target.q.obtained_score),
-            max_score: Number(target.q.max_score),
-            is_correct: target.q.obtained_score >= target.q.max_score,
-            error_type: target.q.is_correct ? null : target.q.error_type || null,
-            ai_analysis: target.q.ai_analysis,
-            knowledge_node_ids: target.q.knowledge_node_ids,
-            teacher_verified: true,
-          }],
+          questions: [buildQuestionReviewPayload(target.q, target.det, { confirm: true })],
         })
         if (gen !== loadGenRef.current) return
         updateDetails((prev) => {
@@ -605,14 +583,19 @@ export function CrossStudentQuestionReview({
         return
       }
       if (interactive) return
-      if (/^[0-9]$/.test(e.key)) {
+      if (e.key === 'f' || e.key === 'F' || e.key === 'z' || e.key === 'Z' || /^[0-9]$/.test(e.key)) {
         e.preventDefault()
-        const num = Math.min(activeQuestion.max_score, Number(e.key))
-        if (details[activeStudentId]?.parser_provider === 'rubric' && activeQuestion.rubric?.length) {
-          setError('请逐项评定当前题的采分点')
+        const det = details[activeStudentId]
+        if (!det) return
+        const action: 'full' | 'zero' | number =
+          e.key === 'f' || e.key === 'F' ? 'full' : e.key === 'z' || e.key === 'Z' ? 'zero' : Number(e.key)
+        const res = applyScoreShortcut(activeQuestion, det, action)
+        if (!res.ok) {
+          setError(res.message)
           return
         }
-        editCard(activeStudentId, activeQuestion.id, { obtained_score: num })
+        setError('')
+        editCard(activeStudentId, activeQuestion.id, res.patch)
         return
       }
       if (e.key === 'a' || e.key === 'A' || e.key === 'd' || e.key === 'D') {

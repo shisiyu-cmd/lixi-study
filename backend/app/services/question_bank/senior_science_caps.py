@@ -253,6 +253,7 @@ def _sc15_cap(rng: random.Random) -> dict[str, Any]:
 
 def _sc17_cap(rng: random.Random) -> dict[str, Any]:
     sym, m_atom, a_pm = rng.choice([("Cu", 64, 360), ("Ag", 108, 408), ("Al", 27, 405)])
+    r_coeff = f"{a_pm / 4:g}"
     return _cap(
         f"金属单质 {sym} 晶体属于面心立方最密堆积（FCC），其立方晶胞边长为 $a={a_pm}\\text{{ pm}}$，相对原子质量 $M={m_atom}$，阿伏加德罗常数为 $N_A$。",
         [
@@ -264,8 +265,8 @@ def _sc17_cap(rng: random.Random) -> dict[str, Any]:
             ),
             (
                 "写出沿面对角线相切时金属原子半径 $r$ 与晶胞边长 $a$ 的关系式并计算 $r$（保留 $\\sqrt{2}$ 表达式，单位 pm）。",
-                f"r=√2a/4={a_pm // 4}√2 pm",
-                f"面心立方中面对角线长为 $\\sqrt{{2}}a = 4r$，解得 $r = \\dfrac{{\\sqrt{{2}}}}{{4}}a = {a_pm // 4}\\sqrt{{2}}\\text{{ pm}}$。",
+                f"r=√2a/4={r_coeff}√2 pm",
+                f"面心立方中面对角线长为 $\\sqrt{{2}}a = 4r$，解得 $r = \\dfrac{{\\sqrt{{2}}}}{{4}}a = {r_coeff}\\sqrt{{2}}\\text{{ pm}}$。",
                 "利用面对角线相切几何关系推导原子半径",
             ),
             (

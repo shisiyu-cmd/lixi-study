@@ -85,17 +85,32 @@ export function SubmissionHistory(model: ReturnType<typeof useGrading>) {
                     </td>
                     <td data-label="状态" className="px-4 py-3 text-xs">
                       {sub.rubric_mismatch && <span className="block text-amber-800">采分点与满分不符</span>}
-                      {sub.status === 'pending_agent' ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 font-medium">
-                          等待 Agent 识图批改
+                      {sub.status === 'confirmed' ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-medium">
+                          已确认
                         </span>
                       ) : sub.status === 'review_needed' ? (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 font-medium">
                           待校对 ({sub.low_confidence_count})
                         </span>
+                      ) : sub.status === 'cancelled_agent' ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-300 font-medium">
+                          批改已取消（可重试）
+                        </span>
+                      ) : sub.status === 'pending_agent' && sub.agent_job_status === 'rejected' ? (
+                        <span
+                          title={sub.agent_job_error || undefined}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200 font-medium"
+                        >
+                          Agent 批改被拒（可重试）
+                        </span>
+                      ) : sub.status === 'pending_agent' ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 font-medium">
+                          等待 Agent 识图批改
+                        </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-medium">
-                          已确认
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-medium">
+                          处理中（{sub.status}）
                         </span>
                       )}
                     </td>

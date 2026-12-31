@@ -739,14 +739,56 @@ def _norm_choice_letters(raw: str) -> str:
 
 
 _DIRECTION_TOKENS: tuple[tuple[str, str], ...] = (
+    ("垂直于纸面向里", "垂直纸面向里"),
+    ("垂直于纸面向外", "垂直纸面向外"),
     ("垂直纸面向里", "垂直纸面向里"),
     ("垂直纸面向外", "垂直纸面向外"),
+    ("沿斜面向上", "沿斜面向上"),
+    ("沿斜面向下", "沿斜面向下"),
+    ("向右斜上方", "向右上方"),
+    ("向右斜下方", "向右下方"),
+    ("向左斜上方", "向左上方"),
+    ("向左斜下方", "向左下方"),
+    ("斜向右上方", "向右上方"),
+    ("斜向右下方", "向右下方"),
+    ("斜向左上方", "向左上方"),
+    ("斜向左下方", "向左下方"),
+    ("斜向右上", "向右上方"),
+    ("斜向右下", "向右下方"),
+    ("斜向左上", "向左上方"),
+    ("斜向左下", "向左下方"),
+    ("右斜上方", "向右上方"),
+    ("右斜下方", "向右下方"),
+    ("左斜上方", "向左上方"),
+    ("左斜下方", "向左下方"),
+    ("向右上方", "向右上方"),
+    ("向右下方", "向右下方"),
+    ("向左上方", "向左上方"),
+    ("向左下方", "向左下方"),
+    ("向右上", "向右上方"),
+    ("向右下", "向右下方"),
+    ("向左上", "向左上方"),
+    ("向左下", "向左下方"),
+    ("右上方", "向右上方"),
+    ("右下方", "向右下方"),
+    ("左上方", "向左上方"),
+    ("左下方", "向左下方"),
+    ("斜向右", "斜向右"),
+    ("斜向左", "斜向左"),
+    ("斜向上", "斜向上"),
+    ("斜向下", "斜向下"),
+    ("东北方向", "向东北"),
+    ("东南方向", "向东南"),
+    ("西北方向", "向西北"),
+    ("西南方向", "向西南"),
+    ("向东北", "向东北"),
+    ("向东南", "向东南"),
+    ("向西北", "向西北"),
+    ("向西南", "向西南"),
     ("水平向右", "向右"),
     ("水平向左", "向左"),
     ("竖直向上", "向上"),
     ("竖直向下", "向下"),
-    ("沿斜面向上", "沿斜面向上"),
-    ("沿斜面向下", "沿斜面向下"),
     ("顺时针", "顺时针"),
     ("逆时针", "逆时针"),
     ("向右", "向右"),
@@ -757,15 +799,425 @@ _DIRECTION_TOKENS: tuple[tuple[str, str], ...] = (
     ("向西", "向西"),
     ("向北", "向北"),
     ("向南", "向南"),
+    ("朝右", "向右"),
+    ("朝左", "向左"),
+    ("朝上", "向上"),
+    ("朝下", "向下"),
 )
+_DIR_CANON_MAP: dict[str, str] = dict(_DIRECTION_TOKENS)
+_DIR_ANGLE_PAT = (
+    r"(?:水平向右|水平向左|竖直向上|竖直向下|向右|向左|向上|向下|向东|向西|向北|向南|朝右|朝左|朝上|朝下)"
+    r"\s*偏\s*[上下左右东南西北]\s*(?:约?\s*\d+(?:\.\d+)?\s*(?:°|度))?"
+)
+_DIR_MATCH_RE = re.compile(
+    _DIR_ANGLE_PAT + "|" + "|".join(re.escape(pat) for pat, _ in _DIRECTION_TOKENS)
+)
+_DIR_NEG_PREFIX_RE = re.compile(r"(?:不是|并非|绝非|非|不(?:为|是)?|未|无|不同于|反于)\s*$")
+_DIR_OPP_BEFORE_RE = re.compile(r"(?:与|跟|同|和)\s*$")
+_DIR_OPP_AFTER_RE = re.compile(r"^\s*(?:的?方向)?相反")
+_DIR_HEDGE_RE = re.compile(r"(?:或者?|还是|可能|也许|大概|大约|不确定|抑或)")
+_DIR_ANGLE_CLAUSE_RE = re.compile(
+    r"(?:"
+    r"(?P<kw1>与|跟|同|和)\s*(?P<ref1>水平(?:线|方向|面)?|竖直(?:线|方向)?|向右|向左|向上|向下|向东|向西|向北|向南|东|西|南|北|[xyzXYZ]轴|斜面)?\s*(?:方向)?\s*(?:成|呈|夹角(?:为|是)?)\s*(?P<deg1>[+-]?\d+(?:\.\d+)?)\s*(?:°|度)角?"
+    r"|(?P<kw2>偏离|偏转|偏向|倾斜|偏)\s*(?P<ref2>水平(?:线|方向)?|竖直(?:线|方向)?|向右|向左|向上|向下|上|下|左|右|东|西|南|北)?\s*(?:约)?\s*(?P<deg2>[+-]?\d+(?:\.\d+)?)\s*(?:°|度)角?"
+    r"|(?P<kw3>仰角|俯角|偏角|夹角|倾角|成)\s*(?:为|是|约)?\s*(?P<deg3>[+-]?\d+(?:\.\d+)?)\s*(?:°|度)角?"
+    r")"
+)
+_DIR_ANY_DEG_RE = re.compile(r"([+-]?\d+(?:\.\d+)?)\s*(?:°|度)")
+_DIR_TILT_AFTER_RE = re.compile(r"^\s*(?:倾斜|斜向)")
+
+_DENY_MULT_RE = re.compile(
+    r"(?:不允许(?:写[成为]?|用)?整体倍数|不得(?:写[成为]?|用)?整体倍数|禁止(?:写[成为]?|用)?整体倍数"
+    r"|必须(?:化为|为|用)?最简(?:整数比|化学计量数|系数)?"
+    r"|(?<!不)要求(?:系数)?(?:化为|为|用)?最简(?:整数比|化学计量数|系数)?"
+    r"|(?<!不)按最简(?:整数)?比)"
+)
+_ALLOW_MULT_RE = re.compile(
+    r"(?:(?<!不)(?<!不得)(?<!禁止)允许(?:写[成为]?|用)?(?:为)?(?:最简(?:整数比)?的)?(?:整体)?(?:整数)?倍(?:数)?"
+    r"|(?<!不)(?<!不得)(?<!禁止)允许(?:系数)?整体放大"
+    r"|不要求(?:系数)?(?:化为|为|用)?最简(?:整数比|化学计量数|系数)?"
+    r"|不必(?:化为)?最简|无需(?:化为)?最简"
+    r"|系数可(?:以)?(?:为)?(?:整体)?倍(?:数)?)"
+)
+_CN_BLANK_NUM = {
+    "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+    "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
+    "①": 1, "②": 2, "③": 3, "④": 4, "⑤": 5,
+    "⑥": 6, "⑦": 7, "⑧": 8, "⑨": 9, "⑩": 10,
+}
+_EXCL_SCOPE_RE = re.compile(r"除了?([^，,。；;！？!\n]{1,36}?)(?:以?外|之外)")
+_REST_SCOPE_RE = re.compile(r"(?:其余|其他|其它|另外)(?:各空|各小题|各问|空|几空)?")
+_UNRESOLVED_SCOPE_HINT_RE = re.compile(r"(?:仅|只|除[^，,。；;]{1,14}外|其余|其他|其它)")
+
+
+def _parse_blank_idx_token(tok: str) -> int | None:
+    t = str(tok or "").strip()
+    if not t:
+        return None
+    if t in _CN_BLANK_NUM:
+        return _CN_BLANK_NUM[t]
+    if t.isascii() and t.isdigit():
+        v = int(t)
+        return v if v >= 1 else None
+    if t.startswith("十") and len(t) == 2 and t[1] in _CN_BLANK_NUM:
+        return 10 + _CN_BLANK_NUM[t[1]]
+    return None
+
+
+def _extract_clause_blank_indices(clause: str) -> list[int]:
+    """Extract explicit 1-based blank indices referenced within one sentence/clause."""
+    found: list[int] = []
+    # Pattern 1: '第1、2空' / '第(1)空' / '第①空' / '第一空' / '第1小题' / '第(2)问'
+    for m in re.finditer(
+        r"第\s*[（(]?\s*([0-9一二三四五六七八九十①②③④⑤⑥⑦⑧⑨⑩]+(?:\s*[、和与及]\s*[0-9一二三四五六七八九十①②③④⑤⑥⑦⑧⑨⑩]+)*)\s*[）)]?\s*(?:小题|小问|空|问|题)",
+        clause,
+    ):
+        for piece in re.split(r"[、和与及]+", m.group(1)):
+            idx = _parse_blank_idx_token(piece)
+            if idx is not None and idx not in found:
+                found.append(idx)
+    # Pattern 2: parenthesized blank numbers e.g. '仅（1）允许' / '(1)和(2)允许'
+    for m in re.finditer(r"[（(]\s*([0-9一二三四五六七八九十]+)\s*[）)]", clause):
+        idx = _parse_blank_idx_token(m.group(1))
+        if idx is not None and idx not in found:
+            found.append(idx)
+    # Pattern 3: standalone circled digits e.g. '仅①允许' / '除①、②外'
+    for m in re.finditer(r"[①②③④⑤⑥⑦⑧⑨⑩]", clause):
+        idx = _parse_blank_idx_token(m.group(0))
+        if idx is not None and idx not in found:
+            found.append(idx)
+    return found
+
+
+def _extract_subclause_scope(sub_clause: str, n: int) -> tuple[list[int] | None, bool, bool]:
+    """Resolve target blank indices for one comma sub-clause.
+
+    Returns ``(targets_or_None, is_exclusion, has_out_of_range)``.
+    """
+    m_ex = _EXCL_SCOPE_RE.search(sub_clause)
+    if m_ex:
+        excl_raw = _extract_clause_blank_indices(m_ex.group(1))
+        after_txt = sub_clause[m_ex.end() :]
+        after_inc = _extract_clause_blank_indices(after_txt)
+        if excl_raw:
+            oor = any(not (1 <= idx <= n) for idx in excl_raw)
+            if after_inc:
+                oor = oor or any(not (1 <= idx <= n) for idx in after_inc)
+                valid = [idx for idx in after_inc if 1 <= idx <= n]
+                return valid, False, oor
+            excl_set = {idx for idx in excl_raw if 1 <= idx <= n}
+            targets = [idx for idx in range(1, n + 1) if idx not in excl_set]
+            return targets, True, oor
+        return [], True, True
+
+    inc = _extract_clause_blank_indices(sub_clause)
+    if inc:
+        oor = any(not (1 <= idx <= n) for idx in inc)
+        valid = [idx for idx in inc if 1 <= idx <= n]
+        return valid, False, oor
+    return None, False, False
+
+
+def resolve_multi_blank_reaction_policies(
+    parent_stem: str,
+    subs: list[dict],
+    parent_item: dict | None = None,
+) -> list[str]:
+    """Sentence- and clause-aware per-blank reaction multiple policy shared by save validation and grading.
+
+    Handles comma-separated scope prefixes ('仅在第1空中，允许整体倍数'), circled numerals ('①'),
+    and exclusions ('除第1空外，其余各空均允许整体倍数'), and never widens an ambiguous/out-of-range
+    scope to all blanks.
+    Returns one entry per sub-question in ``{'allow', 'deny', 'conflict', 'ambiguous', 'unspecified'}``.
+    """
+    n = len(subs)
+    if n == 0:
+        return []
+    # 1) Parent structured boolean flags (if explicitly set on parent item)
+    parent_flag_pol = _reaction_multiple_policy("", parent_item)
+
+    # 2) Sentence-by-sentence, comma-subclause-aware parsing of parent_stem
+    per_blank_pols: list[set[str]] = [set() for _ in range(n)]
+    global_clause_pols: set[str] = set()
+    has_out_of_range_scope = False
+
+    sentences = [s.strip() for s in re.split(r"[。；;！？!\n]+", str(parent_stem or "")) if s.strip()]
+    for sent in sentences:
+        sub_clauses = [c.strip() for c in re.split(r"[，,]+", sent) if c.strip()]
+        carried_targets: list[int] | None = None
+        carried_is_excl = False
+        carried_oor = False
+        last_local_targets: list[int] | None = None
+
+        for sub_c in sub_clauses:
+            c_pol = _reaction_multiple_policy(sub_c)
+            local_targets, is_excl, local_oor = _extract_subclause_scope(sub_c, n)
+
+            if c_pol == "unspecified":
+                if local_targets is not None:
+                    carried_targets = local_targets
+                    carried_is_excl = is_excl
+                    carried_oor = local_oor
+                    last_local_targets = local_targets
+                elif _UNRESOLVED_SCOPE_HINT_RE.search(sub_c) and carried_targets is None:
+                    carried_targets = []
+                    carried_is_excl = False
+                    carried_oor = True
+                continue
+
+            # Rule clause with explicit local scope
+            if local_targets is not None:
+                if local_oor:
+                    has_out_of_range_scope = True
+                for idx in local_targets:
+                    per_blank_pols[idx - 1].add(c_pol)
+                last_local_targets = local_targets
+                carried_targets = None
+                carried_is_excl = False
+                carried_oor = False
+                continue
+
+            # Rule clause referencing '其余/其他' after a previous inclusive local scope in the same sentence
+            if _REST_SCOPE_RE.search(sub_c) and carried_targets is None and last_local_targets:
+                rest = [idx for idx in range(1, n + 1) if idx not in set(last_local_targets)]
+                for idx in rest:
+                    per_blank_pols[idx - 1].add(c_pol)
+                last_local_targets = rest
+                continue
+
+            # Rule clause inheriting a preceding scope-only sub-clause in the same sentence
+            # e.g. '仅在第1空中，允许整体倍数' or '除第1空外，其余各空均允许整体倍数'
+            if carried_targets is not None:
+                if carried_oor:
+                    has_out_of_range_scope = True
+                for idx in carried_targets:
+                    per_blank_pols[idx - 1].add(c_pol)
+                if not carried_is_excl:
+                    last_local_targets = carried_targets
+                continue
+
+            # Unscoped rule clause that still contains an unresolved scope hint (e.g. '仅某空允许...') -> ambiguous
+            if _UNRESOLVED_SCOPE_HINT_RE.search(sub_c):
+                has_out_of_range_scope = True
+                continue
+
+            global_clause_pols.add(c_pol)
+
+    # Resolve global policy from parent flags + unscoped parent clauses
+    if parent_flag_pol == "conflict" or "conflict" in global_clause_pols or (
+        "allow" in global_clause_pols and "deny" in global_clause_pols
+    ):
+        global_pol = "conflict"
+    else:
+        g_txt = "allow" if "allow" in global_clause_pols else ("deny" if "deny" in global_clause_pols else "unspecified")
+        if parent_flag_pol in ("allow", "deny") and g_txt in ("allow", "deny") and parent_flag_pol != g_txt:
+            global_pol = "conflict"
+        elif parent_flag_pol in ("allow", "deny"):
+            global_pol = parent_flag_pol
+        else:
+            global_pol = g_txt
+
+    out: list[str] = []
+    for i, sub in enumerate(subs):
+        sub_prompt = str(sub.get("prompt") or sub.get("stem") or "")
+        sub_pol = _reaction_multiple_policy(sub_prompt, sub)
+        t_set = per_blank_pols[i]
+        if "conflict" in t_set or ("allow" in t_set and "deny" in t_set):
+            targeted_pol = "conflict"
+        elif "allow" in t_set:
+            targeted_pol = "allow"
+        elif "deny" in t_set:
+            targeted_pol = "deny"
+        else:
+            targeted_pol = "unspecified"
+
+        if sub_pol == "conflict" or targeted_pol == "conflict":
+            out.append("conflict")
+        elif sub_pol in ("allow", "deny") and targeted_pol in ("allow", "deny") and sub_pol != targeted_pol:
+            out.append("conflict")
+        elif sub_pol in ("allow", "deny"):
+            out.append(sub_pol)
+        elif targeted_pol in ("allow", "deny"):
+            out.append(targeted_pol)
+        elif has_out_of_range_scope and not t_set:
+            out.append("ambiguous")
+        else:
+            out.append(global_pol)
+    return out
+
+
+def _reduced_reaction_species(spec: dict) -> dict:
+    """Reduce stoichiometric coefficients by their GCD so whole-number multiples share one canonical ratio."""
+    if not spec:
+        return {}
+    g = 0
+    for n in spec.values():
+        g = math.gcd(g, abs(int(n)))
+    if g <= 1:
+        return dict(spec)
+    return {k: int(v) // g for k, v in spec.items()}
+
+
+def _reaction_multiple_policy(stem: str, item: dict | None = None) -> str:
+    """Return ``'allow' | 'deny' | 'conflict' | 'unspecified'`` for a single level (sub or parent).
+
+    Handles explicit boolean False (never treated as missing), negation-first text phrases,
+    and detects same-level contradictions between flags or text.
+    """
+    bool_allow: bool | None = None
+    if isinstance(item, dict):
+        has_allow = "allow_coefficient_multiples" in item and item["allow_coefficient_multiples"] is not None
+        has_strict = "require_simplest_ratio" in item and item["require_simplest_ratio"] is not None
+        if has_allow and has_strict:
+            if bool(item["allow_coefficient_multiples"]) == bool(item["require_simplest_ratio"]):
+                return "conflict"
+            bool_allow = bool(item["allow_coefficient_multiples"])
+        elif has_allow:
+            bool_allow = bool(item["allow_coefficient_multiples"])
+        elif has_strict:
+            bool_allow = not bool(item["require_simplest_ratio"])
+
+    s = str(stem or "")
+    has_deny_txt = bool(_DENY_MULT_RE.search(s))
+    s_rem = _DENY_MULT_RE.sub(" ", s)
+    has_allow_txt = bool(_ALLOW_MULT_RE.search(s_rem))
+    if has_deny_txt and has_allow_txt:
+        return "conflict"
+    txt_allow: bool | None = True if has_allow_txt else (False if has_deny_txt else None)
+
+    if bool_allow is not None and txt_allow is not None and bool_allow != txt_allow:
+        return "conflict"
+    if bool_allow is not None:
+        return "allow" if bool_allow else "deny"
+    if txt_allow is not None:
+        return "allow" if txt_allow else "deny"
+    return "unspecified"
+
+
+def _allows_coefficient_multiples(stem: str, item: dict | None = None) -> bool:
+    """Chinese middle/high school chemistry defaults to simplest integer ratios unless explicitly waived."""
+    return _reaction_multiple_policy(stem, item) == "allow"
+
+
+def _has_standard_key(item: dict) -> bool:
+    val = item.get("key")
+    return val is not None and bool(str(val).strip())
+
+
+def _canonicalize_matched_direction(raw_match: str) -> str:
+    if raw_match in _DIR_CANON_MAP:
+        return _DIR_CANON_MAP[raw_match]
+    # Oblique angle match e.g. '水平向右偏上 30度' -> canonical '向右偏上30°' (never collapses to pure '向右')
+    s = re.sub(r"\s+", "", raw_match).replace("度", "°")
+    for prefix, canon in (("水平向右", "向右"), ("水平向左", "向左"), ("竖直向上", "向上"), ("竖直向下", "向下"), ("朝右", "向右"), ("朝左", "向左"), ("朝上", "向上"), ("朝下", "向下")):
+        if s.startswith(prefix):
+            s = canon + s[len(prefix):]
+            break
+    return s
+
+
+def _analyze_direction(text: str) -> tuple[str, str | None, set[str]]:
+    """Semantically parse vector directions (including oblique phrases, angle clauses, negations, and hedges).
+
+    Returns ``(status, affirmative_direction, negated_directions)`` where ``status`` is:
+    - ``"none"``: no direction phrase found
+    - ``"exact"``: single unambiguous affirmative direction (including oblique/angled forms)
+    - ``"negated"``: negated direction(s) with no affirmative direction (e.g. '并非向右', '与向右相反')
+    - ``"ambiguous"``: conflicting, disjunctive, or hedged directions (e.g. '向左或向右', '可能向右')
+    """
+    s = str(text or "")
+    matches = list(_DIR_MATCH_RE.finditer(s))
+    if not matches:
+        return "none", None, set()
+
+    affirmative: list[str] = []
+    negated: set[str] = set()
+    for m in matches:
+        canon = _canonicalize_matched_direction(m.group(0))
+        before = s[max(0, m.start() - 10) : m.start()]
+        before_clause = re.split(r"[,，;；。\n]", before)[-1]
+        after = s[m.end() : min(len(s), m.end() + 12)]
+        if (
+            _DIR_NEG_PREFIX_RE.search(before_clause)
+            or _DIR_OPP_AFTER_RE.search(after)
+            or (_DIR_OPP_BEFORE_RE.search(before_clause) and _DIR_OPP_AFTER_RE.search(after))
+        ):
+            negated.add(canon)
+        else:
+            if _DIR_TILT_AFTER_RE.search(after) and "上方" not in canon and "下方" not in canon and "斜" not in canon:
+                canon = f"{canon}倾斜"
+            affirmative.append(canon)
+
+    aff_unique = list(dict.fromkeys(affirmative))
+    dir_region_start = max(0, matches[0].start() - 6)
+    dir_kw_pos = s.rfind("方向", 0, matches[0].start() + 1)
+    if dir_kw_pos >= 0:
+        dir_region_start = min(dir_region_start, dir_kw_pos)
+    dir_region = s[dir_region_start:]
+    has_hedge = bool(_DIR_HEDGE_RE.search(dir_region))
+
+    if len(aff_unique) > 1:
+        return "ambiguous", None, negated
+    if aff_unique and (aff_unique[0] in negated):
+        return "ambiguous", None, negated
+    if has_hedge:
+        return "ambiguous", None, negated
+    if len(aff_unique) == 1:
+        base_dir = aff_unique[0]
+        # Inspect angle/deflection clauses in the direction region (e.g. '与水平线成30°角', '仰角30°', '俯角为30°', '偏离向右30°')
+        # Exclude angles already embedded inside '偏上30°' token matches.
+        angle_hits = list(_DIR_ANGLE_CLAUSE_RE.finditer(dir_region))
+        if angle_hits and "偏" not in base_dir:
+            deflected_angles: list[tuple[str, str, float]] = []
+            for am in angle_hits:
+                deg_str = am.group("deg1") or am.group("deg2") or am.group("deg3")
+                ref = (am.group("ref1") or am.group("ref2") or "").strip()
+                kw3 = (am.group("kw3") or "").strip()
+                try:
+                    deg_val = float(deg_str)
+                except (TypeError, ValueError):
+                    return "ambiguous", None, negated
+                # Normalize angle modulo 360 for zero-angle equivalence checks
+                abs_deg = abs(deg_val) % 360.0
+                if abs_deg <= 1e-6 or abs_deg - 360.0 >= -1e-6:
+                    # 0° relative to a perpendicular reference axis (e.g. '向右，与竖直线成0°角' or '向上，仰角0°') is contradictory!
+                    if ref.startswith("竖直") and base_dir in ("向右", "向左"):
+                        return "ambiguous", None, negated
+                    if (ref.startswith("水平") or kw3 in ("仰角", "俯角")) and base_dir in ("向上", "向下"):
+                        return "ambiguous", None, negated
+                    continue
+                deflected_angles.append((ref, kw3, deg_val))
+            if deflected_angles:
+                if len(deflected_angles) > 1:
+                    return "ambiguous", None, negated
+                first_ref, first_kw3, first_deg = deflected_angles[0]
+                if first_ref.startswith("竖直") and base_dir in ("向右", "向左") and abs(abs(first_deg) - 90.0) <= 1e-6:
+                    return "ambiguous", None, negated
+                if first_ref.startswith("水平") and base_dir in ("向上", "向下") and abs(abs(first_deg) - 90.0) <= 1e-6:
+                    return "ambiguous", None, negated
+                label = first_kw3 if first_kw3 in ("仰角", "俯角") else "偏角"
+                return "exact", f"{base_dir}({label}{first_deg:g}°)", negated
+        elif "偏" not in base_dir:
+            # Safety catch: any other unrecognized non-zero angle in the direction clause NEVER collapses to pure cardinal!
+            for raw_deg_m in _DIR_ANY_DEG_RE.finditer(dir_region):
+                try:
+                    v = abs(float(raw_deg_m.group(1))) % 360.0
+                except (TypeError, ValueError):
+                    return "ambiguous", None, negated
+                if v > 1e-6 and abs(v - 360.0) > 1e-6:
+                    return "ambiguous", None, negated
+        # Catch stray oblique wording like '斜' / '倾斜' in direction region not already represented in base_dir
+        if ("斜" in dir_region) and not any(tok in base_dir for tok in ("上方", "下方", "斜", "斜面", "偏")):
+            return "exact", f"{base_dir}(斜向)", negated
+        return "exact", base_dir, negated
+    if negated:
+        return "negated", None, negated
+    return "none", None, set()
 
 
 def _extract_direction(text: str) -> str | None:
-    s = str(text or "")
-    for pat, canon in _DIRECTION_TOKENS:
-        if pat in s:
-            return canon
-    return None
+    status, canon, _ = _analyze_direction(text)
+    return canon if status == "exact" else None
 
 
 def _extract_expected_direction(key: str, stem: str, item: dict | None = None) -> str | None:
@@ -785,40 +1237,91 @@ def _extract_expected_direction(key: str, stem: str, item: dict | None = None) -
     return None
 
 
-def _stem_requires_direction(stem: str, item: dict | None = None) -> bool:
+_DIR_WAIVER_RE = re.compile(
+    r"(?:"
+    r"(?:不(?:需要|必|用|要求|须)|无需|免于?|可不(?:用|必|要)?|可以不(?:写|注明|标明|标注|说明)?)"
+    r"(?:写出?|写明|注明|标明|标注|说明|填写|回答|指出|给出|包含)?(?:其|它的|该|合力|速度|加速度|力)?(?:的)?方向"
+    r"|只求大小|仅求大小|不考虑方向|忽略方向"
+    r"|方向(?<!不)(?:可(?:以)?省略|不(?:必|用|需|需要|要求)(?:写出?|注明|标明|说明|填写)?|免写|不作要求|不做要求)"
+    r")"
+)
+
+_DIR_REQ_RE = re.compile(
+    r"(?:"
+    r"大小\s*(?:和|与|及|及其|以及|、|,|，)\s*(?:其|它的|该力的|合力的|速度的|加速度的|力的|合力|速度|加速度)?方向"
+    r"|方向\s*(?:和|与|及|及其|以及|、)\s*大小"
+    r"|(?:指出|写出|写明|说明|标明|标注|注明|判断|确定|给出|回答|包含|带上|附带|要有|求)\s*"
+    r"(?:其|它的|该|所受|该力的|合力的|物体的|电流的|磁场的|速度的|加速度的|力的|合力|速度|加速度|运动|受力)?(?:的)?方向(?![的之][^，。；\n]{0,6}大小)"
+    r"|方向\s*(?:也|还|均|都|必须|务必|须|需|需要|要|应|应当|应该|不可|不得|不能|切勿)\s*(?:要|必须|须|需)?\s*"
+    r"(?:写出?|写明|注明|标明|标注|说明|指出|给出|回答|填写|保留|包含|省略|漏写|忽略)"
+    r")"
+)
+
+_COND_WAIVER_RE = re.compile(
+    r"(?:"
+    r"(?:不(?:需要|必|用|要求|须)|无需|免于?|可不(?:用|必|要)?|可以不(?:写|注明|标明|标注|标出|说明)?)"
+    r"(?:写出?|写明|注明|标明|标注|标出|包含|带上|附带|说明)?[^，。；\n]{0,8}?(?:反应条件|条件|催化剂|加热|高温|点燃|通电)"
+    r"|(?:反应条件|条件|催化剂|加热|高温|点燃|通电)[^，。；\n]{0,6}?"
+    r"(?:(?<!不)(?<!不能)(?<!不得)可(?:以)?省略|不必(?:写|标|注)|不用(?:写|标|注)|无需(?:写|标|注)|可不(?:写|标|注)|不作要求|不做要求|免写|(?<!不可)(?<!不能)(?<!不得)省略)"
+    r")"
+)
+
+_COND_REQ_RE = re.compile(
+    r"(?:"
+    r"(?:标注|注明|标明|标出|写出|写明|包含|带上|保留|附带|不可省|不得省|不能省|必须|务必|需|需要|要求)"
+    r"[^，。；\n]{0,14}(?:反应条件|条件|催化剂|加热|高温|点燃|通电)"
+    r"|(?:反应条件|条件|催化剂|加热|高温|点燃|通电)"
+    r"[^，。；\n]{0,8}(?:不可省|不得省|不能省|不可缺|必须|务必|需|需要|要写|要标|要注|写在箭头|标在箭头|注在箭头)"
+    r")"
+)
+
+
+def _direction_requirement_state(stem: str, item: dict | None = None) -> str:
+    """Return 'required' | 'waived' | 'ambiguous' | 'none' with structured flags taking precedence."""
     if isinstance(item, dict) and "require_direction" in item and item["require_direction"] is not None:
-        return bool(item["require_direction"])
+        return "required" if bool(item["require_direction"]) else "waived"
     s = str(stem or "")
-    # Explicit waiver / scalar-only phrasing always disables mandatory direction check
-    if re.search(
-        r"(?:不(?:需要|必|用|要求|须)(?:写出?|注明|标明|说明|填写)?方向|无需(?:写出?|注明|标明|说明)?方向|只求大小|仅求大小|不考虑方向|忽略方向)",
-        s,
-    ):
-        return False
-    # Strip scalar component modifiers like '水平方向的分力大小' so '方向' modifying an axis isn't misread as asking for direction
+    # Strip scalar component modifiers like '水平方向的分力大小' so axis labels aren't misread as asking for direction
     s_clean = re.sub(
         r"(?:水平|竖直|垂直|切线|法线|径向|沿[^，。；\n]{0,4}|[xyzXYZ]轴?)方向(?:上)?的[^，。；\n]{0,8}大小",
         "",
         s,
     )
-    return bool(
-        re.search(
-            r"(?:大小[和与及、]方向|方向[和与及、]大小|(?:指出|写出|说明|标明|判断|确定|给出|回答|求)(?:其|它的|该力的|合力的|物体的|电流的|磁场的|速度的|加速度的|力的|运动|受力)?方向(?![的之][^，。；\n]{0,6}大小))",
-            s_clean,
-        )
-    )
+    has_waiver = bool(_DIR_WAIVER_RE.search(s_clean))
+    s_rem = _DIR_WAIVER_RE.sub(" ", s_clean)
+    has_req = bool(_DIR_REQ_RE.search(s_rem))
+    if has_waiver and has_req:
+        return "ambiguous"
+    if has_req:
+        return "required"
+    if has_waiver:
+        return "waived"
+    return "none"
+
+
+def _stem_requires_direction(stem: str, item: dict | None = None) -> bool:
+    return _direction_requirement_state(stem, item) == "required"
+
+
+def _condition_requirement_state(stem: str, item: dict | None = None) -> str:
+    """Return 'required' | 'waived' | 'ambiguous' | 'none' with structured flags taking precedence."""
+    if isinstance(item, dict) and "require_condition" in item and item["require_condition"] is not None:
+        return "required" if bool(item["require_condition"]) else "waived"
+    s = str(stem or "")
+    has_waiver = bool(_COND_WAIVER_RE.search(s))
+    s_rem = _COND_WAIVER_RE.sub(" ", s)
+    has_req = bool(_COND_REQ_RE.search(s_rem))
+    if has_waiver and has_req:
+        return "ambiguous"
+    if has_req:
+        return "required"
+    if has_waiver:
+        return "waived"
+    return "none"
 
 
 def _stem_requires_reaction_condition(stem: str, item: dict | None = None) -> bool:
-    if isinstance(item, dict) and "require_condition" in item and item["require_condition"] is not None:
-        return bool(item["require_condition"])
-    s = str(stem or "")
-    return bool(
-        re.search(
-            r"(?:标注|注明|标明|标出|写出|写明|包含|带上|保留|附带|不可省|必须)[^。；\n]{0,14}(?:条件|催化剂|加热|高温|点燃|通电)",
-            s,
-        )
-    )
+    return _condition_requirement_state(stem, item) == "required"
 
 
 def _norm_text_answer(raw: str) -> str:
@@ -937,6 +1440,8 @@ def _sub_probe(sub: dict, *, parent_subject: str | None = None) -> dict:
         "expected_direction",
         "direction",
         "require_condition",
+        "allow_coefficient_multiples",
+        "require_simplest_ratio",
         "rel_tol",
         "abs_tol",
     ):
@@ -967,14 +1472,19 @@ def evaluate_multi_blank(item: dict, answer: str, max_points: float | None = Non
     )
     factor = target_total / raw_total
     parent_stem = str(item.get("stem") or "")
-    parent_asks_dir = _stem_requires_direction(parent_stem, item)
-    parent_asks_cond = _stem_requires_reaction_condition(parent_stem, item)
+    parent_dir_state = _direction_requirement_state(parent_stem, item)
+    parent_cond_state = _condition_requirement_state(parent_stem, item)
+    rxn_policies = resolve_multi_blank_reaction_policies(parent_stem, subs, item)
+    parent_asks_dir = parent_dir_state == "required"
+    parent_asks_cond = parent_cond_state == "required"
     sub_handles_dir = any(
-        ("require_direction" in s) or _stem_requires_direction(str(s.get("prompt") or s.get("stem") or ""), s)
+        ("require_direction" in s)
+        or _direction_requirement_state(str(s.get("prompt") or s.get("stem") or ""), s) in ("required", "waived", "ambiguous")
         for s in subs
     )
     sub_handles_cond = any(
-        ("require_condition" in s) or _stem_requires_reaction_condition(str(s.get("prompt") or s.get("stem") or ""), s)
+        ("require_condition" in s)
+        or _condition_requirement_state(str(s.get("prompt") or s.get("stem") or ""), s) in ("required", "waived", "ambiguous")
         for s in subs
     )
     num_indices = [
@@ -984,9 +1494,21 @@ def evaluate_multi_blank(item: dict, answer: str, max_points: float | None = Non
         idx for idx, s in enumerate(subs) if (s.get("kind") or s.get("answer_kind") or "text") == "reaction"
     ]
     bind_dir_idx = num_indices[0] if (parent_asks_dir and not sub_handles_dir and len(num_indices) == 1) else None
-    ambiguous_dir = bool(parent_asks_dir and not sub_handles_dir and len(num_indices) > 1)
+    ambiguous_dir = bool(
+        not sub_handles_dir
+        and (
+            (parent_asks_dir and len(num_indices) > 1)
+            or (parent_dir_state == "ambiguous" and len(num_indices) >= 1)
+        )
+    )
     bind_cond_idx = rxn_indices[0] if (parent_asks_cond and not sub_handles_cond and len(rxn_indices) == 1) else None
-    ambiguous_cond = bool(parent_asks_cond and not sub_handles_cond and len(rxn_indices) > 1)
+    ambiguous_cond = bool(
+        not sub_handles_cond
+        and (
+            (parent_asks_cond and len(rxn_indices) > 1)
+            or (parent_cond_state == "ambiguous" and len(rxn_indices) >= 1)
+        )
+    )
 
     details = []
     earned = 0.0
@@ -1002,8 +1524,27 @@ def evaluate_multi_blank(item: dict, answer: str, max_points: float | None = Non
                     probe[df] = item[df]
         if idx == bind_cond_idx:
             probe["require_condition"] = True
+        ambiguous_rxn_scope = False
+        if probe["kind"] == "reaction":
+            eff_rxn_pol = rxn_policies[idx] if idx < len(rxn_policies) else "unspecified"
+            if eff_rxn_pol == "allow":
+                probe["allow_coefficient_multiples"] = True
+                probe.pop("require_simplest_ratio", None)
+            elif eff_rxn_pol == "deny":
+                probe["allow_coefficient_multiples"] = False
+                probe.pop("require_simplest_ratio", None)
+            elif eff_rxn_pol == "conflict":
+                probe["allow_coefficient_multiples"] = True
+                probe["require_simplest_ratio"] = True
+            elif eff_rxn_pol == "ambiguous":
+                ambiguous_rxn_scope = True
         ok, err, err_type = _evaluate_single_detailed(probe, part)
         sub_needs_review = err_type == "待阅卷"
+        if not sub_needs_review and ambiguous_rxn_scope:
+            ok = False
+            sub_needs_review = True
+            err = "化学方程式倍数规则适用空位不明确，请教师复核"
+            err_type = "待阅卷"
         if not sub_needs_review and ok and (
             (ambiguous_dir and idx in num_indices) or (ambiguous_cond and idx in rxn_indices)
         ):
@@ -1061,6 +1602,8 @@ def evaluate_multi_blank(item: dict, answer: str, max_points: float | None = Non
 
 def _evaluate_single_detailed(item: dict, answer: str) -> tuple[bool, str | None, str | None]:
     kind = item.get("kind") or ("choice" if item.get("choices") else "number")
+    if kind != "manual" and not _has_standard_key(item):
+        return False, "该题缺少标准答案，无法自动评分，已转交教师复核", "待阅卷"
     a = (answer or "").strip()
     if not a:
         return False, "未作答", "未作答/时间不足"
@@ -1068,6 +1611,8 @@ def _evaluate_single_detailed(item: dict, answer: str) -> tuple[bool, str | None
         if kind == "choice":
             letters = _norm_choice_letters(a)
             expected_letter = _norm_choice_letters(str(item["key"]))
+            if not expected_letter:
+                return False, "该选择题缺少有效标准答案，已转交教师复核", "待阅卷"
             ok = bool(letters) and letters == expected_letter
             if ok:
                 return True, None, None
@@ -1082,10 +1627,18 @@ def _evaluate_single_detailed(item: dict, answer: str) -> tuple[bool, str | None
             ok = equal(a, item["key"], item.get("unit", ""), rel_tol=rel_tol, abs_tol=abs_tol)
             if ok:
                 stem_str = str(item.get("stem") or "")
-                stu_dir = _extract_direction(a)
+                dir_status, stu_dir, neg_dirs = _analyze_direction(a)
                 exp_dir = _extract_expected_direction(str(item.get("key") or ""), stem_str, item)
-                asks_dir = _stem_requires_direction(stem_str, item)
-                if asks_dir:
+                dir_state = _direction_requirement_state(stem_str, item)
+                # Ambiguous / disjunctive / hedged directions (e.g. '向左或向右', '可能向右') NEVER auto-confirm!
+                if dir_status == "ambiguous":
+                    return False, "方向表述存在并列、冲突或不确定性，请教师复核", "待阅卷"
+                # Explicitly negating the expected direction (e.g. '并非向右', '与向右相反') is definitively wrong!
+                if exp_dir and exp_dir in neg_dirs:
+                    return False, f"方向错误（作答否定了{exp_dir}）", "符号错误"
+                if dir_status == "negated":
+                    return False, "方向表述含否定语义且未明确给出肯定方向，请教师复核", "待阅卷"
+                if dir_state == "required":
                     if exp_dir:
                         if stu_dir is None:
                             return False, f"缺少方向说明（应注明{exp_dir}）", "符号错误"
@@ -1095,6 +1648,11 @@ def _evaluate_single_detailed(item: dict, answer: str) -> tuple[bool, str | None
                         if stu_dir is None:
                             return False, "缺少方向说明（题干明确要求作答方向）", "符号错误"
                         return False, "题干考查矢量方向但未设结构化方向键，请教师复核", "待阅卷"
+                elif dir_state == "ambiguous":
+                    if exp_dir and stu_dir and stu_dir != exp_dir:
+                        return False, f"方向错误（应为{exp_dir}，作答为{stu_dir}）", "符号错误"
+                    if stu_dir is None:
+                        return False, "题干关于方向的作答要求存在歧义或冲突，请教师复核", "待阅卷"
                 elif exp_dir and stu_dir and stu_dir != exp_dir:
                     return False, f"方向错误（应为{exp_dir}，作答为{stu_dir}）", "符号错误"
                 return True, None, None
@@ -1127,19 +1685,29 @@ def _evaluate_single_detailed(item: dict, answer: str) -> tuple[bool, str | None
         if kind == "reaction":
             a_spec, a_cond = reaction_with_condition(a)
             k_spec, k_cond = reaction_with_condition(item["key"])
-            if a_spec != k_spec:
+            a_red = _reduced_reaction_species(a_spec)
+            k_red = _reduced_reaction_species(k_spec)
+            if a_red != k_red:
                 return False, "反应物、生成物或计量数不符", "化学用语/配平错误"
+            stem_str = str(item.get("stem") or "")
+            mult_policy = _reaction_multiple_policy(stem_str, item)
+            if mult_policy == "conflict":
+                return False, "题干与结构化化学计量数规则冲突，请教师复核", "待阅卷"
+            if mult_policy != "allow" and a_spec != k_spec:
+                return False, "方程式已配平但计量数未化为最简整数比，请约去系数公约数", "化学用语/配平错误"
             if k_cond and a_cond and a_cond != k_cond:
                 return False, f"反应条件或催化剂标注有误（应为 {k_cond}，作答为 {a_cond}）", "化学用语/配平错误"
-            stem_str = str(item.get("stem") or "")
-            req_cond = _stem_requires_reaction_condition(stem_str, item)
-            if req_cond:
+            cond_state = _condition_requirement_state(stem_str, item)
+            if cond_state == "required":
                 if k_cond and not a_cond:
                     return False, f"漏标反应条件或催化剂（应标注 {k_cond}）", "化学用语/配平错误"
                 if not k_cond:
                     if not a_cond:
                         return False, "漏标反应条件或催化剂（题干明确要求注明条件）", "化学用语/配平错误"
                     return False, "题干要求核验反应条件但标准答案未设结构化条件，请教师复核", "待阅卷"
+            elif cond_state == "ambiguous":
+                if not a_cond:
+                    return False, "题干关于反应条件或催化剂的要求存在歧义或冲突，请教师复核", "待阅卷"
             return True, None, None
         return False, "等待老师按步骤评分", "待阅卷"
     except ValueError as exc:
@@ -1302,35 +1870,94 @@ def evaluate_score(
     max_points: float | None = None,
     subject: str | None = None,
 ) -> dict:
-    """统一评分入口：返回 correct/ratio/score/error/error_type 与逐空 details；支持多选部分分、多空逐空判分与开放约束判分。"""
-    kind = item.get("kind", "choice" if item.get("choices") else "number")
+    """统一评分入口：返回 correct/ratio/score/error/error_type/reason_code 与逐空 details。"""
+    from app.services.paper_scoring import find_legacy_defect_reason, validate_item_key_detail
+
+    kind = item.get("kind") or ("choice" if item.get("choices") else "number")
     qk = item.get("question_kind") or ""
     if kind == "open_constraint" or item.get("open_constraints"):
         return evaluate_open_constraint(item, answer, max_points=max_points)
+
+    # Guard 1: Unified key & option validity check (invalid keys NEVER auto-grade to 0/partial confirmed)
+    key_issue = validate_item_key_detail(item, require_choices_for_dispatch=False)
+    if key_issue is not None:
+        reason_code, err_msg = key_issue
+        return {
+            "correct": False,
+            "ratio": 0.0,
+            "score": 0.0,
+            "error": err_msg,
+            "error_type": "待阅卷",
+            "needs_review": True,
+            "reason_code": reason_code,
+        }
+
+    # Guard 2: Known legacy defective persisted items (e.g. pre-fix SP-10 / SP-01) NEVER auto-score
+    legacy_reason = find_legacy_defect_reason(item)
+    if legacy_reason is not None:
+        return {
+            "correct": False,
+            "ratio": 0.0,
+            "score": 0.0,
+            "error": legacy_reason,
+            "error_type": "待阅卷",
+            "needs_review": True,
+            "reason_code": "legacy_value_mismatch",
+        }
+
     if qk == "multi_choice" or (
-        kind == "choice" and len(_norm_choice_letters(str(item.get("key", "")))) > 1
+        kind == "choice" and qk != "single_choice" and len(_norm_choice_letters(str(item.get("key", "")))) > 1
     ):
         scoring_mode = item.get("scoring_mode") or ("half_if_partial" if subject == "physics" else "proportional")
-        return evaluate_multi_choice(
+        res = evaluate_multi_choice(
             answer,
             str(item.get("key", "")),
             max_points=max_points if max_points is not None else item.get("points"),
             partial_credit=bool(item.get("partial_credit", True)),
             scoring_mode=scoring_mode,
         )
+        res.setdefault("needs_review", False)
+        res["reason_code"] = None if res["correct"] else ("unanswered" if res.get("error_type") == "未作答/时间不足" else "wrong_answer")
+        return res
     if kind in ("multi_blank", "experiment") or qk in ("multi_blank", "experiment"):
-        return evaluate_multi_blank(dict(item, subject=subject or item.get("subject")), answer, max_points=max_points)
+        res = evaluate_multi_blank(dict(item, subject=subject or item.get("subject")), answer, max_points=max_points)
+        res["reason_code"] = None if res["correct"] else ("needs_review" if res.get("needs_review") else "wrong_answer")
+        return res
     if not (answer or "").strip():
-        return {"correct": False, "ratio": 0.0, "score": 0.0, "error": "未作答", "error_type": "未作答/时间不足"}
+        return {
+            "correct": False,
+            "ratio": 0.0,
+            "score": 0.0,
+            "error": "未作答",
+            "error_type": "未作答/时间不足",
+            "needs_review": False,
+            "reason_code": "unanswered",
+        }
     ok, err, err_type = _evaluate_single_detailed(dict(item, subject=subject or item.get("subject")), answer)
     pts = float(max_points) if max_points is not None else float(item.get("points") or 1)
+    needs_rev = err_type == "待阅卷"
+    if ok:
+        rc = None
+    elif needs_rev:
+        rc = "ambiguous_direction" if (err and "方向" in err) else "needs_review"
+    elif err_type == "单位换算疏漏":
+        rc = "unit_mismatch"
+    elif err and "最简整数比" in err:
+        rc = "non_simplest_ratio"
+    elif err and "方向" in err:
+        rc = "direction_mismatch"
+    elif err_type == "作答格式不规范":
+        rc = "format_error"
+    else:
+        rc = "wrong_answer"
     return {
         "correct": ok,
         "ratio": 1.0 if ok else 0.0,
         "score": pts if ok else 0.0,
         "error": err,
         "error_type": err_type,
-        "needs_review": err_type == "待阅卷",
+        "needs_review": needs_rev,
+        "reason_code": rc,
     }
 
 

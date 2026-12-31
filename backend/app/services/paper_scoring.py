@@ -1,6 +1,8 @@
 """Scoring invariants shared by creation, revision, dispatch and grading."""
 from copy import deepcopy
+from fractions import Fraction
 from math import isfinite
+import re
 
 from fastapi import HTTPException
 
@@ -19,6 +21,43 @@ def _steps(raw, points):
     return sub_rubric(points, raw)
 
 
+_MATH_SPAN_RE = re.compile(r"(\$[^$\n]+\$)")
+
+
+def _clip_math_safe(text: str, limit: int) -> str:
+    """Truncate text near ``limit`` without ever slicing inside a ``$...$`` LaTeX span."""
+    raw = str(text or "").strip()
+    if len(raw) <= limit:
+        return raw
+    parts = _MATH_SPAN_RE.split(raw)
+    out: list[str] = []
+    acc = 0
+    for tok in parts:
+        if not tok:
+            continue
+        is_math = len(tok) >= 2 and tok.startswith("$") and tok.endswith("$")
+        if is_math:
+            # Never split a LaTeX math span; allow modest overflow to keep formula intact,
+            # or stop cleanly before it if we already have prefix text.
+            if acc + len(tok) <= limit + 40 or acc == 0:
+                out.append(tok)
+                acc += len(tok)
+            else:
+                break
+        else:
+            rem = limit - acc
+            if rem <= 0:
+                break
+            if len(tok) <= rem:
+                out.append(tok)
+                acc += len(tok)
+            else:
+                out.append(tok[:rem].rstrip())
+                acc = limit
+                break
+    return "".join(out).strip()
+
+
 def _sub_blank_rubric_name(idx: int, part: dict) -> str:
     label = str(part.get("label") or f"({idx})").strip()
     prompt = " ".join(str(part.get("prompt") or "").split())
@@ -26,11 +65,11 @@ def _sub_blank_rubric_name(idx: int, part: dict) -> str:
     unit = str(part.get("unit") or "").strip()
     ans_txt = f"{ans} {unit}".strip() if ans else ""
     if prompt and ans_txt:
-        return f"{label} {prompt[:28]}（答：{ans_txt[:24]}）"[:120]
+        return _clip_math_safe(f"{label} {_clip_math_safe(prompt, 64)}（答：{_clip_math_safe(ans_txt, 32)}）", 180)
     if ans_txt:
-        return f"{label} 正确填写：{ans_txt[:36]}"[:120]
+        return _clip_math_safe(f"{label} 正确填写：{_clip_math_safe(ans_txt, 48)}", 180)
     if prompt:
-        return f"{label} {prompt[:48]}"[:120]
+        return _clip_math_safe(f"{label} {_clip_math_safe(prompt, 72)}", 180)
     return f"{label} 填空正确"
 
 
@@ -42,7 +81,7 @@ def _build_flat_sub_rubric(parts: list[dict]) -> list[dict]:
             for step in part["rubric"]:
                 flat.append(
                     {
-                        "name": f"{part.get('label', '')} {step['name']}".strip()[:120],
+                        "name": _clip_math_safe(f"{part.get('label', '')} {step['name']}".strip(), 180),
                         "points": step["points"],
                     }
                 )
@@ -194,6 +233,290 @@ def aligned_rubric_for_display(item: dict) -> list[dict]:
             except HTTPException:
                 pass
     return raw
+
+
+_SP10_E_RE = re.compile(r"E\s*=\s*([0-9]+(?:\.[0-9]+)?)")
+_SP10_R_RE = re.compile(r"(?<![A-Za-z0-9_])r\s*=\s*([0-9]+(?:\.[0-9]+)?)")
+_SP10_R0_RE = re.compile(r"R_0\s*=\s*([0-9]+(?:\.[0-9]+)?)")
+_SP10_CHOICE_P_RE = re.compile(r"最大值(?:为)?\s*\$?\s*([0-9]+(?:\.[0-9]+)?)\s*(?:\\text\{\s*W\s*\}|W)")
+
+_SP01_D_RE = re.compile(r"d\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*(?:\\text\{\s*cm\s*\}|cm)")
+_SP01_L_RE = re.compile(r"L\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*(?:\\text\{\s*m\s*\}|m)")
+_SP01_T1_RE = re.compile(r"t_1\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*(?:\\text\{\s*s\s*\}|s)")
+_SP01_T2_RE = re.compile(r"t_2\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*(?:\\text\{\s*s\s*\}|s)")
+
+
+def _norm_choice_key(raw: str) -> str:
+    return "".join(sorted(set(re.sub(r"[^A-D]", "", str(raw or "").upper()))))
+
+
+def _nonempty_key_str(val: object) -> str:
+    """Convert a standard answer key to stripped string without treating numeric 0 as empty."""
+    if val is None:
+        return ""
+    return str(val).strip()
+
+
+def _parse_choice_key_strict(raw_key: str) -> str | None:
+    """Strip ONLY benign choice separators (preserving invalid letters & duplicates for strict validation)."""
+    s = re.sub(
+        r"^(?:(?:参考)?答案(?:是|为|选)?|选项(?:是|为)?|故选|应选|当选|选择|全选|选填|选|为|是)[:：\s]*",
+        "",
+        str(raw_key or "").strip().upper(),
+    )
+    # Fullwidth ASCII A-Z -> ASCII A-Z
+    s = "".join(chr(ord(ch) - 0xFEE0) if 0xFF21 <= ord(ch) <= 0xFF3A else ch for ch in s)
+    s = re.sub(r"[\s,，、;；.。()（）\[\]【】和与及]+", "", s)
+    return s or None
+
+
+def _validate_single_auto_key(
+    item: dict,
+    *,
+    require_choices_for_dispatch: bool,
+    parent_stem: str = "",
+    parent_item: dict | None = None,
+    blank_index: int | None = None,
+) -> tuple[str, str] | None:
+    """Validate one auto-graded item (or sub-blank) using pure parsers — zero DB/network/evaluate_score calls."""
+    from app.services.grading import (
+        _compare_formula,
+        _reaction_multiple_policy,
+        _reduced_reaction_species,
+        interval,
+        polynomial,
+        reaction_with_condition,
+    )
+    from app.services.variants import choice_identity, parse_standard_numeric
+
+    kind = item.get("kind") or ("choice" if item.get("choices") else "number")
+    qk = item.get("question_kind") or ""
+    if kind == "manual" or kind == "open_constraint" or item.get("open_constraints"):
+        return None
+
+    key_raw = item.get("key")
+    if key_raw is None and "answer" in item:
+        key_raw = item.get("answer")
+    key_str = _nonempty_key_str(key_raw)
+    if not key_str:
+        return ("invalid_key", "缺少标准答案")
+
+    if kind == "choice" or qk in ("single_choice", "multi_choice"):
+        choices = item.get("choices")
+        has_choices_list = isinstance(choices, list) and len(choices) > 0
+        if require_choices_for_dispatch or has_choices_list:
+            if not isinstance(choices, list) or len(choices) < 2:
+                return ("invalid_key", "选择题至少需要 2 个非空且不重复的选项")
+            cleaned_opts = [str(c).strip() if c is not None else "" for c in choices]
+            if any(not opt for opt in cleaned_opts):
+                return ("invalid_key", "选择题存在空白选项")
+            if len(set(cleaned_opts)) != len(cleaned_opts) or len(set(map(choice_identity, cleaned_opts))) != len(cleaned_opts):
+                return ("invalid_key", "选择题存在重复选项")
+            valid_letters = "ABCDEFGH"[: len(cleaned_opts)]
+        else:
+            valid_letters = "ABCD"
+
+        seq = _parse_choice_key_strict(key_str)
+        if not seq:
+            return ("invalid_key", "选择题标准答案为空")
+        if any(ch not in valid_letters for ch in seq):
+            return ("invalid_key", f"选择题标准答案「{key_str}」超出有效选项范围（{valid_letters[0]}~{valid_letters[-1]}）")
+        if len(set(seq)) != len(seq):
+            return ("invalid_key", f"选择题标准答案「{key_str}」包含重复选项")
+        if qk == "single_choice" and len(seq) != 1:
+            return ("invalid_key", f"单选题标准答案「{key_str}」只能包含 1 个有效选项")
+        if qk == "multi_choice" and len(seq) < 2:
+            return ("invalid_key", f"多选题标准答案「{key_str}」至少需要 2 个不同选项")
+        return None
+
+    if kind == "number":
+        unit_str = str(item.get("unit") or "").strip()
+        try:
+            parse_standard_numeric(key_raw, unit_str)
+        except Exception as exc:
+            detail = str(exc).strip()
+            return ("invalid_key", detail or f"数值标准答案「{key_str}」无法解析或与单位「{unit_str}」量纲不匹配")
+        return None
+
+    if kind == "text":
+        if any(not part.strip() for part in key_str.split("|")):
+            return ("invalid_key", "短答题同义标准答案包含空白项")
+        return None
+
+    if kind == "interval":
+        try:
+            interval(key_str)
+        except Exception:
+            return ("invalid_key", f"区间标准答案「{key_str}」格式无效")
+        return None
+
+    if kind == "polynomial":
+        try:
+            polynomial(key_str)
+        except Exception:
+            return ("invalid_key", f"多项式标准答案「{key_str}」格式无效")
+        return None
+
+    if kind == "formula":
+        try:
+            ok = _compare_formula(key_str, key_str, physics=item.get("subject") in (None, "physics"))
+            if ok is False:
+                return ("invalid_key", f"公式标准答案「{key_str}」格式无效")
+        except Exception:
+            return ("invalid_key", f"公式标准答案「{key_str}」格式无效")
+        return None
+
+    if kind == "reaction":
+        try:
+            k_spec, _ = reaction_with_condition(key_str)
+        except Exception as exc:
+            return ("invalid_key", f"化学方程式标准答案无效：{exc or '格式或守恒不成立'}")
+        stem_str = str(item.get("stem") or item.get("prompt") or "")
+        if parent_item is not None and blank_index is not None:
+            from app.services.grading import resolve_multi_blank_reaction_policies
+
+            subs = list(parent_item.get("sub_questions") or [])
+            policies = resolve_multi_blank_reaction_policies(parent_stem, subs, parent_item)
+            eff_pol = policies[blank_index - 1] if 1 <= blank_index <= len(policies) else _reaction_multiple_policy(stem_str, item)
+            if eff_pol == "conflict":
+                return ("chemistry_rule_conflict", "化学方程式最简比/倍数规则存在自相矛盾")
+        else:
+            eff_pol = _reaction_multiple_policy(stem_str, item)
+            if eff_pol == "conflict":
+                return ("chemistry_rule_conflict", "化学方程式最简比/倍数规则存在自相矛盾")
+        if eff_pol != "allow" and k_spec != _reduced_reaction_species(k_spec):
+            return ("invalid_key", "化学方程式标准答案未化为最简整数比（当前未允许整体倍数）")
+        return None
+
+    return None
+
+
+def validate_item_key_detail(
+    item: dict,
+    *,
+    require_choices_for_dispatch: bool = True,
+) -> tuple[str, str] | None:
+    """Single authoritative read-only validator shared by save, dispatch, legacy detection, and evaluate_score.
+
+    Returns ``(reason_code, detail_message)`` if invalid, or ``None`` if valid.
+    """
+    if not isinstance(item, dict):
+        return ("invalid_key", "题目数据格式异常")
+    kind = item.get("kind") or ("choice" if item.get("choices") else "number")
+    qk = item.get("question_kind") or ""
+    if kind == "manual" or kind == "open_constraint" or item.get("open_constraints"):
+        return None
+
+    subs = item.get("sub_questions") or []
+    is_compound = kind in ("multi_blank", "experiment") or qk in ("multi_blank", "experiment") or bool(subs)
+    if is_compound:
+        if not isinstance(subs, list) or not subs:
+            return ("invalid_key", "复合填空或实验题缺少子空及标准答案")
+        parent_stem = str(item.get("stem") or "")
+        for idx, sub in enumerate(subs, 1):
+            if not isinstance(sub, dict):
+                return ("invalid_key", f"第 {idx} 空格式异常")
+            if sub.get("kind") == "manual":
+                continue
+            sub_issue = _validate_single_auto_key(
+                sub,
+                require_choices_for_dispatch=require_choices_for_dispatch,
+                parent_stem=parent_stem,
+                parent_item=item,
+                blank_index=idx,
+            )
+            if sub_issue is not None:
+                return (sub_issue[0], f"第 {idx} 空{sub_issue[1]}")
+        return None
+
+    return _validate_single_auto_key(item, require_choices_for_dispatch=require_choices_for_dispatch)
+
+
+def find_legacy_defect_reason(item: dict) -> str | None:
+    """Detect known historical pre-fix persisted items (e.g. SP-10 truncated power, SP-01 rounded photogate).
+
+    Pure, read-only check verified strictly against printed stem/choice parameters (zero false positives on healthy
+    same-family items).
+    """
+    if not isinstance(item, dict):
+        return None
+    stem = str(item.get("stem") or "")
+    choices = item.get("choices") or []
+    subs = item.get("sub_questions") or []
+
+    # Known legacy defect 1: pre-v1.2.4-fix SP-10 circuit multi-choice truncated P_Rm (e.g. 4.5W -> 4W, 13.5W -> 13W)
+    if len(choices) >= 2 and "平行板电容器" in stem and "滑动变阻器" in stem:
+        m_e = _SP10_E_RE.search(stem)
+        m_r = _SP10_R_RE.search(stem)
+        m_r0 = _SP10_R0_RE.search(stem)
+        m_p = _SP10_CHOICE_P_RE.search(str(choices[1] or ""))
+        norm_k = _norm_choice_key(str(item.get("key") or ""))
+        if m_e and m_r and m_r0 and m_p and "B" in norm_k:
+            try:
+                e_val = Fraction(m_e.group(1))
+                r_val = Fraction(m_r.group(1))
+                r0_val = Fraction(m_r0.group(1))
+                p_printed = Fraction(m_p.group(1))
+                if (r_val + r0_val) > 0:
+                    p_exact = (e_val * e_val) / (4 * (r_val + r0_val))
+                    if abs(p_printed - p_exact) > Fraction(1, 100):
+                        return "历史版本电路多选题 B 选项最大功率数值与参考答案存在误差（已保留原卷），请教师复核更正"
+            except (ValueError, ZeroDivisionError):
+                pass
+
+    # Known legacy defect 2: pre-v1.2.4-fix SP-01 photogate lab rounded t2/v2/a inconsistently with printed readings
+    if isinstance(subs, list) and len(subs) >= 3 and "两个光电门" in stem:
+        m_d = _SP01_D_RE.search(stem)
+        m_l = _SP01_L_RE.search(stem)
+        m_t1 = _SP01_T1_RE.search(stem)
+        m_t2 = _SP01_T2_RE.search(stem)
+        if m_d and m_l and m_t1 and m_t2:
+            try:
+                d_m = Fraction(m_d.group(1)) / 100
+                l_m = Fraction(m_l.group(1))
+                t1 = Fraction(m_t1.group(1))
+                t2 = Fraction(m_t2.group(1))
+                if t1 > 0 and t2 > 0 and l_m > 0:
+                    v1_exact = d_m / t1
+                    v2_exact = d_m / t2
+                    a_exact = (v2_exact * v2_exact - v1_exact * v1_exact) / (2 * l_m)
+                    stored_raw = [
+                        _nonempty_key_str(
+                            subs[idx].get("answer") if subs[idx].get("answer") is not None else subs[idx].get("key")
+                        )
+                        for idx in range(3)
+                    ]
+                    stored_vals = [Fraction(s) for s in stored_raw]
+                    if any(abs(sv - ex) > Fraction(1, 200) for sv, ex in zip(stored_vals, (v1_exact, v2_exact, a_exact))):
+                        return "历史版本光电门实验题参考答案与题干读数存在舍入偏差（已保留原卷），请教师复核更正"
+            except (ValueError, ZeroDivisionError):
+                pass
+
+    return None
+
+
+def find_corrupt_auto_item_reason(item: dict) -> str | None:
+    """Detect auto-graded items that cannot safely be auto-scored (invalid key/options or known legacy answer defects).
+
+    - Pure, read-only check; never mutates the item or persisted paper revision/manifest.
+    - Healthy items of the same family return ``None`` and continue auto-grading normally.
+    """
+    key_issue = validate_item_key_detail(item, require_choices_for_dispatch=True)
+    if key_issue is not None:
+        return f"{key_issue[1]}，无法自动评分，已转交教师复核"
+    return find_legacy_defect_reason(item)
+
+
+def validate_auto_item_keys(items: list[dict], *, reject_legacy_defects: bool = False) -> None:
+    """Validate that every auto-graded item (and sub-blank) has a valid standard answer before save or dispatch."""
+    for i, item in enumerate(items, 1):
+        key_issue = validate_item_key_detail(item, require_choices_for_dispatch=True)
+        if key_issue is not None:
+            raise HTTPException(422, f"第 {i} 题{key_issue[1]}，请修正后再保存或派发")
+        if reject_legacy_defects:
+            legacy_reason = find_legacy_defect_reason(item)
+            if legacy_reason is not None:
+                raise HTTPException(409, f"第 {i} 题存在历史参考答案异常，请换题或修正后再派发：{legacy_reason}")
 
 
 def verify_scores(items):

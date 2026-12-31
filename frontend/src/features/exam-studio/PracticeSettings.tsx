@@ -296,13 +296,25 @@ export function PracticeSettings(model: ReturnType<typeof useStudio>) {
             change={setTarget}
             options={[
               { value: 80, label: '基础过关' },
-              { value: 65, label: '同类巩固' },
-              { value: 45, label: '拔高挑战' },
+              { value: 65, label: '中档巩固' },
+              { value: 45, label: model.stage === 'junior' ? '中考拔高' : '高考拔高' },
+              { value: 35, label: model.stage === 'junior' ? '压轴冲刺' : '高考压轴' },
             ]}
           />
           {teacher && (
             <label className="grid gap-2">
-              目标得分率 {target}%
+              <span className="flex items-center justify-between gap-2">
+                <span>目标得分率 {target}%</span>
+                <span className="text-[11px] font-medium text-teal-800">
+                  {target <= 40
+                    ? '全卷压轴/多步综合母题'
+                    : target <= 50
+                      ? '全卷拔高与中后段拉分题'
+                      : target <= 68
+                        ? '基础→中档→压轴梯度'
+                        : '以基础与巩固题为主'}
+                </span>
+              </span>
               <Input
                 type="range"
                 value={target}

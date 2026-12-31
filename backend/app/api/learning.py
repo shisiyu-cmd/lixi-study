@@ -416,9 +416,15 @@ def mistakes(
     tid: int | None = tenant_header,
     db: Session = Depends(get_db),
 ):
-    assert_student_access(db, user, st_id, tid, subject)
+    _, role = assert_student_access(db, user, st_id, tid, subject)
     items = []
-    auto = {pid for (pid,) in db.query(Paper.submission_id).filter_by(student_id=st_id)}
+    auto_papers = {
+        p.submission_id: p
+        for p in db.query(Paper).filter(Paper.student_id == st_id, Paper.submission_id.is_not(None))
+    }
+    from app.services.grading_evidence import collect_question_evidence_bundle
+    from app.services.paper_scoring import find_corrupt_auto_item_reason
+
     fail_counts = dict(
         db.query(RetryLog.question_id, func.count(RetryLog.id))
         .join(QuestionRecord)
@@ -431,24 +437,62 @@ def mistakes(
         db.query(Review).join(QuestionRecord).join(ExamSubmission).join(Exam)
         .filter(ExamSubmission.student_id == st_id, Exam.subject == subject)
     )}
-    for sub in (
-        db.query(ExamSubmission)
-        .join(Exam)
-        .filter(ExamSubmission.student_id == st_id, Exam.subject == subject)
-        .options(
-            joinedload(ExamSubmission.exam),
-            selectinload(ExamSubmission.questions).selectinload(QuestionRecord.knowledge_links)
-            .joinedload(QuestionKnowledgeLink.knowledge_node),
+    subs = [
+        sub
+        for sub in (
+            db.query(ExamSubmission)
+            .join(Exam)
+            .filter(ExamSubmission.student_id == st_id, Exam.subject == subject)
+            .options(
+                joinedload(ExamSubmission.exam),
+                selectinload(ExamSubmission.questions)
+                .selectinload(QuestionRecord.knowledge_links)
+                .joinedload(QuestionKnowledgeLink.knowledge_node),
+                selectinload(ExamSubmission.questions).selectinload(QuestionRecord.appeals),
+                selectinload(ExamSubmission.questions).joinedload(QuestionRecord.evidence),
+            )
+            .order_by(Exam.exam_date.desc())
         )
-        .order_by(Exam.exam_date.desc())
-    ):
-        if not _is_countable_submission(sub):
-            continue
+        if _is_countable_submission(sub)
+    ]
+    excluded_qids, meta_by_qid, item_by_qid = collect_question_evidence_bundle(
+        db, subs, papers_by_sub_id=auto_papers
+    )
+    for sub in subs:
         diff_by_qid = {
             rq.id: max((lnk.knowledge_node.difficulty for lnk in rq.knowledge_links if lnk.knowledge_node), default=3)
             for rq in sub.questions
         }
-        for q in _serialize_submission(sub).questions:
+        ser = _serialize_submission(
+            sub, role=role, meta_by_qid=meta_by_qid, item_by_qid=item_by_qid
+        )
+        for q in ser.questions:
+            is_excluded = q.id in excluded_qids
+            q_meta = meta_by_qid.get(q.id) or {}
+            is_suspect = q_meta.get("assessment") == "suspect"
+            if is_excluded:
+                if role != "teacher" or not is_suspect:
+                    continue
+                items.append(
+                    dict(
+                        **q.model_dump(),
+                        exam=sub.exam.title,
+                        submission=sub.id,
+                        due=None,
+                        ready=False,
+                        retry=False,
+                        step=0,
+                        retrievability=None,
+                        stability_days=None,
+                        fsrs_difficulty=None,
+                        forgetting_risk=None,
+                        fsrs_next_days=None,
+                        assessment="suspect",
+                        reason_code=q_meta.get("reason_code"),
+                        reason_detail=q_meta.get("reason_detail"),
+                    )
+                )
+                continue
             if q.is_correct:
                 continue
             record = reviews.get(q.id)
@@ -465,6 +509,18 @@ def mistakes(
                 last_reviewed=record.last_reviewed if record else None,
                 lapses=record.lapses if record else 0,
             )
+            paper_row = auto_papers.get(sub.id)
+            matched_item = item_by_qid.get(q.id)
+            can_retry = False
+            if (
+                paper_row is not None
+                and matched_item is not None
+                and q.question_type in ("fill", "choice")
+                and sub.status == "confirmed"
+                and q.answer_state != "withheld"
+                and find_corrupt_auto_item_reason(matched_item) is None
+            ):
+                can_retry = True
             items.append(
                 dict(
                     **q.model_dump(),
@@ -472,18 +528,25 @@ def mistakes(
                     submission=sub.id,
                     due=due,
                     ready=bool(due and due <= date.today()),
-                    retry=sub.id in auto
-                    and q.question_type in ("fill", "choice")
-                    and sub.status == "confirmed",
+                    retry=can_retry,
                     step=step,
                     retrievability=fsrs.retrievability,
                     stability_days=fsrs.stability_days,
                     fsrs_difficulty=fsrs.difficulty,
                     forgetting_risk=fsrs.forgetting_risk,
                     fsrs_next_days=fsrs.next_interval_days,
+                    assessment=q_meta.get("assessment", "normal"),
+                    reason_code=q_meta.get("reason_code"),
+                    reason_detail=q_meta.get("reason_detail"),
                 )
             )
-    items.sort(key=lambda i: (i["due"] or date.max, i["retrievability"]))
+    items.sort(
+        key=lambda i: (
+            0 if i.get("assessment") == "suspect" else 1,
+            i["due"] or date.max,
+            i["retrievability"] if i["retrievability"] is not None else 101,
+        )
+    )
     return items[offset:offset + limit if limit is not None else None]
 
 
@@ -527,10 +590,18 @@ def reviewed(
     user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    from app.services.grading_evidence import collect_question_assessments
+
     q = own_question(db, user, qid)
+    sub = q.submission
+    if not _is_countable_submission(sub):
+        raise HTTPException(409, "答卷尚未确认，暂不调整复习计划")
+    excluded_qids, _ = collect_question_assessments(db, [sub])
+    if q.id in excluded_qids:
+        raise HTTPException(409, "该题存在历史判分待核或未决申诉，暂不调整复习计划")
     record = db.get(Review, qid)
     if not record:
-        record = Review(question_id=qid, step=0, due=q.submission.exam.exam_date + timedelta(days=1))
+        record = Review(question_id=qid, step=0, due=sub.exam.exam_date + timedelta(days=1))
         db.add(record)
     if q.is_correct or not record.due or record.due > date.today():
         raise HTTPException(409, "该题今天无需复习")
@@ -542,6 +613,7 @@ def reviewed(
 @router.get("/account/export")
 def export(archive: bool = False, user=Depends(get_current_user), db: Session = Depends(get_db)):
     ids = family_ids(db, user)
+    exp_role = "parent" if user.default_portal == "parent" else "student"
     result = dict(
         profile=_build_user_profile(db, user),
         students=[
@@ -549,7 +621,7 @@ def export(archive: bool = False, user=Depends(get_current_user), db: Session = 
             for s in db.query(Student).filter(Student.id.in_(ids))
         ],
         submissions=[
-            _serialize_submission(s)
+            _serialize_submission(s, role=exp_role, db=db)
             for s in db.query(ExamSubmission).filter(ExamSubmission.student_id.in_(ids), ExamSubmission.status != "withdrawn")
         ],
         events=db.query(Event).filter_by(actor=user.id).all(),

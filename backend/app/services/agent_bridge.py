@@ -29,6 +29,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import and_, event, or_, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.api.deps import SUBJECTS, allowed, check_subject
@@ -482,6 +483,51 @@ def resolve_agent_for_job_type(tenant: Tenant | None, job_type: str) -> tuple[st
         name = "任意已接入 Agent" if override == "any" else AGENT_NAMES.get(override, override)
         return override, name
     return pref, pref_name
+
+
+def describe_unmatched_vision_route(
+    db: Session,
+    tenant: Tenant | None,
+    *,
+    subject: str | None = None,
+    student_id: int | None = None,
+) -> str | None:
+    """When upload falls through with neither matching Agent nor API key, explain if another Agent is online/ready."""
+    if tenant is None:
+        return None
+    mode = tenant.ai_execution_mode if tenant.ai_execution_mode in EXECUTION_MODES else "agent_first"
+    if mode == "api_first":
+        return None
+    vis_id, vis_name = resolve_agent_for_job_type(tenant, "grade_submission")
+    if vis_id == "any":
+        return None
+    active_other = [
+        t
+        for t in (
+            db.query(AgentToken)
+            .filter(AgentToken.tenant_id == tenant.id, AgentToken.revoked.is_(False))
+            .all()
+        )
+        if t.agent_kind != vis_id
+        and _token_matches_route(
+            db,
+            t,
+            target_agent="any",
+            subject=subject,
+            require_write=True,
+            student_id=student_id,
+        )
+    ]
+    if not active_other:
+        return None
+    online_other = [t for t in active_other if _is_online(t.last_seen_at)]
+    shown = online_other or active_other
+    names = "、".join(sorted({AGENT_NAMES.get(t.agent_kind, t.agent_kind) for t in shown}))
+    state_label = "在线" if online_other else "已签发令牌"
+    return (
+        f"当前检测到 {state_label} 的 Agent（{names}），但本空间拍卷识图路由仍设置为「{vis_name}」且未配置视觉 API；"
+        f"请到「账号与设置 → AI 与 Agent」将默认/识图 Agent 切换为「{names}」或开启「允许任意已接入 Agent 抢单」。"
+    )
 
 
 def get_global_ai_routing_matrix(db: Session, tenant: Tenant, has_api_key: bool) -> list[dict[str, Any]]:
@@ -984,6 +1030,20 @@ def reclaim_expired_agent_jobs(
     else:
         now_cmp = now
         lease_cmp = lease_cutoff
+    # Read-first fast path: avoid acquiring a SQLite write lock during concurrent read-only GET/SSE requests
+    # when there are no expired leases to reclaim (99.9%+ of calls).
+    expired_id = (
+        db.query(AgentJob.id)
+        .filter(
+            AgentJob.tenant_id == tenant_id,
+            AgentJob.status == "claimed",
+            AgentJob.updated_at < lease_cmp,
+        )
+        .first()
+    )
+    if expired_id is None:
+        return 0
+
     stmt = (
         update(AgentJob)
         .where(
@@ -1000,12 +1060,22 @@ def reclaim_expired_agent_jobs(
         )
         .execution_options(synchronize_session=False)
     )
-    res = db.execute(stmt)
-    reclaimed = int(res.rowcount or 0)
-    if reclaimed > 0:
-        db.commit()
-        notify_agent_jobs_changed(tenant_id)
-    return reclaimed
+    try:
+        res = db.execute(stmt)
+        reclaimed = int(res.rowcount or 0)
+        if reclaimed > 0:
+            db.commit()
+            notify_agent_jobs_changed(tenant_id)
+        elif not db.new and not db.dirty and not db.deleted:
+            db.rollback()
+        return reclaimed
+    except OperationalError as exc:
+        msg = str(exc).lower()
+        if "locked" in msg or "busy" in msg:
+            if not db.new and not db.dirty and not db.deleted:
+                db.rollback()
+            return 0
+        raise
 
 
 def list_visible_jobs(
@@ -1227,7 +1297,7 @@ def retry_agent_job(
         if sub and sub.tenant_id == tenant.id:
             if sub.status == "confirmed":
                 raise HTTPException(409, "对应答卷已由教师确认，禁止重试覆盖")
-            if sub.status == "cancelled_agent":
+            if sub.status in ("cancelled_agent", "pending_agent"):
                 sub.status = "pending_agent"
                 sub.ai_summary = "教师已重新发起外部 Agent 批改，等待接单。"
     payload = dict(job.payload or {})
@@ -2260,10 +2330,15 @@ def verify_and_apply_grading_job(
     sub.total_obtained = round(total_obt, 2)
     sub.total_max = round(expected_total if expected_total > 0 else total_max, 2)
     summary_text = str(result_data.get("ai_summary") or "").strip()
+    if not summary_text:
+        agent_label = AGENT_NAMES.get(agent_kind, agent_kind)
+        summary_text = (
+            f"外部 Agent（{agent_label}）已完成识图批改"
+            f"（共 {len(parsed_items)} 题，初判 {sub.total_obtained:g}/{sub.total_max:g} 分），请教师复核确认。"
+        )
     if mismatch_warning:
         summary_text = (summary_text + " " + mismatch_warning).strip()
-    if summary_text:
-        sub.ai_summary = summary_text[:2000]
+    sub.ai_summary = summary_text[:2000]
 
     job.status = "completed"
     job.claimed_by_agent = agent_kind
@@ -4168,15 +4243,25 @@ def execute_mcp_tool(
             is None
         ):
             raise HTTPException(403, "无权查看该学生的答卷详情")
+        from app.services.grading_evidence import collect_question_evidence_bundle, derive_question_feedback
+
         enr = db.query(Enrollment).filter_by(student_id=sub.student_id).first()
         sid_val = enr.sid if enr and enr.sid else ""
+        excluded_qids, meta_by_qid, item_by_qid = collect_question_evidence_bundle(db, [sub])
         q_rows = []
         open_appeals_total = 0
+        suspect_count = 0
         for qr in sub.questions or []:
             node_codes = [lnk.knowledge_node.code for lnk in (qr.knowledge_links or []) if lnk.knowledge_node]
             open_app = sum(1 for a in (qr.appeals or []) if not a.resolved)
             open_appeals_total += open_app
             ev = qr.evidence
+            q_meta = meta_by_qid.get(qr.id) or {}
+            fb = derive_question_feedback(
+                sub, qr, role="teacher", meta=q_meta, paper_item=item_by_qid.get(qr.id)
+            )
+            if q_meta.get("assessment") == "suspect":
+                suspect_count += 1
             q_rows.append(
                 {
                     "id": qr.id,
@@ -4193,8 +4278,13 @@ def execute_mcp_tool(
                     "confidence": round(float(qr.confidence or 0.0), 3),
                     "knowledge_codes": node_codes,
                     "open_appeals": open_app,
-                    "rubric_hits": list(ev.hits or []) if ev and ev.hits else [],
+                    "rubric_hits": fb["rubric"],
                     "red_score": ev.red_score if ev else None,
+                    "feedback_state": fb["feedback_state"],
+                    "counts_for_mastery": fb["counts_for_mastery"],
+                    "answer_state": fb["answer_state"],
+                    "assessment": q_meta.get("assessment", "normal"),
+                    "reason_code": q_meta.get("reason_code"),
                 }
             )
         res = {
@@ -4214,6 +4304,8 @@ def execute_mcp_tool(
             "ai_summary": (sub.ai_summary or "")[:600],
             "image_count": len(sub.raw_images or []),
             "open_appeals_total": open_appeals_total,
+            "suspect_question_count": suspect_count,
+            "excluded_question_count": len(excluded_qids),
             "questions": q_rows,
         }
         return {

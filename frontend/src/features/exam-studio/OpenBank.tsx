@@ -477,18 +477,9 @@ function Review({
           </span>
         )}
         {row.code && <span>{row.code}</span>}
-        {info[1] ? (
-          <a
-            className="break-all underline underline-offset-2"
-            href={info[1]}
-            target="_blank"
-            rel="noreferrer"
-          >
-            {row.id}
-          </a>
-        ) : null}
+        <span>{row.source}</span>
         {row.solution && !parts && <b className="text-teal-700">有解析</b>}
-        {info[0]} · {info[2]}
+        {info[0] && row.source === '理析原创' ? <span>{info[0]}</span> : null}
       </div>
       {row.case_title && !row.variant_count && (
         <h4 className="font-semibold text-slate-900">{row.case_title}</h4>

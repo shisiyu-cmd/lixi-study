@@ -74,9 +74,13 @@ const MODE_DESCRIPTIONS: Record<ExecutionMode, string> = {
 
 export function AgentBridgePanel({
   onModeChange,
+  section = 'all',
 }: {
   onModeChange?: (mode: ExecutionMode, preferredAgentName: string) => void
+  section?: 'all' | 'agent' | 'diagnostics'
 }) {
+  const showAgent = section === 'all' || section === 'agent'
+  const showDiagnostics = section === 'all' || section === 'diagnostics'
   const [config, setConfig] = useState<BridgeConfig | null>(null)
   const [jobs, setJobs] = useState<BridgeJob[]>([])
   const [loading, setLoading] = useState(true)
@@ -154,7 +158,10 @@ export function AgentBridgePanel({
       await loadAll(true)
       setStatusMsg({
         ok: true,
-        text: `桌面常驻 Worker 已启动（处理器：${ws.runner}，PID ${ws.pid ?? '-'}），将自动接单并按校验门禁回写待复核。`,
+        text:
+          ws.matches_vision_route === false && ws.route_mismatch_hint
+            ? `桌面常驻 Worker 已连接（处理器：${ws.runner}，PID ${ws.pid ?? '-'}），但${ws.route_mismatch_hint}`
+            : `桌面常驻 Worker 已连接并匹配当前识图路由（处理器：${ws.runner}，PID ${ws.pid ?? '-'}），将自动接单并按校验门禁回写待复核。`,
       })
     } catch (err) {
       setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '启动桌面托管 Worker 失败' })
@@ -267,15 +274,18 @@ export function AgentBridgePanel({
   const loadAll = async (silent = false) => {
     if (!silent) setLoading(true)
     try {
-      const [cfg, jobList] = await Promise.all([api.getAgentBridgeConfig(), api.listAgentJobs('all', 12)])
+      const [cfg, jobList] = await Promise.all([
+        api.getAgentBridgeConfig(),
+        showAgent ? api.listAgentJobs('all', 12) : Promise.resolve([]),
+      ])
       setConfig(cfg)
-      setJobs(jobList)
+      if (showAgent) setJobs(jobList)
       const pref = cfg.preferred_agent || 'antigravity'
       setTokenAgentKind((prev) => (prev ? prev : pref === 'any' ? 'antigravity' : pref))
       if (cfg.setup_snippets[pref]) setSnippetTab(pref)
       onModeChange?.(cfg.ai_execution_mode, cfg.preferred_agent_name)
-      void loadLogs(undefined, true)
-      void loadWorkerStatus()
+      if (showDiagnostics) void loadLogs(undefined, true)
+      if (showAgent) void loadWorkerStatus()
     } catch (err) {
       setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '加载 Agent 接入配置失败' })
     } finally {
@@ -285,20 +295,20 @@ export function AgentBridgePanel({
 
   useEffect(() => {
     void loadAll()
-  }, [])
+  }, [section])
 
   // Refresh managed desktop worker logs & counters while running
   useEffect(() => {
-    if (!workerStatus?.running) return
+    if (!showAgent || !workerStatus?.running) return
     const timer = window.setInterval(() => {
       void loadWorkerStatus()
     }, 3500)
     return () => window.clearInterval(timer)
-  }, [workerStatus?.running])
+  }, [showAgent, workerStatus?.running])
 
   // Real-time SSE stream for runtime diagnostics logs (auto-reconnects when filters change)
   useEffect(() => {
-    if (!liveStreamEnabled) {
+    if (!showDiagnostics || !liveStreamEnabled) {
       setLogStreamConnected(false)
       return
     }
@@ -380,11 +390,11 @@ export function AgentBridgePanel({
       alive = false
       ctrl.abort()
     }
-  }, [liveStreamEnabled, logLevel, logCategory, committedLogQuery])
+  }, [showDiagnostics, liveStreamEnabled, logLevel, logCategory, committedLogQuery])
 
   // Real-time SSE stream for Agent collaboration jobs queue
   useEffect(() => {
-    if (!liveStreamEnabled) {
+    if (!showAgent || !liveStreamEnabled) {
       setJobStreamConnected(false)
       return
     }
@@ -414,7 +424,7 @@ export function AgentBridgePanel({
       alive = false
       ctrl.abort()
     }
-  }, [liveStreamEnabled])
+  }, [showAgent, liveStreamEnabled])
 
   const copyText = async (key: string, text: string) => {
     try {
@@ -592,7 +602,7 @@ export function AgentBridgePanel({
       <Card className="block p-6">
         <div className="flex items-center gap-2 text-sm text-slate-500">
           <RefreshCw className="w-4 h-4 animate-spin" />
-          正在加载 Agent 优先接入中心…
+          {section === 'diagnostics' ? '正在加载运行日志与系统自检…' : '正在加载 Agent 优先接入中心…'}
         </div>
       </Card>
     )
@@ -604,7 +614,15 @@ export function AgentBridgePanel({
   const pendingJobs = jobs.filter((j) => j.status === 'pending' || j.status === 'claimed')
 
   return (
-    <Card className="block p-6 space-y-6 border-teal-200/80 bg-gradient-to-b from-teal-50/35 to-white">
+    <Card
+      className={
+        section === 'diagnostics'
+          ? 'block p-5 space-y-4 border-slate-200 bg-white'
+          : 'block p-6 space-y-6 border-teal-200/80 bg-gradient-to-b from-teal-50/35 to-white'
+      }
+    >
+      {showAgent && (
+        <>
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-2.5">
@@ -922,10 +940,30 @@ export function AgentBridgePanel({
               <span className="text-xs font-semibold text-slate-900">
                 桌面常驻自动接单 Worker（一键托管）
               </span>
-              {workerStatus.running ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10px] font-semibold">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                  运行中 · PID {workerStatus.pid}
+              {workerStatus.running && workerStatus.ready ? (
+                <>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10px] font-semibold">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                    已连接 · PID {workerStatus.pid}
+                  </span>
+                  {workerStatus.matches_vision_route === false ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-900 px-2 py-0.5 text-[10px] font-semibold">
+                      路由未匹配当前识图（当前指向 {workerStatus.vision_agent_name || config.vision_agent_name}）
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-teal-100 text-teal-900 px-2 py-0.5 text-[10px] font-semibold">
+                      可接当前识图任务
+                    </span>
+                  )}
+                </>
+              ) : workerStatus.running ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-[10px] font-semibold">
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                  启动中（等待首次心跳）· PID {workerStatus.pid}
+                </span>
+              ) : workerStatus.startup_error ? (
+                <span className="rounded-full bg-rose-100 text-rose-700 px-2 py-0.5 text-[10px] font-semibold" title={workerStatus.startup_error}>
+                  启动失败
                 </span>
               ) : (
                 <span className="rounded-full bg-slate-100 text-slate-600 px-2 py-0.5 text-[10px] font-semibold">
@@ -981,6 +1019,42 @@ export function AgentBridgePanel({
             启动后由本机桌面服务托管运行 <code className="font-mono text-slate-700">agent-bridge/worker.py</code>，
             自动签发临时分权令牌并通过进程环境变量传递（不落盘、停止即自动吊销），自动领取拍卷与变式任务并在失败时安全释放重试。
           </p>
+
+          {workerStatus.running && workerStatus.matches_vision_route === false && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/90 p-3 space-y-2 text-[11px] text-amber-950">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="leading-relaxed">
+                  {workerStatus.route_mismatch_hint ||
+                    `托管 Worker（${workerStatus.agent_kind}）已连接，但当前拍卷识图路由指向「${workerStatus.vision_agent_name || config.vision_agent_name}」，上传试卷不会派发到此 Worker。`}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pl-6">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  type="button"
+                  disabled={savingMode || !workerStatus.agent_kind}
+                  onClick={() =>
+                    void updatePriority(config.ai_execution_mode, config.preferred_agent, {
+                      vision_agent: workerStatus.agent_kind,
+                    })
+                  }
+                >
+                  仅将识图路由切至此 Worker
+                </Button>
+                <Button
+                  variant="glass"
+                  size="sm"
+                  type="button"
+                  disabled={savingMode}
+                  onClick={() => void updatePriority(config.ai_execution_mode, 'any', { vision_agent: '', reasoning_agent: '' })}
+                >
+                  允许任意已接入 Agent 抢单
+                </Button>
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
@@ -1345,16 +1419,20 @@ export function AgentBridgePanel({
           </div>
         </div>
       )}
+        </>
+      )}
 
-      {/* 6. Live Diagnostics Logs & Non-Destructive Self-Check */}
-      <div className="space-y-3 rounded-2xl bg-white border border-slate-200/90 p-4">
+      {showDiagnostics && (
+      <div className={section === 'diagnostics' ? 'space-y-4' : 'space-y-3 rounded-2xl bg-white border border-slate-200/90 p-4'}>
         <div className="flex flex-wrap items-start justify-between gap-2.5">
           <div className="flex items-start gap-2">
             <FileText className="w-4 h-4 text-teal-700 mt-0.5 shrink-0" />
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-semibold text-slate-900">
-                  6. 实时运行日志与一键自检（排查报错 / Agent 联调）
+                  {section === 'diagnostics'
+                    ? '实时运行日志与一键自检（排查报错 / Agent 联调）'
+                    : '6. 实时运行日志与一键自检（排查报错 / Agent 联调）'}
                 </span>
                 <span
                   className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
@@ -1540,6 +1618,7 @@ export function AgentBridgePanel({
               variant="glass"
               size="sm"
               type="button"
+              className="shrink-0 whitespace-nowrap"
               onClick={() => {
                 logQueryCommittedRef.current = logQuery
                 setCommittedLogQuery(logQuery)
@@ -1638,6 +1717,7 @@ export function AgentBridgePanel({
           </div>
         )}
       </div>
+      )}
 
       {statusMsg && (
         <div

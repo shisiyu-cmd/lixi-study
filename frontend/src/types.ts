@@ -150,10 +150,53 @@ export interface QuestionRecord {
   box?: number[] | null
   figure_svg?: string | null
   figure_caption?: string | null
-  rubric?: { name: string; status: string; points: number; score: number; evidence: string }[]
+  rubric?: {
+    name: string
+    prompt?: string
+    status: string
+    points: number
+    score: number
+    evidence: string
+    evidence_source?: 'auto' | 'teacher'
+  }[]
   knowledge_node_ids: number[]
   knowledge_node_names: string[]
   audit_flags?: { code: string; severity: string; message: string }[]
+  feedback_state?: 'pending_key_review' | 'pending_review' | 'appealed' | 'confirmed' | 'corrected' | string
+  counts_for_mastery?: boolean
+  answer_state?: 'usable' | 'withheld' | 'corrected' | string
+  display_analysis?: string | null
+  display_parts?: {
+    index: number
+    label: string
+    prompt: string
+    student_answer: string
+    status: string
+    score?: number | null
+    max_score?: number | null
+    evidence?: string
+  }[]
+  grading_meta?: {
+    rule_version?: string
+    assessment?: 'normal' | 'suspect' | 'resolved' | string
+    reason_code?: string | null
+    reason_detail?: string | null
+    answer_state?: string
+    effective_feedback?: string | null
+    original_score?: number | null
+    recomputed_score?: number | null
+    recomputed_correct?: boolean | null
+    recomputed_needs_review?: boolean | null
+    original_analysis?: string | null
+    resolution_action?: 'corrected' | 'confirmed_original' | string | null
+    resolution_reason?: string | null
+    resolved_by?: number | null
+    resolved_at?: string | null
+    audit_batch_id?: string | null
+  } | null
+  teacher_note?: string | null
+  resolution_action?: 'corrected' | 'confirmed_original' | null
+  resolution_reason?: string | null
 }
 
 export interface SubmissionDetail {
@@ -178,6 +221,10 @@ export interface SubmissionDetail {
   has_score_gap?: boolean
   ai_summary?: string | null
   parser_provider?: string | null
+  agent_job_id?: number | null
+  agent_job_status?: string | null
+  agent_job_error?: string | null
+  agent_target_name?: string | null
   created_at: string
   questions: QuestionRecord[]
   audit_summary?: {
@@ -191,6 +238,7 @@ export interface SubmissionDetail {
 
 export interface SubmissionListItem {
   rubric_mismatch?: boolean
+  suspect_question_count?: number
   id: number
   exam_id: number
   exam_title: string
@@ -208,6 +256,10 @@ export interface SubmissionListItem {
   has_score_gap?: boolean
   question_count: number
   low_confidence_count: number
+  agent_job_id?: number | null
+  agent_job_status?: string | null
+  agent_job_error?: string | null
+  agent_target_name?: string | null
   created_at: string
 }
 

@@ -250,6 +250,7 @@ def _invoke_handler(
             cmd = [exe, "-p", prompt_text]
         proc = subprocess.run(
             cmd,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -434,6 +435,7 @@ def main(argv: list[str] | None = None) -> int:
         json.dumps({"event": "worker_started", "url": args.url, "interval_sec": interval, "runner": args.runner or "exec"}, ensure_ascii=False) + "\n"
     )
     sys.stdout.flush()
+    first_hb_emitted = False
     try:
         while True:
             res = run_once(
@@ -445,6 +447,19 @@ def main(argv: list[str] | None = None) -> int:
                 handler_timeout=args.timeout,
                 max_retries=max(1, int(args.max_retries)),
             )
+            if res.get("ok") and not first_hb_emitted:
+                first_hb_emitted = True
+                sys.stdout.write(
+                    json.dumps(
+                        {
+                            "event": "heartbeat_ok",
+                            "preferred_agent": res.get("heartbeat"),
+                        },
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                )
+                sys.stdout.flush()
             if not res.get("ok") or res.get("processed"):
                 sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
                 sys.stdout.flush()

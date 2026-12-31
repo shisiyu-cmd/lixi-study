@@ -26,13 +26,53 @@ from app.services.diagrams_svg import (
 # ==================== Physics Diagrams ====================
 
 
+def _extract_vt_kinematics(stem: str) -> tuple[str | None, str | None, str | None]:
+    """Extract v0 (m/s), a (m/s^2), and t (s) strictly with explicit units/labels; never confuse widths/distances."""
+    s = str(stem or "")
+    v0_m = re.search(
+        r"(?:初速度|速度|v_0|v₀)[^，。；\n]{0,12}?\$?\s*(\d+(?:\.\d+)?)\s*(?:\\text\{\s*m/s\s*\}|m/s|m·s\^?-?1|m\\cdot s\^?\{?-1\}?)",
+        s,
+    )
+    if not v0_m:
+        v0_m = re.search(
+            r"(?:以|为)\s*\$?\s*(\d+(?:\.\d+)?)\s*(?:\\text\{\s*m/s\s*\}|m/s|m·s\^?-?1)",
+            s,
+        )
+    a_m = re.search(
+        r"(\d+(?:\.\d+)?)\s*(?:\\text\{\s*m/s\^?2\s*\}|m/s\^?2|m/s²|m·s\^?-?2|m\\cdot s\^?\{?-2\}?)",
+        s,
+    )
+    t_m = re.search(
+        r"(?:经过|加速|减速|刹车|运动|历时|用时|时间(?:为|是)?)\s*\$?\s*(\d+(?:\.\d+)?)\s*(?:\\text\{\s*s\s*\}|s(?![a-zA-Z0-9^²/·]))",
+        s,
+    )
+    if not t_m:
+        t_m = re.search(
+            r"(?<!t_1=)(?<!t_2=)(?<!m/)(?<!\d)(\d+(?:\.\d+)?)\s*(?:\\text\{\s*s\s*\}|s(?![a-zA-Z0-9^²/·]))\s*(?:后|内|时|末)",
+            s,
+        )
+    return (
+        v0_m.group(1) if v0_m else None,
+        a_m.group(1) if a_m else None,
+        t_m.group(1) if t_m else None,
+    )
+
+
 def _fig_vt_graph(stem: str, params: dict | None = None) -> tuple[str, str]:
     params = params or {}
-    nums = _extract_nums(re.sub(r"[_^]\{?\d+\}?", "", stem or ""))
-    is_decel = params.get("mode") == "decel" or any(k in (stem or "") for k in ("刹车", "减速", "制动", "停下"))
-    v0_s = str(params.get("v0", nums[0] if nums else "v₀"))
-    a_s = str(params.get("a", nums[1] if len(nums) > 1 else "a"))
-    t_s = str(params.get("t", params.get("t_code", nums[2] if len(nums) > 2 else "t")))
+    stem_clean = (stem or "").strip()
+    # Never fabricate a v-t chart from photogate / air-track / ticker-tape lab measurements
+    if stem_clean and not params and any(k in stem_clean for k in ("光电门", "遮光条", "气垫导轨", "纸带", "打点计时器")):
+        raise ValueError("Photogate / tape lab prompt does not match v-t graph")
+    is_decel = params.get("mode") == "decel" or any(k in stem_clean for k in ("刹车", "减速", "制动", "停下"))
+    ex_v0, ex_a, ex_t = _extract_vt_kinematics(stem_clean) if stem_clean else (None, None, None)
+    if stem_clean and not params and ex_v0 is None and ex_a is None and not any(
+        k in stem_clean for k in ("v-t", "v–t", "v—t", "速度-时间", "速度随时间")
+    ):
+        raise ValueError("Insufficient explicit unit-validated kinematic parameters for v-t graph")
+    v0_s = str(params.get("v0", ex_v0 if ex_v0 is not None else "v₀"))
+    a_s = str(params.get("a", ex_a if ex_a is not None else "a"))
+    t_s = str(params.get("t", params.get("t_code", ex_t if ex_t is not None else "t")))
 
     if params.get("mode") == "accelerate_brake":
         # The original trip has no cruising phase. Only label givens, since
@@ -2221,6 +2261,8 @@ def resolve_figure_spec(code: str | None, stem: str = "", figure_desc: str | Non
         return None
 
     # Guard against mismatched static equilibrium / unrelated scenarios
+    if code == "SP-01" and any(k in text for k in ("光电门", "遮光条", "气垫导轨", "纸带", "打点计时器")):
+        return None
     if code == "SP-02" and "两个水平拉力" in text:
         return None
     if code in ("JM-12", "JM-14") and any(k in text for k in ("竹竿", "旗杆", "影长", "楼高")):

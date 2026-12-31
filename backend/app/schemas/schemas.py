@@ -156,6 +156,12 @@ class QuestionOut(BaseModel):
     knowledge_node_ids: list[int] = []
     knowledge_node_names: list[str] = []
     audit_flags: list[dict] = []
+    feedback_state: str = "confirmed"
+    counts_for_mastery: bool = True
+    answer_state: str = "usable"
+    display_analysis: str | None = None
+    display_parts: list[dict] = []
+    grading_meta: dict | None = None
 
 
 class RubricMark(BaseModel):
@@ -172,6 +178,9 @@ class QuestionUpdateItem(BaseModel):
     is_correct: bool
     error_type: str | None = None
     ai_analysis: str | None = None
+    teacher_note: str | None = Field(default=None, max_length=2000)
+    resolution_action: Literal["corrected", "confirmed_original"] | None = None
+    resolution_reason: str | None = Field(default=None, max_length=300)
     knowledge_node_ids: list[int] = []
     teacher_verified: bool = True
 
@@ -229,6 +238,10 @@ class SubmissionOut(BaseModel):
     has_score_gap: bool = False
     ai_summary: str | None = None
     parser_provider: str | None = None
+    agent_job_id: int | None = None
+    agent_job_status: str | None = None
+    agent_job_error: str | None = None
+    agent_target_name: str | None = None
     created_at: datetime
     questions: list[QuestionOut] = []
     audit_summary: dict = {}
@@ -236,6 +249,7 @@ class SubmissionOut(BaseModel):
 
 class SubmissionListItem(BaseModel):
     rubric_mismatch: bool = False
+    suspect_question_count: int = 0
     id: int
     exam_id: int
     exam_title: str
@@ -253,6 +267,10 @@ class SubmissionListItem(BaseModel):
     has_score_gap: bool = False
     question_count: int = 0
     low_confidence_count: int = 0
+    agent_job_id: int | None = None
+    agent_job_status: str | None = None
+    agent_job_error: str | None = None
+    agent_target_name: str | None = None
     created_at: datetime
 
 
@@ -301,6 +319,9 @@ class ScoreTrendItem(BaseModel):
     obtained_score: float
     max_score: float
     score_rate: float
+    raw_obtained_score: float | None = None
+    raw_max_score: float | None = None
+    excluded_question_count: int = 0
 
 
 class StudentDiagnosisReport(BaseModel):
@@ -349,6 +370,7 @@ class StudentOverviewRow(BaseModel):
     overall_mastery: float | None = None
     top_weak_point: str | None = None
     pending_review_count: int = 0
+    suspect_question_count: int = 0
 
 
 class TeacherDashboardOut(BaseModel):

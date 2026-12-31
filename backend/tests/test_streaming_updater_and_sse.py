@@ -410,3 +410,138 @@ def test_live_sse_logs_and_agent_jobs_streams_with_isolation_and_rbac(client):
         assert client.post(f"{API}/system/update/rollback", headers=denied_hdr).status_code == 403
         assert client.get(f"{API}/system/logs/stream?once=true", headers=denied_hdr).status_code == 403
         assert client.get(f"{API}/agent-bridge/jobs/stream?once=true", headers=denied_hdr).status_code == 403
+
+
+def test_concurrent_agent_bridge_config_jobs_and_sse_never_lock_sqlite(tmp_path: Path):
+    """Regression: opening Settings -> AI & Agent fires config + jobs + jobs/stream + logs/stream + worker/status
+    simultaneously. Must never deadlock SQLite via unconditional UPDATE in reclaim_expired_agent_jobs or block
+    the asyncio loop on SSE snapshot queries.
+    """
+    import socket
+    import threading
+    import time
+    import urllib.request
+    import uvicorn
+    from sqlalchemy import create_engine, event as sa_event
+    from sqlalchemy.orm import sessionmaker
+
+    db_file = tmp_path / "concurrent_sse.db"
+    eng = create_engine(
+        f"sqlite:///{db_file.as_posix()}",
+        connect_args={"check_same_thread": False, "timeout": 15},
+        future=True,
+    )
+
+    @sa_event.listens_for(eng, "connect")
+    def _pragmas(dbapi_conn, _rec):
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA foreign_keys=ON")
+        cur.execute("PRAGMA busy_timeout=5000")
+        cur.execute("PRAGMA journal_mode=WAL")
+        cur.close()
+
+    from app.core.database import Base
+
+    Base.metadata.create_all(bind=eng)
+    LocalSess = sessionmaker(autocommit=False, autoflush=False, bind=eng, future=True)
+
+    def _override_db():
+        s = LocalSess()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    prev_override = app.dependency_overrides.get(get_db)
+    app.dependency_overrides[get_db] = _override_db
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    cfg = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", access_log=False, lifespan="off")
+    server = uvicorn.Server(cfg)
+    srv_thread = threading.Thread(target=lambda: server.run(sockets=[sock]), daemon=True)
+    srv_thread.start()
+
+    try:
+        # Wait for server ready
+        deadline = time.perf_counter() + 10.0
+        while time.perf_counter() < deadline:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1.0) as r:
+                    if r.status == 200:
+                        break
+            except Exception:
+                time.sleep(0.05)
+
+        reg_body = json.dumps({
+            "phone_or_email": f"conc_{uuid4().hex[:6]}@school.test",
+            "password": "Password123!",
+            "full_name": "并发验证老师",
+            "portal": "teacher",
+            "tenant_name": "并发验证空间",
+        }).encode("utf-8")
+        req_reg = urllib.request.Request(
+            f"http://127.0.0.1:{port}{API}/auth/register",
+            data=reg_body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_reg, timeout=5.0) as r:
+            reg_data = json.loads(r.read().decode("utf-8"))
+        auth_hdr = {"Authorization": f"Bearer {reg_data['access_token']}", "X-Portal": "teacher"}
+
+        results: dict[str, tuple[int, float, str]] = {}
+        barrier = threading.Barrier(7)
+
+        def _hit(key: str, path: str, stream: bool = False):
+            barrier.wait(timeout=5.0)
+            t0 = time.perf_counter()
+            req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=auth_hdr)
+            try:
+                with urllib.request.urlopen(req, timeout=4.0) as resp:
+                    if stream:
+                        lines: list[bytes] = []
+                        while True:
+                            line = resp.readline()
+                            if not line or line in (b"\n", b"\r\n"):
+                                break
+                            lines.append(line)
+                        chunk = b"".join(lines)
+                    else:
+                        chunk = resp.read()
+                    results[key] = (resp.status, time.perf_counter() - t0, chunk.decode("utf-8", errors="ignore")[:120])
+                    if stream:
+                        time.sleep(0.3)
+            except Exception as exc:
+                results[key] = (0, time.perf_counter() - t0, str(exc))
+
+        threads = [
+            threading.Thread(target=_hit, args=("config_1", f"{API}/agent-bridge/config")),
+            threading.Thread(target=_hit, args=("config_2", f"{API}/agent-bridge/config")),
+            threading.Thread(target=_hit, args=("jobs", f"{API}/agent-bridge/jobs?status=all&limit=12")),
+            threading.Thread(target=_hit, args=("jobs_stream", f"{API}/agent-bridge/jobs/stream?status=all&limit=12", True)),
+            threading.Thread(target=_hit, args=("logs_stream", f"{API}/system/logs/stream?level=INFO&limit=80", True)),
+            threading.Thread(target=_hit, args=("worker", f"{API}/agent-bridge/worker/status")),
+            threading.Thread(target=_hit, args=("health", "/health")),
+        ]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join(timeout=8.0)
+
+        assert len(results) == 7, results
+        for k, (code, elapsed, preview) in results.items():
+            assert code == 200, f"{k} failed: status={code} elapsed={elapsed:.2f}s preview={preview!r}"
+            assert elapsed < 3.5, f"{k} took too long: {elapsed:.2f}s"
+        assert "event: jobs" in results["jobs_stream"][2]
+        assert "event: snapshot" in results["logs_stream"][2]
+    finally:
+        server.should_exit = True
+        srv_thread.join(timeout=5.0)
+        sock.close()
+        if prev_override is not None:
+            app.dependency_overrides[get_db] = prev_override
+        else:
+            app.dependency_overrides.pop(get_db, None)
+        eng.dispose()

@@ -1,0 +1,3054 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "id": "U-JP-07-428",
+      "group": "units",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "80",
+        "stem": "用承担物重 $3$ 段绳子的滑轮组将重 $120\\text{ N}$ 的物体匀速提升，拉力 $F=50\\text{ N}$，求滑轮组的机械效率（%）。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "80",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "80%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "80 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "80 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JP-24-540",
+      "group": "units",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "75",
+        "stem": "用承担物重 $2$ 段绳子的滑轮组将重 $120\\text{ N}$ 的物体匀速提升，拉力 $F=80\\text{ N}$，求机械效率（%）。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "75",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "75%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "75 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "75 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JP-24-544",
+      "group": "units",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "80",
+        "stem": "此次实验测得该滑轮组的机械效率 $\\eta=$？（%）"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "80",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "80%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "80 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "80 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JP-24-545",
+      "group": "units",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "75",
+        "stem": "该斜面的机械效率 $\\eta=$ ____%（填整数）。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "75",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "75%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "75 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "75 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-SP-11-685",
+      "group": "units",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "10^-4 T",
+        "choices": [],
+        "kind": "number",
+        "key": "2.5",
+        "stem": "电子以速度 $v=1.0\\times10^{7}\\text{ m/s}$ 垂直射入宽度 $d=0.2\\text{ m}$ 的匀强磁场，恰好不从另一侧边界射出。已知电子比荷 $q/m=2.0\\times10^{11}\\text{ C/kg}$，求磁感应强度 $B$（以 $10^{-4}\\text{ T}$ 为单位）。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "2.5",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "2.5×10^-4 T",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "0.00025 T",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "2.5 T",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-SP-26-787",
+      "group": "units",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "10^8 m/s",
+        "choices": [],
+        "kind": "number",
+        "key": "2",
+        "stem": "某介质对真空的折射率为 $1.5$，光在真空中的速度为 $c=3.0\\times10^8\\text{ m/s}$，求光在该介质中传播的速度（以 $10^8\\text{ m/s}$ 为单位）。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "2",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "2×10^8 m/s",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "2e8 m/s",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "2 m/s",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JC-04-874",
+      "group": "units",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "20",
+        "stem": "将 $20\\text{ g}$ 某物质完全溶解在 $80\\text{ g}$ 水中，求所得溶液中溶质的质量分数（%）。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "20",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "20%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "20 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "20 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JC-04-875",
+      "group": "units",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "20.0",
+        "stem": "$t^\\circ\\text{C}$ 时，某物质的溶解度为 $25\\text{ g}$，求该温度下其饱和溶液的溶质质量分数（%，保留一位小数）。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "20.0",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "20.0%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "20.0 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "20.0 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JC-05-881",
+      "group": "units",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "65.0",
+        "stem": "取铜锌合金 10 g 放入足量稀硫酸中，充分反应后生成 0.2 g 氢气，求合金中锌的质量分数（%）。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "65.0",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "65.0%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "65.0 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "65.0 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JC-08-898",
+      "group": "units",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "50.0",
+        "stem": "取石灰石样品 $20.0\\text{ g}$ 与足量稀盐酸充分反应（杂质不反应），共产生 4.4 g 二氧化碳，求石灰石中碳酸钙的质量分数（%，保留一位小数）。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "50.0",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "50.0%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "50.0 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "50.0 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JC-10-919",
+      "group": "units",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "20",
+        "stem": "根据实验数据，测得空气中氧气的体积分数为多少？（%）"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "20",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "20%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "20 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "20 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JC-10-920",
+      "group": "units",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "20",
+        "stem": "实验测得空气中氧气的体积分数为____%（填整数）。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "20",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "20%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "20 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "20 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JC-14-938",
+      "group": "units",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "35.0",
+        "stem": "求硝酸铵 $\\text{NH}_4\\text{NO}_3$ 中氮元素的质量分数（%）。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "35.0",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "35.0%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "35.0 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "35.0 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JC-19-965",
+      "group": "units",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "16.7",
+        "stem": "$t^\\circ\\text{C}$ 时某物质的溶解度为 $20\\text{ g}$，则该温度下其饱和溶液的溶质质量分数为多少（%，保留一位小数）？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "16.7",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "16.7%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "16.7 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "16.7 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JC-23-996",
+      "group": "units",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "35.0",
+        "stem": "求硝酸铵 $\\text{NH}_4\\text{NO}_3$ 中氮元素的质量分数（%）。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "35.0",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "35.0%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "35.0 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "35.0 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JC-24-1006",
+      "group": "units",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "80",
+        "stem": "该同学本次实验测得粗盐中精盐的产率为____%（填整数）。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "80",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "80%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "80 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "80 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JC-26-1016",
+      "group": "units",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "3.5",
+        "stem": "取 1000 g 海水，测得其中含氯化钠 35 g，求该海水中氯化钠的质量分数（%）。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "3.5",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "3.5%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "3.5 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "3.5 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-SC-10-1059",
+      "group": "units",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "80",
+        "stem": "处理 $100\\text{ t}$ 含金属 M 20% 的矿石，最终得到纯金属 $16\\text{ t}$，求金属 M 的回收率（%）。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "80",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "80%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "80 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "80 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-SC-19-1100",
+      "group": "units",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "mol/(L·s)",
+        "choices": [],
+        "kind": "number",
+        "key": "0.2",
+        "stem": "在容积为 2 L 的密闭容器中发生反应 2SO₂+O₂⇌2SO₃，$3\\text{ s}$ 内 SO₂ 的物质的量减少了 $1.2\\text{ mol}$，求 $3\\text{ s}$ 内 SO₂ 的平均反应速率（mol/(L·s)）。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "0.2",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "0.2mol/(L·s)",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "0.2 mol/(L·s)",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "0.2 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-SC-30-1145",
+      "group": "units",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "16.75",
+        "stem": "称取 1.00 g 含 Na₂C₂O₄ 的样品，用 0.0200 mol/L 酸性 KMnO₄ 溶液滴定至终点，消耗 KMnO₄ 溶液 25.00 mL。已知关系式 2MnO₄⁻~5C₂O₄²⁻，M(Na₂C₂O₄)=134 g/mol，求样品中 Na₂C₂O₄ 的质量分数（%）。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "16.75",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "16.75%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "16.75 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "16.75 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JB-01-1151",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "倍",
+        "choices": [],
+        "kind": "number",
+        "key": "400",
+        "stem": "显微镜的目镜为 $10\\times$、物镜为 $40\\times$，该显微镜的放大倍数是多少倍？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "400",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "400倍",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "400 倍",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "400 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JB-01-1156",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "倍",
+        "choices": [],
+        "kind": "number",
+        "key": "400",
+        "stem": "换用高倍物镜后，该显微镜的总放大倍数是多少倍？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "400",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "400倍",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "400 倍",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "400 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JB-04-1175",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "99",
+        "stem": "一个健康成年人每天形成原尿约 150 L，最终排出尿液约 1.5 L，则肾小管对水分的重吸收率约为多少（%）？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "99",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "99%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "99 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "99 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JB-06-1184",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "25",
+        "stem": "双眼皮（A）对单眼皮（a）为显性。基因型均为 Aa 的夫妇生育一个单眼皮孩子的概率是多少（%）？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "25",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "25%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "25 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "25 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JB-06-1185",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "75",
+        "stem": "白化病为常染色体隐性遗传病。一对表现正常的夫妇均携带致病基因（Aa），他们生育一个表现正常孩子的概率是多少（%）？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "75",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "75%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "75 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "75 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JB-08-1197",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "85",
+        "stem": "某小组取 $100$ 粒种子进行发芽实验，一周后有 $85$ 粒萌发，求这批种子的发芽率（%）。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "85",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "85%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "85 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "85 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JB-09-1205",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "条",
+        "choices": [],
+        "kind": "number",
+        "key": "128",
+        "stem": "某生物体细胞的染色体数目为 $64$ 条。在细胞有丝分裂后期，染色体的着丝点分裂，细胞内染色体数目是多少条？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "128",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "128条",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "128 条",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "128 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JB-21-1275",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "条",
+        "choices": [],
+        "kind": "number",
+        "key": "23",
+        "stem": "人的体细胞中含有 46 条染色体，在形成生殖细胞时染色体数目减半，人的精子中含有多少条染色体？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "23",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "23条",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "23 条",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "23 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-JB-22-1280",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "50",
+        "stem": "人的体细胞中有 23 对染色体，其中第 23 对是性染色体。一对夫妇第二胎生男孩的概率是多少（%）？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "50",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "50%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "50 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "50 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-SB-01-1311",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "个",
+        "choices": [],
+        "kind": "number",
+        "key": "99",
+        "stem": "$100$ 个氨基酸脱水缩合形成 $1$ 条肽链，共形成多少个肽键？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "99",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "99个",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "99 个",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "99 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-SB-01-1312",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "35",
+        "stem": "某双链 DNA 分子中腺嘌呤 A 占全部碱基的 $15\\%$，则鸟嘌呤 G 占全部碱基的百分比是多少？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "35",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "35%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "35 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "35 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-SB-04-1323",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "条",
+        "choices": [],
+        "kind": "number",
+        "key": "92",
+        "stem": "人的体细胞中含有 46 条染色体。在有丝分裂后期，着丝点分裂，姐妹染色单体分开成为两条染色体，此时细胞内染色体数目是多少条？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "92",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "92条",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "92 条",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "92 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-SB-04-1324",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "条",
+        "choices": [],
+        "kind": "number",
+        "key": "32",
+        "stem": "某动物体细胞的染色体数为 $2n=32$。在其减数第二次分裂后期，细胞内染色体数目是多少条？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "32",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "32条",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "32 条",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "32 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-SB-07-1335",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "个",
+        "choices": [],
+        "kind": "number",
+        "key": "2",
+        "stem": "一个被 ¹⁵N 标记的 DNA 分子，在含 ¹⁴N 的培养液中复制 $4$ 次，含亲代（¹⁵N）链的 DNA 分子有多少个？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "2",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "2个",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "2 个",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "2 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-SB-07-1336",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "个",
+        "choices": [],
+        "kind": "number",
+        "key": "200",
+        "stem": "一个 mRNA 分子含有 $600$ 个碱基，若不考虑终止密码子等，最多能编码多少个氨基酸？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "200",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "200个",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "200 个",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "200 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-SB-08-1340",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "个",
+        "choices": [],
+        "kind": "number",
+        "key": "2",
+        "stem": "普通水稻是二倍体，体细胞中含有 2 个染色体组。四倍体水稻的体细胞中含有 4 个染色体组，则四倍体水稻产生的配子中含有多少个染色体组？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "2",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "2个",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "2 个",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "2 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-SB-11-1351",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "只",
+        "choices": [],
+        "kind": "number",
+        "key": "500",
+        "stem": "调查某田鼠种群密度时，第一次捕获并标记 $100$ 只，第二次捕获 $60$ 只，其中带标记的有 $12$ 只。该种群数量约为多少只？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "500",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "500只",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "500 只",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "500 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-SB-11-1352",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "8.0",
+        "stem": "某生态系统中第一营养级同化量为 $10000\\text{ kJ}$，第二营养级同化量为 $800\\text{ kJ}$，求第一营养级到第二营养级的能量传递效率（%）。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "8.0",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "8.0%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "8.0 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "8.0 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-SB-12-1356",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "个",
+        "choices": [],
+        "kind": "number",
+        "key": "32",
+        "stem": "PCR 扩增时 DNA 分子数呈指数增长，1 个 DNA 分子经过 $5$ 轮循环后可得到多少个 DNA 分子？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "32",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "32个",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "32 个",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "32 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-SB-13-1362",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "14",
+        "stem": "上述烘干过程散失的主要为自由水，其占风干种子质量的比例为多少？（%）"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "14",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "14%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "14 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "14 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-SB-18-1382",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "35",
+        "stem": "某双链 DNA 分子中腺嘌呤 A 占碱基总数的 $15\\%$，则胞嘧啶 C 占碱基总数的百分比是多少？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "35",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "35%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "35 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "35 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-SB-18-1383",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "个",
+        "choices": [],
+        "kind": "number",
+        "key": "16",
+        "stem": "一个被 ¹⁵N 标记的 DNA 分子在含 ¹⁴N 的培养液中复制 $4$ 次，含 ¹⁴N 的 DNA 分子共有多少个？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "16",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "16个",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "16 个",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "16 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-SB-28-1424",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "8.0",
+        "stem": "某生态系统中第一营养级同化量为 $10000\\text{ kJ}$，第二营养级同化量为 $800\\text{ kJ}$，第一营养级到第二营养级的能量传递效率是多少（%）？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "8.0",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "8.0%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "8.0 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "8.0 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "U-SB-29-1429",
+      "group": "units",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "个",
+        "choices": [],
+        "kind": "number",
+        "key": "230",
+        "stem": "用稀释涂布平板法计数某菌液，同一稀释度下三个平板的菌落数分别为 $210$、$230$、$250$，则平均菌落数为多少个？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "230",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "230个",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "230 个",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "230 kg",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "S-JP-07",
+      "group": "classroom",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "80",
+        "stem": "用承担物重 $2$ 段绳子的滑轮组将重 $80\\text{ N}$ 的物体匀速提升，拉力 $F=50\\text{ N}$，求滑轮组的机械效率（%）。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "80",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "80%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "80 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "80％",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "81%",
+          "score": 0,
+          "needs_review": false
+        },
+        {
+          "answer": "0.8%",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "S-JC-04",
+      "group": "classroom",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "%",
+        "choices": [],
+        "kind": "number",
+        "key": "10",
+        "stem": "将 $10\\text{ g}$ 某物质完全溶解在 $90\\text{ g}$ 水中，求所得溶液中溶质的质量分数（%）。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "10",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "10%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "10 %",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "10％",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "11%",
+          "score": 0,
+          "needs_review": false
+        },
+        {
+          "answer": "0.1%",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "S-JB-01",
+      "group": "classroom",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "倍",
+        "choices": [],
+        "kind": "number",
+        "key": "400",
+        "stem": "显微镜的目镜为 $10\\times$、物镜为 $40\\times$，该显微镜的放大倍数是多少倍？"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "400",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "400倍",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "400 倍",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "400个",
+          "score": 0,
+          "needs_review": false
+        },
+        {
+          "answer": "40倍",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "C-ratio",
+      "group": "controls",
+      "subject": "math",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [],
+        "kind": "number",
+        "key": "0.8",
+        "stem": "将四分之三加上二十分之一，结果用比例表示。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "0.8",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "80%",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "80％",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "80",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "C-speed",
+      "group": "controls",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "m/s",
+        "choices": [],
+        "kind": "number",
+        "key": "5",
+        "stem": "小车 2 秒前进 10 米，求平均速率。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "5米/秒",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "5 m/s",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "18 km/h",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "500 cm/s",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "5 s",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "C-zero",
+      "group": "controls",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "℃",
+        "choices": [],
+        "kind": "number",
+        "key": 0,
+        "stem": "温度计示数为零摄氏度，记录读数。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "0",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "0 ℃",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "273.15 K",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "1 ℃",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "C-acc",
+      "group": "controls",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "m/s^2",
+        "choices": [],
+        "kind": "number",
+        "key": "2.5",
+        "stem": "求加速度大小。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "2.5 m/s²",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "2.5米/秒²",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "2.5 m/s",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "C-ohm",
+      "group": "controls",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "Ω",
+        "choices": [],
+        "kind": "number",
+        "key": "1000",
+        "stem": "求电阻。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "1 kΩ",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "1000 Ω",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "1000 V",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "C-mixed",
+      "group": "controls",
+      "subject": "biology",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [],
+        "kind": "multi_blank",
+        "question_kind": "experiment",
+        "stem": "逐空记录显微镜的放大倍数和视野中的细胞数量。",
+        "sub_questions": [
+          {
+            "kind": "number",
+            "prompt": "放大多少倍？",
+            "unit": "倍",
+            "answer": "400",
+            "points": 4
+          },
+          {
+            "kind": "number",
+            "prompt": "共有几个细胞？",
+            "unit": "个",
+            "answer": "3",
+            "points": 2
+          }
+        ]
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "400倍||3个",
+          "score": 6,
+          "needs_review": false,
+          "marks": [
+            "hit",
+            "hit"
+          ]
+        },
+        {
+          "answer": "400||4个",
+          "score": 4,
+          "needs_review": false,
+          "marks": [
+            "hit",
+            "miss"
+          ]
+        },
+        {
+          "answer": "400个||3个",
+          "score": 2,
+          "needs_review": false,
+          "marks": [
+            "miss",
+            "hit"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "d0",
+      "group": "direction",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "m/s",
+        "choices": [],
+        "kind": "number",
+        "key": "5",
+        "stem": "小车沿水平直线向右匀速运动，2 s 内前进 10 m，求速度的大小和方向。",
+        "expected_direction": "向右",
+        "require_direction": true
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "5 m/s，方向向右上方",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "d1",
+      "group": "direction",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "m/s",
+        "choices": [],
+        "kind": "number",
+        "key": "5",
+        "stem": "小车沿水平直线向右匀速运动，2 s 内前进 10 m，求速度的大小和方向。",
+        "expected_direction": "向右",
+        "require_direction": true
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "5 m/s，方向向右偏上30°",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "d2",
+      "group": "direction",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "m/s",
+        "choices": [],
+        "kind": "number",
+        "key": "5",
+        "stem": "小车沿水平直线向右匀速运动，2 s 内前进 10 m，求速度的大小和方向。",
+        "expected_direction": "向右",
+        "require_direction": true
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "5 m/s，方向水平向右",
+          "score": 6,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "d3",
+      "group": "direction",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "m/s",
+        "choices": [],
+        "kind": "number",
+        "key": "5",
+        "stem": "小车沿水平直线向右匀速运动，2 s 内前进 10 m，求速度的大小和方向。",
+        "expected_direction": "向右",
+        "require_direction": true
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "5 m/s，方向与向右相反",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "d4",
+      "group": "direction",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "m/s",
+        "choices": [],
+        "kind": "number",
+        "key": "5",
+        "stem": "小车沿水平直线向右匀速运动，2 s 内前进 10 m，求速度的大小和方向。",
+        "expected_direction": "向右",
+        "require_direction": true
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "5 m/s，向右",
+          "score": 6,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "d5",
+      "group": "direction",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "m/s",
+        "choices": [],
+        "kind": "number",
+        "key": "5",
+        "stem": "小车沿水平直线向右匀速运动，2 s 内前进 10 m，求速度的大小和方向。",
+        "expected_direction": "向右",
+        "require_direction": true
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "向右，5 m/s",
+          "score": 6,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "d6",
+      "group": "direction",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "m/s",
+        "choices": [],
+        "kind": "number",
+        "key": "5",
+        "stem": "小车沿水平直线向右匀速运动，2 s 内前进 10 m，求速度的大小和方向。",
+        "expected_direction": "向右",
+        "require_direction": true
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "5 m/s，方向向右或向左",
+          "score": 0,
+          "needs_review": true
+        }
+      ]
+    },
+    {
+      "id": "D-left",
+      "group": "direction",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "m/s",
+        "choices": [],
+        "kind": "number",
+        "key": "5",
+        "stem": "小车水平向左行驶，求速度大小和方向。",
+        "expected_direction": "向左",
+        "require_direction": true
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "5 m/s，向左",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "5 m/s，方向向左下方",
+          "score": 0,
+          "needs_review": false
+        },
+        {
+          "answer": "5 m/s，方向向左偏下30°",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "D-up",
+      "group": "direction",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "N",
+        "choices": [],
+        "kind": "number",
+        "key": "5",
+        "stem": "一物体所受合力为竖直向上，求合力大小和方向。",
+        "expected_direction": "向上",
+        "require_direction": true
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "5 N，向上",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "5 N，方向向右上方",
+          "score": 0,
+          "needs_review": false
+        },
+        {
+          "answer": "5 N，方向向上偏右30°",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "D-down",
+      "group": "direction",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "N",
+        "choices": [],
+        "kind": "number",
+        "key": "5",
+        "stem": "一物体所受合力为竖直向下，求合力大小和方向。",
+        "expected_direction": "向下",
+        "require_direction": true
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "5 N，向下",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "5 N，方向向左下方",
+          "score": 0,
+          "needs_review": false
+        },
+        {
+          "answer": "5 N，方向向下偏左30°",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "D-guard",
+      "group": "direction",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "m/s",
+        "choices": [],
+        "kind": "number",
+        "key": "5",
+        "stem": "小车沿水平直线向右匀速运动，2 s 内前进 10 m，求速度的大小和方向。",
+        "expected_direction": "向右",
+        "require_direction": true
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "5m/s向右",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "5 m/s，方向不是向右而是向左",
+          "score": 0,
+          "needs_review": false
+        },
+        {
+          "answer": "5 m/s，可能向右",
+          "score": 0,
+          "needs_review": true
+        },
+        {
+          "answer": "5 m/s",
+          "score": 0,
+          "needs_review": false
+        },
+        {
+          "answer": "5 m/s，方向向左",
+          "score": 0,
+          "needs_review": false
+        },
+        {
+          "answer": "5 m/s，方向与向右相反",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "n0",
+      "group": "keys",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "m/s",
+        "choices": [],
+        "kind": "number",
+        "stem": "小车2秒匀速行驶10米，求速率。",
+        "key": ""
+      },
+      "validity": "invalid",
+      "checks": [
+        {
+          "answer": "5 m/s",
+          "score": 0,
+          "needs_review": true
+        }
+      ]
+    },
+    {
+      "id": "n1",
+      "group": "keys",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "m/s",
+        "choices": [],
+        "kind": "number",
+        "stem": "小车2秒匀速行驶10米，求速率。",
+        "key": "待补充"
+      },
+      "validity": "invalid",
+      "checks": [
+        {
+          "answer": "5 m/s",
+          "score": 0,
+          "needs_review": true
+        }
+      ]
+    },
+    {
+      "id": "n2",
+      "group": "keys",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "m/s",
+        "choices": [],
+        "kind": "number",
+        "stem": "小车2秒匀速行驶10米，求速率。",
+        "key": "5米/秒"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "5 m/s",
+          "score": 6,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "n3",
+      "group": "keys",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "m/s",
+        "choices": [],
+        "kind": "number",
+        "stem": "小车2秒匀速行驶10米，求速率。",
+        "key": "5"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "5 m/s",
+          "score": 6,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "c0",
+      "group": "keys",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [
+          "5",
+          "10",
+          "15",
+          "20"
+        ],
+        "kind": "choice",
+        "question_kind": "single_choice",
+        "stem": "小车2秒匀速行驶10米，速率是几米每秒？",
+        "key": "AE"
+      },
+      "validity": "invalid",
+      "checks": [
+        {
+          "answer": "A",
+          "score": 0,
+          "needs_review": true
+        }
+      ]
+    },
+    {
+      "id": "c1",
+      "group": "keys",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [
+          "5",
+          "10",
+          "15",
+          "20"
+        ],
+        "kind": "choice",
+        "question_kind": "single_choice",
+        "stem": "小车2秒匀速行驶10米，速率是几米每秒？",
+        "key": "AB"
+      },
+      "validity": "invalid",
+      "checks": [
+        {
+          "answer": "A",
+          "score": 0,
+          "needs_review": true
+        }
+      ]
+    },
+    {
+      "id": "c2",
+      "group": "keys",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [
+          "5",
+          "10",
+          "15",
+          "20"
+        ],
+        "kind": "choice",
+        "question_kind": "single_choice",
+        "stem": "小车2秒匀速行驶10米，速率是几米每秒？",
+        "key": "A"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "A",
+          "score": 6,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "K-bad-unit",
+      "group": "keys",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "m/s",
+        "choices": [],
+        "kind": "number",
+        "stem": "小车2秒匀速行驶10米，求速率。",
+        "key": "5 kg"
+      },
+      "validity": "invalid",
+      "checks": [
+        {
+          "answer": "5 m/s",
+          "score": 0,
+          "needs_review": true
+        }
+      ]
+    },
+    {
+      "id": "K-range",
+      "group": "keys",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [
+          "5",
+          "10",
+          "15"
+        ],
+        "kind": "choice",
+        "question_kind": "single_choice",
+        "stem": "小车2秒匀速行驶10米，速率是几米每秒？",
+        "key": "D"
+      },
+      "validity": "invalid",
+      "checks": [
+        {
+          "answer": "A",
+          "score": 0,
+          "needs_review": true
+        }
+      ]
+    },
+    {
+      "id": "K-repeat",
+      "group": "keys",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [
+          "5",
+          "10",
+          "15",
+          "20"
+        ],
+        "kind": "choice",
+        "question_kind": "single_choice",
+        "stem": "小车2秒匀速行驶10米，速率是几米每秒？",
+        "key": "AA"
+      },
+      "validity": "invalid",
+      "checks": [
+        {
+          "answer": "A",
+          "score": 0,
+          "needs_review": true
+        }
+      ]
+    },
+    {
+      "id": "K-empty-option",
+      "group": "keys",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [
+          "5",
+          "",
+          "15",
+          "20"
+        ],
+        "kind": "choice",
+        "question_kind": "single_choice",
+        "stem": "小车2秒匀速行驶10米，速率是几米每秒？",
+        "key": "A"
+      },
+      "validity": "invalid",
+      "checks": [
+        {
+          "answer": "A",
+          "score": 0,
+          "needs_review": true
+        }
+      ]
+    },
+    {
+      "id": "K-duplicate-option",
+      "group": "keys",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [
+          "5",
+          " 5 ",
+          "15",
+          "20"
+        ],
+        "kind": "choice",
+        "question_kind": "single_choice",
+        "stem": "小车2秒匀速行驶10米，速率是几米每秒？",
+        "key": "A"
+      },
+      "validity": "invalid",
+      "checks": [
+        {
+          "answer": "A",
+          "score": 0,
+          "needs_review": true
+        }
+      ]
+    },
+    {
+      "id": "K-multi-lone",
+      "group": "keys",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [
+          "5",
+          "10",
+          "15",
+          "20"
+        ],
+        "kind": "choice",
+        "question_kind": "multi_choice",
+        "stem": "小车2秒匀速行驶10米，速率是几米每秒？",
+        "key": "A"
+      },
+      "validity": "invalid",
+      "checks": [
+        {
+          "answer": "A",
+          "score": 0,
+          "needs_review": true
+        }
+      ]
+    },
+    {
+      "id": "K-multi",
+      "group": "keys",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [
+          "5",
+          "10",
+          "15",
+          "20"
+        ],
+        "kind": "choice",
+        "question_kind": "multi_choice",
+        "stem": "下列数据中，哪些小于 11？",
+        "key": "AB"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "BA",
+          "score": 6,
+          "needs_review": false
+        },
+        {
+          "answer": "A",
+          "score": 3,
+          "needs_review": false
+        },
+        {
+          "answer": "AC",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "chem0",
+      "group": "chemistry",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [],
+        "kind": "reaction",
+        "key": "2H2O2=MnO2=2H2O+O2",
+        "stem": "写出过氧化氢在二氧化锰催化下的分解方程式，注明催化剂。默认按最简比作答。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "4H2O2=MnO2=2O2+4H2O",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "chem1",
+      "group": "chemistry",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [],
+        "kind": "reaction",
+        "key": "2H2O2=MnO2=2H2O+O2",
+        "stem": "写出过氧化氢在二氧化锰催化下的分解方程式，注明催化剂。允许整体倍数。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "4H2O2=MnO2=2O2+4H2O",
+          "score": 6,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "chem2",
+      "group": "chemistry",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [],
+        "kind": "reaction",
+        "key": "2H2O2=MnO2=2H2O+O2",
+        "stem": "写出过氧化氢在二氧化锰催化下的分解方程式，注明催化剂。不允许整体倍数。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "4H2O2=MnO2=2O2+4H2O",
+          "score": 0,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "chem3",
+      "group": "chemistry",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [],
+        "kind": "reaction",
+        "key": "2H2O2=MnO2=2H2O+O2",
+        "stem": "写出过氧化氢在二氧化锰催化下的分解方程式，注明催化剂。",
+        "allow_coefficient_multiples": true
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "4H2O2=MnO2=2O2+4H2O",
+          "score": 6,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "chem4",
+      "group": "chemistry",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [],
+        "kind": "reaction",
+        "key": "2H2O2=MnO2=2H2O+O2",
+        "stem": "写出过氧化氢在二氧化锰催化下的分解方程式，注明催化剂。不允许整体倍数。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "2H2O2=MnO2=2H2O+O2",
+          "score": 6,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "compound0",
+      "group": "chemistry",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [],
+        "kind": "multi_blank",
+        "question_kind": "experiment",
+        "stem": "以下试题分两问。",
+        "sub_questions": [
+          {
+            "label": "(1)",
+            "kind": "reaction",
+            "points": 4,
+            "prompt": "写出过氧化氢在二氧化锰催化下的分解方程式，注明催化剂。",
+            "answer": "2H2O2=MnO2=2H2O+O2",
+            "allow_coefficient_multiples": true
+          },
+          {
+            "label": "(2)",
+            "kind": "number",
+            "points": 2,
+            "prompt": "氧气分子中氧原子数为____。",
+            "answer": "2"
+          }
+        ]
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "4H2O2=MnO2=2O2+4H2O||2",
+          "score": 6,
+          "needs_review": false,
+          "marks": [
+            "hit",
+            "hit"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "compound1",
+      "group": "chemistry",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [],
+        "kind": "multi_blank",
+        "question_kind": "experiment",
+        "stem": "本题化学方程式允许整体倍数。",
+        "sub_questions": [
+          {
+            "label": "(1)",
+            "kind": "reaction",
+            "points": 4,
+            "prompt": "写出过氧化氢在二氧化锰催化下的分解方程式，注明催化剂。",
+            "answer": "2H2O2=MnO2=2H2O+O2"
+          },
+          {
+            "label": "(2)",
+            "kind": "number",
+            "points": 2,
+            "prompt": "氧气分子中氧原子数为____。",
+            "answer": "2"
+          }
+        ]
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "4H2O2=MnO2=2O2+4H2O||2",
+          "score": 6,
+          "needs_review": false,
+          "marks": [
+            "hit",
+            "hit"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "compound2",
+      "group": "chemistry",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [],
+        "kind": "multi_blank",
+        "question_kind": "experiment",
+        "stem": "以下试题分两问。",
+        "sub_questions": [
+          {
+            "label": "(1)",
+            "kind": "reaction",
+            "points": 4,
+            "prompt": "写出过氧化氢在二氧化锰催化下的分解方程式，注明催化剂。允许整体倍数。",
+            "answer": "2H2O2=MnO2=2H2O+O2"
+          },
+          {
+            "label": "(2)",
+            "kind": "number",
+            "points": 2,
+            "prompt": "氧气分子中氧原子数为____。",
+            "answer": "2"
+          }
+        ]
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "4H2O2=MnO2=2O2+4H2O||2",
+          "score": 6,
+          "needs_review": false,
+          "marks": [
+            "hit",
+            "hit"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "H-limits",
+      "group": "chemistry",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [],
+        "kind": "reaction",
+        "key": "2H2O2=MnO2=2H2O+O2",
+        "stem": "写出过氧化氢在二氧化锰催化下的分解方程式，注明催化剂。允许整体倍数。"
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "4H2O2=NaCl=2O2+4H2O",
+          "score": 0,
+          "needs_review": false
+        },
+        {
+          "answer": "4H2O2=MnO2=3O2+4H2O",
+          "score": 0,
+          "needs_review": false
+        },
+        {
+          "answer": "4H2O2=2O2+4H2O",
+          "score": 0,
+          "needs_review": false
+        },
+        {
+          "answer": "2H2O2=二氧化锰=O2↑+2H2O",
+          "score": 6,
+          "needs_review": false
+        }
+      ]
+    },
+    {
+      "id": "H-override",
+      "group": "chemistry",
+      "subject": "chemistry",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [],
+        "kind": "multi_blank",
+        "question_kind": "experiment",
+        "stem": "本题化学方程式允许整体倍数。",
+        "sub_questions": [
+          {
+            "label": "(1)",
+            "kind": "reaction",
+            "points": 4,
+            "prompt": "写出过氧化氢在二氧化锰催化下的分解方程式，注明催化剂。本空必须为最简整数比。",
+            "answer": "2H2O2=MnO2=2H2O+O2"
+          },
+          {
+            "label": "(2)",
+            "kind": "number",
+            "points": 2,
+            "prompt": "氧气分子中氧原子数为____。",
+            "answer": "2"
+          }
+        ]
+      },
+      "validity": "valid",
+      "checks": [
+        {
+          "answer": "4H2O2=MnO2=2O2+4H2O||2",
+          "score": 2,
+          "needs_review": false,
+          "marks": [
+            "miss",
+            "hit"
+          ]
+        },
+        {
+          "answer": "2H2O2=MnO2=2H2O+O2||2",
+          "score": 6,
+          "needs_review": false,
+          "marks": [
+            "hit",
+            "hit"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "L-SP-01",
+      "group": "legacy",
+      "subject": "physics",
+      "item": {
+        "points": 8,
+        "unit": "",
+        "choices": [],
+        "code": "SP-01",
+        "family_id": "fam:SP-01:da2c53ae8281",
+        "stem": "某同学利用气垫导轨和两个光电门测量滑块做匀加速直线运动的加速度。滑块上遮光条宽度 $d=1.0\\text{ cm}$，滑块先后通过相距 $L=0.64\\text{ m}$ 的光电门 1 和光电门 2，遮光时间分别为 $t_1=0.025\\text{ s}$、$t_2=0.008\\text{ s}$。",
+        "key": "",
+        "solution": "极短时间内平均速度近似瞬时速度：$v_1=d/t_1=0.01/0.025=0.4\\text{ m/s}$，$v_2=d/t_2=0.01/0.008=1.2\\text{ m/s}$；由 $v_2^2-v_1^2=2aL$ 得 $a=\\dfrac{1.2^2-0.4^2}{2\\times0.64}=1.0\\text{ m/s}^2$；遮光条越窄，遮光时间越短，瞬时速度近似越准确。",
+        "sub_questions": [
+          {
+            "label": "(1)",
+            "prompt": "滑块通过光电门 1 时的瞬时速度近似值 $v_1=$ ____ $\\text{m/s}$。",
+            "points": 2,
+            "blank_count": 1,
+            "kind": "number",
+            "answer": "0.4",
+            "unit": "m/s",
+            "rubric": [
+              {
+                "name": "关键步骤与结论正确",
+                "points": 2
+              }
+            ]
+          },
+          {
+            "label": "(2)",
+            "prompt": "滑块通过光电门 2 时的瞬时速度近似值 $v_2=$ ____ $\\text{m/s}$。",
+            "points": 2,
+            "blank_count": 1,
+            "kind": "number",
+            "answer": "1.2",
+            "unit": "m/s",
+            "rubric": [
+              {
+                "name": "关键步骤与结论正确",
+                "points": 2
+              }
+            ]
+          },
+          {
+            "label": "(3)",
+            "prompt": "由速度-位移公式算得滑块运动的加速度大小 $a=$ ____ $\\text{m/s}^2$。",
+            "points": 2,
+            "blank_count": 1,
+            "kind": "number",
+            "answer": "1.0",
+            "unit": "m/s^2",
+            "rubric": [
+              {
+                "name": "关键步骤与结论正确",
+                "points": 2
+              }
+            ]
+          },
+          {
+            "label": "(4)",
+            "prompt": "为减小用平均速度代替瞬时速度带来的系统误差，应选用宽度更____的遮光条（填“窄”或“宽”）。",
+            "points": 2,
+            "blank_count": 1,
+            "kind": "text",
+            "answer": "窄",
+            "unit": "",
+            "rubric": [
+              {
+                "name": "关键步骤与结论正确",
+                "points": 2
+              }
+            ]
+          }
+        ],
+        "kind": "multi_blank",
+        "question_kind": "experiment"
+      },
+      "validity": "legacy",
+      "checks": [
+        {
+          "answer": "0.4||1.25||1.0957||窄",
+          "score": 0,
+          "needs_review": true
+        }
+      ]
+    },
+    {
+      "id": "L-SP-10",
+      "group": "legacy",
+      "subject": "physics",
+      "item": {
+        "points": 6,
+        "unit": "",
+        "choices": [
+          "当 $R=0$ 时，电源的输出功率达到最大值 $9\\text{ W}$",
+          "当 $R=2\\ \\Omega$ 时，滑动变阻器 $R$ 消耗的电功率达到最大值 $4\\text{ W}$",
+          "随着 $R$ 增大，滑动变阻器两端电压增大，平行板电容器处于充电状态",
+          "随着 $R$ 增大，电源的供电效率 $\\eta$ 逐渐减小"
+        ],
+        "code": "SP-10",
+        "family_id": "fam:SP-10:8c8e527e8c23",
+        "stem": "在闭合直流电路中，电源电动势 $E=6\\text{ V}$、内阻 $r=1\\ \\Omega$，定值电阻 $R_0=1\\ \\Omega$ 与滑动变阻器 $R$ 串联接入电路，一平行板电容器并联在滑动变阻器 $R$ 两端。当滑动变阻器阻值 $R$ 从 $0$ 逐渐增大时，下列说法正确的有（　　）",
+        "key": "ABC",
+        "solution": "外电阻 $R_外=R_0+R\\ge r$，故当 $R=0$（即 $R_外=r$）时电源输出功率最大 $P_m=\\dfrac{E^2}{4r}=9\\text{ W}$，A 对；将 $R_0$ 视为等效内阻 $r'=R_0+r=2\\ \\Omega$，当 $R=r'=2\\ \\Omega$ 时 $R$ 功率最大 $P_{Rm}=\\dfrac{E^2}{4r'}=4\\text{ W}$，B 对；$R$ 增大则总电流减小，$U_R=E-I(r+R_0)$ 增大，电容器充电，C 对；电源效率 $\\eta=\\dfrac{R_外}{R_外+r}$ 随 $R$ 增大而增大，D 错。",
+        "kind": "choice",
+        "question_kind": "multi_choice"
+      },
+      "validity": "legacy",
+      "checks": [
+        {
+          "answer": "AC",
+          "score": 0,
+          "needs_review": true
+        }
+      ]
+    }
+  ]
+}

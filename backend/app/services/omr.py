@@ -482,8 +482,6 @@ def pdf(paper, sid, kind, layout="a4_single", spacing="writing"):
             lines.append({"multi_blank_labels": labels})
         elif not item.get("choices"):
             lines.append({"fill_blank": True})
-        if item.get("source_note") and item.get("external_id"):
-            lines.append({"text": item["source_note"], "muted": True})
         lines.append({"spacer": True})
 
     return compile_exam_typst_pdf(

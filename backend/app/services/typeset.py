@@ -1615,8 +1615,13 @@ def build_word_docx(
             p_fb = document.add_paragraph("答：________________________________________")
             p_fb.paragraph_format.space_after = Pt(4 if compact else 10)
 
-        if item.get("source_note") and item.get("external_id"):
-            append_math_paragraph(document, item["source_note"], muted=True)
+        # Never print raw URLs below questions on study papers; keep only a clean compact ID for manually inserted items.
+        if (
+            item.get("external_id")
+            and not str(item.get("provider") or "").startswith("open-bank:")
+            and item.get("source_note")
+        ):
+            append_math_paragraph(document, f"题源编号：{item['external_id']}", muted=True)
 
     buf = io.BytesIO()
     document.save(buf)

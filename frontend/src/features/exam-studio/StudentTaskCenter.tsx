@@ -243,6 +243,7 @@ export function StudentTaskCenter(
                     item={item}
                     i={i}
                     value={r?.student_answer_summary || answers[i]}
+                    displayParts={r?.display_parts}
                     disabled={!canAnswer}
                     change={(value) => fill(answers.map((a, j) => (i === j ? value : a)))}
                   />
@@ -412,15 +413,72 @@ export function StudentTaskCenter(
                   )}
                   {r && <Evidence q={r} id={result!.id} />}
                   {r ? (
-                    <p className={r.is_correct ? 'text-emerald-700' : 'text-indigo-800'}>
-                      {r.rubric?.some((s) => s.status === 'pending')
-                        ? '待阅卷'
+                    (() => {
+                      const fbState = r.feedback_state || (r.rubric?.some((s) => s.status === 'pending') ? 'pending_review' : 'confirmed')
+                      const isPendingKey = fbState === 'pending_key_review'
+                      const isPending = isPendingKey || fbState === 'pending_review'
+                      const isAppealed = fbState === 'appealed'
+                      const isCorrected = fbState === 'corrected'
+                      const statusLabel = isPendingKey
+                        ? '参考答案核对中'
+                        : isPending
+                          ? '待老师复核'
+                          : isAppealed
+                            ? '申诉复核中'
+                            : isCorrected
+                              ? r.is_correct
+                                ? '教师已更正 · 正确'
+                                : '教师已更正'
+                              : r.is_correct
+                                ? '正确'
+                                : '再想一想'
+                      const toneCls = isPending || isAppealed
+                        ? 'text-sky-800'
                         : r.is_correct
-                          ? '正确'
-                          : '再想一想'}{' '}
-                      · 作答 {r.student_answer_summary || (result?.raw_images.length ? '见原卷' : '未作答')}　
-                      <MathText text={r.ai_analysis || ''} />
-                    </p>
+                          ? 'text-emerald-700'
+                          : 'text-indigo-800'
+                      const analysisText =
+                        r.display_analysis !== undefined && r.display_analysis !== null
+                          ? r.display_analysis
+                          : isPending
+                            ? ''
+                            : r.ai_analysis || ''
+                      return (
+                        <div className={`space-y-1 text-sm break-words ${toneCls}`}>
+                          <p>
+                            <span className="font-semibold">{statusLabel}</span>
+                            {!isPending && (
+                              <span className="ml-1.5 text-xs tabular-nums">
+                                ({r.obtained_score}/{r.max_score} 分)
+                              </span>
+                            )}
+                            {(!r.display_parts || r.display_parts.length === 0) && (
+                              <>
+                                {' · 作答 '}
+                                <MathText
+                                  text={r.student_answer_summary || (result?.raw_images.length ? '见原卷' : '未作答')}
+                                />
+                              </>
+                            )}
+                          </p>
+                          {r.display_parts && r.display_parts.length > 0 && (
+                            <div className="text-xs text-slate-700 space-y-0.5 pl-2 border-l-2 border-slate-200">
+                              {r.display_parts.map((pt) => (
+                                <div key={pt.index} className="break-words">
+                                  <span className="font-semibold">{pt.label}：</span>
+                                  <MathText text={pt.student_answer || '未作答'} />
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          {analysisText && (
+                            <div className="text-xs text-slate-700 leading-relaxed">
+                              <MathText text={analysisText} />
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })()
                   ) : (
                     teacher && (
                       <div className="space-y-1">

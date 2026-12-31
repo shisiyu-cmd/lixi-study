@@ -9,6 +9,7 @@ from app.models.entities import Exam, ExamSubmission, QuestionKnowledgeLink, Que
 from app.services.diagnosis.cognitive import bayesian_effective_mastery, bkt_mastery_probability
 from app.services.diagnosis.mastery import _calculate_snapshots, confirmed_submission_clause
 from app.services.diagnosis.transfer import evaluate_transfer_evidence, is_observing
+from app.services.grading_evidence import collect_question_assessments
 
 
 def practice_points(db: Session, student: Student, subject: str) -> list[dict]:
@@ -21,6 +22,7 @@ def practice_points(db: Session, student: Student, subject: str) -> list[dict]:
             .selectinload(QuestionRecord.knowledge_links)
             .joinedload(QuestionKnowledgeLink.knowledge_node),
             selectinload(ExamSubmission.questions).selectinload(QuestionRecord.appeals),
+            selectinload(ExamSubmission.questions).joinedload(QuestionRecord.evidence),
         )
         .filter(
             ExamSubmission.tenant_id == student.tenant_id,
@@ -34,12 +36,15 @@ def practice_points(db: Session, student: Student, subject: str) -> list[dict]:
         .all()
     )
     today = date.today()
-    transfer_map = evaluate_transfer_evidence(db, student, subject, submissions=submissions, today=today)
+    excluded_qids, _ = collect_question_assessments(db, submissions)
+    transfer_map = evaluate_transfer_evidence(
+        db, student, subject, submissions=submissions, today=today, excluded_qids=excluded_qids
+    )
     node_obs: dict[int, list[tuple[bool, float, bool, int, int]]] = defaultdict(list)
     for sub in submissions:
         days_ago = max(0, (today - sub.exam.exam_date).days)
         for q in sub.questions:
-            if q.max_score <= 0 or any(not a.resolved for a in (q.appeals or [])):
+            if q.max_score <= 0 or q.id in excluded_qids or any(not a.resolved for a in (q.appeals or [])):
                 continue
             ratio = max(0.0, min(1.0, q.obtained_score / q.max_score))
             is_ch = q.question_type == "choice"
@@ -49,7 +54,7 @@ def practice_points(db: Session, student: Student, subject: str) -> list[dict]:
                     node_obs[nd.id].append((bool(q.is_correct), ratio, is_ch, sub.id, days_ago))
 
     points = []
-    for snap in _calculate_snapshots(student, subject, submissions, {}):
+    for snap in _calculate_snapshots(student, subject, submissions, {}, excluded_qids=excluded_qids):
         node = snap.knowledge_node
         ev = transfer_map.get(node.id) or {}
         is_retest_due = bool(ev.get("retest_due", False))

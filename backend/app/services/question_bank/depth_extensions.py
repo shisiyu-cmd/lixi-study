@@ -8,8 +8,17 @@ from __future__ import annotations
 
 import math
 import random
+from fractions import Fraction
 
 from .common import mb, mc, mp, sq
+
+
+def _fmt_frac(val: Fraction) -> str:
+    """Format an exact Fraction as a clean integer or finite decimal string without floor truncation."""
+    if val.denominator == 1:
+        return str(val.numerator)
+    s = f"{float(val):.6f}".rstrip("0").rstrip(".")
+    return s
 
 
 # ============================================================================
@@ -72,8 +81,10 @@ def _sp08_mc_3(rng: random.Random):
 
 def _sp10_mc_3(rng: random.Random):
     E, r = rng.choice([(6, 1), (12, 2), (18, 3)])
-    p_out_max = E * E // (4 * r)
-    p_r_max = E * E // (8 * r)
+    p_out_frac = Fraction(E * E, 4 * r)
+    p_r_frac = Fraction(E * E, 8 * r)
+    p_out_max = _fmt_frac(p_out_frac)
+    p_r_max = _fmt_frac(p_r_frac)
     return mc(
         f"在闭合直流电路中，电源电动势 $E={E}\\text{{ V}}$、内阻 $r={r}\\ \\Omega$，定值电阻 $R_0={r}\\ \\Omega$ 与滑动变阻器 $R$ 串联接入电路，一平行板电容器并联在滑动变阻器 $R$ 两端。当滑动变阻器阻值 $R$ 从 $0$ 逐渐增大时，下列说法正确的有（　　）",
         [
@@ -253,21 +264,36 @@ def _sc01_lab_3(rng: random.Random):
 
 
 def _sp01_lab_3(rng: random.Random):
-    d_cm = rng.choice([1.0, 2.0])
-    d_m = d_cm / 100.0
-    v1, v2, L_m = rng.choice([(0.5, 1.5, 0.5), (1.0, 2.0, 0.75), (0.4, 1.2, 0.64)])
-    t1 = round(d_m / v1, 3)
-    t2 = round(d_m / v2, 3)
-    a = round((v2 * v2 - v1 * v1) / (2 * L_m), 2)
+    # Fix exact printed readings first, then compute v1, v2, a directly from those exact readings
+    # so every displayed datum yields finite exact decimals with zero rounding drift.
+    d_cm_str, L_m_str, t1_str, t2_str = rng.choice([
+        ("1.0", "0.75", "0.020", "0.005"),
+        ("1.0", "0.42", "0.025", "0.010"),
+        ("1.0", "0.75", "0.010", "0.005"),
+        ("2.0", "0.75", "0.040", "0.010"),
+        ("2.0", "0.42", "0.050", "0.020"),
+        ("2.0", "0.75", "0.020", "0.010"),
+    ])
+    d_m = Fraction(d_cm_str) / 100
+    L_m = Fraction(L_m_str)
+    t1 = Fraction(t1_str)
+    t2 = Fraction(t2_str)
+    v1_f = d_m / t1
+    v2_f = d_m / t2
+    a_f = (v2_f * v2_f - v1_f * v1_f) / (2 * L_m)
+    v1_s = _fmt_frac(v1_f)
+    v2_s = _fmt_frac(v2_f)
+    a_s = _fmt_frac(a_f)
+    d_m_s = _fmt_frac(d_m)
     return mb(
-        f"某同学利用气垫导轨和两个光电门测量滑块做匀加速直线运动的加速度。滑块上遮光条宽度 $d={d_cm}\\text{{ cm}}$，滑块先后通过相距 $L={L_m}\\text{{ m}}$ 的光电门 1 和光电门 2，遮光时间分别为 $t_1={t1}\\text{{ s}}$、$t_2={t2}\\text{{ s}}$。",
+        f"某同学利用气垫导轨和两个光电门测量滑块做匀加速直线运动的加速度。滑块上遮光条宽度 $d={d_cm_str}\\text{{ cm}}$，滑块先后通过相距 $L={L_m_str}\\text{{ m}}$ 的光电门 1 和光电门 2，遮光时间分别为 $t_1={t1_str}\\text{{ s}}$、$t_2={t2_str}\\text{{ s}}$。",
         [
-            sq("滑块通过光电门 1 时的瞬时速度近似值 $v_1=$ ____ $\\text{m/s}$。", str(v1), 2, "number", unit="m/s"),
-            sq("滑块通过光电门 2 时的瞬时速度近似值 $v_2=$ ____ $\\text{m/s}$。", str(v2), 2, "number", unit="m/s"),
-            sq("由速度-位移公式算得滑块运动的加速度大小 $a=$ ____ $\\text{m/s}^2$。", str(a), 2, "number", unit="m/s^2"),
+            sq("滑块通过光电门 1 时的瞬时速度近似值 $v_1=$ ____ $\\text{m/s}$（结果保留 1 位小数）。", v1_s, 2, "number", unit="m/s"),
+            sq("滑块通过光电门 2 时的瞬时速度近似值 $v_2=$ ____ $\\text{m/s}$（结果保留 1 位小数）。", v2_s, 2, "number", unit="m/s"),
+            sq("由速度-位移公式算得滑块运动的加速度大小 $a=$ ____ $\\text{m/s}^2$（结果保留 1 位小数）。", a_s, 2, "number", unit="m/s^2"),
             sq("为减小用平均速度代替瞬时速度带来的系统误差，应选用宽度更____的遮光条（填“窄”或“宽”）。", "窄", 2, "text"),
         ],
-        f"极短时间内平均速度近似瞬时速度：$v_1=d/t_1={d_m}/{t1}={v1}\\text{{ m/s}}$，$v_2=d/t_2={d_m}/{t2}={v2}\\text{{ m/s}}$；由 $v_2^2-v_1^2=2aL$ 得 $a=\\dfrac{{{v2}^2-{v1}^2}}{{2\\times{L_m}}}={a}\\text{{ m/s}}^2$；遮光条越窄，遮光时间越短，瞬时速度近似越准确。",
+        f"极短时间内平均速度近似瞬时速度：$v_1=d/t_1={d_m_s}/{t1_str}={v1_s}\\text{{ m/s}}$，$v_2=d/t_2={d_m_s}/{t2_str}={v2_s}\\text{{ m/s}}$；由 $v_2^2-v_1^2=2aL$ 得 $a=\\dfrac{{{v2_s}^2-{v1_s}^2}}{{2\\times{L_m_str}}}={a_s}\\text{{ m/s}}^2$；遮光条越窄，遮光时间越短，瞬时速度近似越准确。",
         tags=["科学探究", "光电门测加速度"],
     )
 
@@ -496,17 +522,17 @@ def _sm13_essay_2(rng: random.Random):
         ),
         sq(
             "求直线 $B_1C$ 与平面 $A_1CD$ 所成角的正弦值。",
-            "sin φ = 0（即 B1C // 平面 A1CD，因 B1C·n = 0 且 B1C 不在平面内）",
+            "sin φ = √6 / 3",
             4,
             "text",
             rubric=[
-                (f"写出向量 CB1 = (0, {a}, {a})", 1),
-                ("计算 CB1 · n = 0 并验证 B1 不在平面 A1CD 内", 2),
-                ("得出线面角正弦值为 0（平行）", 1),
+                (f"写出向量 CB1 = (0, {a}, {a}) 并算得 |CB1| = {a}√2", 1),
+                (f"计算 CB1 · n = 0 - {a} - {a} = -{2 * a}", 2),
+                ("代入线面角公式 sin φ = |CB1·n| / (|CB1|·|n|) = √6/3", 1),
             ],
         ),
     ]
-    sol = f"（1）$AC=BC$ 且 $D$ 为 $AB$ 中点得 $CD\\perp AB$；直棱柱中 $AA_1\\perp$ 底面得 $CD\\perp AA_1$，故 $CD\\perp$ 平面 $ABB_1A_1$。（2）以 $C$ 为原点建系：$D({a // 2},{a // 2},0),A_1({a},0,{a})$，平面 $A_1CD$ 法向量 $\\vec{{n}}=(1,-1,-1)$，底面法向量 $\\vec{{m}}=(0,0,1)$，锐二面角余弦值 $\\dfrac{{1}}{{\\sqrt{{3}}}}=\\dfrac{{\\sqrt{{3}}}}{{3}}$。（3）$\\overrightarrow{{CB_1}}=(0,{a},{a})$，因 $\\overrightarrow{{CB_1}}\\cdot\\vec{{n}}=-{a}+{a}=0$ 且 $B_1\\notin$ 平面 $A_1CD$，故 $B_1C\\parallel$ 平面 $A_1CD$，线面角正弦值为 $0$。"
+    sol = f"（1）$AC=BC$ 且 $D$ 为 $AB$ 中点得 $CD\\perp AB$；直棱柱中 $AA_1\\perp$ 底面得 $CD\\perp AA_1$，故 $CD\\perp$ 平面 $ABB_1A_1$。（2）以 $C$ 为原点建系：$D({a // 2},{a // 2},0),A_1({a},0,{a})$，平面 $A_1CD$ 法向量 $\\vec{{n}}=(1,-1,-1)$，底面法向量 $\\vec{{m}}=(0,0,1)$，锐二面角余弦值 $\\dfrac{{1}}{{\\sqrt{{3}}}}=\\dfrac{{\\sqrt{{3}}}}{{3}}$。（3）$\\overrightarrow{{CB_1}}=(0,{a},{a})$，$|\\overrightarrow{{CB_1}}|={a}\\sqrt{{2}}$，$|\\vec{{n}}|=\\sqrt{{3}}$，点积 $\\overrightarrow{{CB_1}}\\cdot\\vec{{n}}=-{2 * a}$，故线面角正弦值 $\\sin\\varphi=\\dfrac{{|\\overrightarrow{{CB_1}}\\cdot\\vec{{n}}|}}{{|\\overrightarrow{{CB_1}}|\\cdot|\\vec{{n}}|}}=\\dfrac{{{2 * a}}}{{{a}\\sqrt{{6}}}}=\\dfrac{{\\sqrt{{6}}}}{{3}}$。"
     return mp(stem, subs, sol, tags=["直观想象", "空间向量"])
 
 
@@ -742,9 +768,12 @@ def _sp03_essay_2(rng: random.Random):
 def _sp04_essay_2(rng: random.Random):
     v0 = rng.choice([10, 15, 20])
     # 45° incline: tan 45° = 1 => y/x = (gt)/(2v0) = 1 => t = 2v0/g; x = 2v0^2/g; L = sqrt(2)*x
-    t_land = 2 * v0 // 10
-    x_land = v0 * t_land
-    t_far = v0 // 10
+    t_land_f = Fraction(2 * v0, 10)
+    x_land_f = Fraction(v0) * t_land_f
+    t_far_f = Fraction(v0, 10)
+    t_land = _fmt_frac(t_land_f)
+    x_land = _fmt_frac(x_land_f)
+    t_far = _fmt_frac(t_far_f)
     stem = f"从倾角 $\\theta=45^\\circ$ 的足够长斜面顶端 $O$ 点，以水平初速度 $v_0={v0}\\text{{ m/s}}$ 抛出一个小球（忽略空气阻力，$g=10\\text{{ m/s}}^2$）。"
     subs = [
         sq(

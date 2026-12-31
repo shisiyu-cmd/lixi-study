@@ -20,8 +20,8 @@ SRC = Path(__file__).resolve().parent
 ROOT = SRC.parent
 OUT = ROOT / "output" / "desktop"
 PRODUCT_NAME = "理析学情"
-PRODUCT_VERSION = "1.2.4"
-SCHEMA_VERSION = 8
+PRODUCT_VERSION = "1.2.5"
+SCHEMA_VERSION = 9
 VERSION = "1.0.4402.50"
 SHA256 = "ce932a5fc2e49a050839434eec3d31f8ff0b7cb8e2ffcc79cb541b256f4b1f2b"
 CSC = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
@@ -245,10 +245,11 @@ def backend(folder):
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dest)
     shutil.copyfile(SRC / "server.py", folder / "server.py")
-    backup_script = ROOT / "backend/scripts/backup_db.py"
-    if backup_script.is_file():
-        (folder / "scripts").mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(backup_script, folder / "scripts/backup_db.py")
+    for script_name in ("backup_db.py", "audit_grading_evidence.py"):
+        src_script = ROOT / "backend/scripts" / script_name
+        if src_script.is_file():
+            (folder / "scripts").mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src_script, folder / "scripts" / script_name)
     if len(list((folder / "app/seeds/open_bank").glob("*.jsonl.gz"))) < 11:
         raise FileNotFoundError(
             "Incomplete local question packs. See backend/app/seeds/open_bank/SOURCES.md"

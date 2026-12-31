@@ -5,7 +5,6 @@ import {
   BookOpen,
   Menu,
   ClipboardList,
-  Cpu,
   CupSoda,
   FilePenLine,
   FileScan,
@@ -16,12 +15,12 @@ import {
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
+  Settings,
   Smartphone,
   Users,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AboutModal, type AboutModalTab, type BuildInfoData } from '../desktop/AboutModal'
-import { DesktopUpdaterCard } from '../desktop/DesktopUpdaterCard'
 import {
   clearExportHistory,
   closePresentationWindow,
@@ -37,7 +36,6 @@ import {
 } from '../desktop/bridge'
 import { CommandPalette } from '../desktop/CommandPalette'
 import { useDesktopKeybindings, type DesktopCommand } from '../desktop/commands'
-import { DataMaintenancePanel } from '../desktop/DataMaintenancePanel'
 import { ExportHistoryModal } from '../desktop/ExportHistoryModal'
 import { DesktopCloseGuardModal, useLeaveGuardSummary } from '../desktop/leaveGuard'
 import { PresentationModal } from '../desktop/PresentationModal'
@@ -47,13 +45,11 @@ import { StatusBar, type SaveIndicatorState } from '../desktop/StatusBar'
 import { TaskCenterModal, type DesktopTaskRecord } from '../desktop/TaskCenterModal'
 import { WorkspaceTabs } from '../desktop/WorkspaceTabs'
 import { buildTabKey, useWorkspaceStore, type WorkspaceTab } from '../desktop/workspaceStore'
-import { AISettingsView } from '../components/AISettingsView'
 import { GlobalAgentBar } from '../components/GlobalAgentBar'
+import { SettingsWorkbench, type SettingsSection } from '../features/settings/SettingsWorkbench'
 import { ErrorDistributionChart } from '../components/Charts'
 import { KnowledgeLibrary } from '../components/KnowledgeLibrary'
 import { ClassWeakPointWall } from '../components/KnowledgePointWall'
-import { SchoolAccess } from '../features/shared/SchoolAccess'
-import { SponsorMilkTeaCard } from '../components/SponsorMilkTeaModal'
 import { StudentDiagnosisView } from '../components/StudentDiagnosisView'
 import { StudentPanoramaModal } from '../components/StudentPanoramaModal'
 import { StudentsManager } from '../components/StudentsManager'
@@ -69,7 +65,6 @@ import {
   Skeleton,
   useToast,
 } from '../components/ui'
-import { AccountCenter } from '../features/account/AccountCenter'
 import { Matrix } from '../features/classroom/Matrix'
 import { RosterTools } from '../features/classroom/RosterTools'
 import { ExamStudioPage } from '../features/exam-studio/ExamStudioPage'
@@ -267,6 +262,11 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
     applyNavigate(next)
   }
   const [tab, setTab] = useState<NavTab>('dashboard')
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('account')
+  function openSettings(sec: SettingsSection) {
+    setSettingsSection(sec)
+    navigate('ai')
+  }
   const [subject, setSubject] = useState<SubjectType>(options.includes('physics') ? 'physics' : options[0])
   const [stageFilter, setStageFilter] = useState<StageType | ''>('')
   const [classroomFilter, setClassroomFilter] = useState<number | ''>('')
@@ -512,7 +512,12 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
       { id: 'nav.builder', label: '前往：试卷工坊', category: '视图', run: () => navigate('builder') },
       { id: 'nav.exams', label: '前往：拍卷与复核', category: '视图', run: () => navigate('exams') },
       { id: 'nav.kg', label: '前往：教材知识库', category: '视图', run: () => navigate('kg') },
-      { id: 'nav.ai', label: '前往：模型供应商与系统设置', category: '工具', run: () => navigate('ai') },
+      {
+        id: 'nav.ai',
+        label: '前往：AI 与 Agent 接入设置',
+        category: '工具',
+        run: () => openSettings('ai'),
+      },
       {
         id: 'tab.next',
         label: '切换到下一个工作标签',
@@ -598,13 +603,13 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
         id: 'system.maintenance',
         label: '打开本机数据中心与完整备份',
         category: '文件',
-        run: () => navigate('ai'),
+        run: () => openSettings('system'),
       },
       {
         id: 'system.diagnostics',
         label: '打开系统诊断与运行状态',
         category: '工具',
-        run: () => navigate('ai'),
+        run: () => openSettings('diagnostics'),
       },
       {
         id: 'sidebar.toggle',
@@ -741,7 +746,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
         items: [
           { id: 'kg', label: '教材知识库', icon: GitBranch },
           { id: 'students', label: '学生与班级', icon: Users },
-          { id: 'ai', label: '账号与设置', icon: Cpu },
+          { id: 'ai', label: '账号与设置', icon: Settings },
         ],
       },
     ]
@@ -782,7 +787,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
   }
 
   const isFullWorkbenchTab =
-    tab === 'papers' || tab === 'builder' || tab === 'exams' || tab === 'kg'
+    tab === 'papers' || tab === 'builder' || tab === 'exams' || tab === 'kg' || tab === 'ai'
 
   return (
     <div className="min-h-screen md:h-dvh md:overflow-hidden flex bg-[var(--bg-canvas)]">
@@ -1011,7 +1016,7 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <GlobalAgentBar onOpenSettings={() => navigate('ai')} />
+            <GlobalAgentBar onOpenSettings={() => openSettings('ai')} />
             {tab === 'papers' && (
               <Button variant="glass" size="sm" type="button" className="hidden md:inline-flex" onClick={() => navigate('papers')}>
                 出卷设置
@@ -1466,26 +1471,23 @@ export function TeacherApp({ user, onLogout, onSwitchToParentPreview }: Props) {
             />
           )}
           {tab === 'ai' && (
-            <>
-              <AccountCenter admin={admin} logout={handleLogoutSafe} />
-              <SchoolAccess />
-              <SponsorMilkTeaCard onOpen={() => setAboutState({ open: true, tab: 'sponsor' })} />
-              <Button variant="secondary" onClick={onSwitchToParentPreview}>
-                切换至家长端
-              </Button>
-              <DesktopUpdaterCard
-                canInstall={admin}
-                onUpdateFound={(upd) => setUpdateAvailableVersion(upd.ok && upd.has_update ? upd.latest_version : null)}
-              />
-              {admin && <AISettingsView />}
-              <DataMaintenancePanel admin={admin} />
-            </>
+            <SettingsWorkbench
+              section={settingsSection}
+              onSectionChange={setSettingsSection}
+              admin={admin}
+              user={user}
+              spaceName={space?.name || ''}
+              onLogout={handleLogoutSafe}
+              onSwitchToParentPreview={onSwitchToParentPreview}
+              onOpenSponsor={() => setAboutState({ open: true, tab: 'sponsor' })}
+              onUpdateFound={(upd) => setUpdateAvailableVersion(upd.ok && upd.has_update ? upd.latest_version : null)}
+            />
           )}
         </main>
 
         <StatusBar
           runtimeMode={buildInfo?.runtime_mode || (shell.connected ? 'desktop' : 'web')}
-          buildVersion={buildInfo?.product_version || '1.2.4'}
+          buildVersion={buildInfo?.product_version || '1.2.5'}
           updateAvailableVersion={updateAvailableVersion}
           saveState={computedSaveState}
           saveDetail={computedSaveDetail}

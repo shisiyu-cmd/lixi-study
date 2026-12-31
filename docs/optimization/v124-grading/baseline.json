@@ -1,0 +1,2070 @@
+{
+  "cases": 90,
+  "checks": 359,
+  "passed": 233,
+  "failed": 126,
+  "groups": {
+    "units": {
+      "checks": 220,
+      "failed": 88
+    },
+    "classroom": {
+      "checks": 20,
+      "failed": 8
+    },
+    "controls": {
+      "checks": 28,
+      "failed": 2
+    },
+    "direction": {
+      "checks": 33,
+      "failed": 6
+    },
+    "keys": {
+      "checks": 30,
+      "failed": 17
+    },
+    "chemistry": {
+      "checks": 24,
+      "failed": 3
+    },
+    "legacy": {
+      "checks": 4,
+      "failed": 2
+    }
+  },
+  "failures": [
+    {
+      "case": "U-JP-07-428",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "80%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JP-07-428",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "80 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JP-24-540",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "75%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JP-24-540",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "75 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JP-24-544",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "80%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JP-24-544",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "80 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JP-24-545",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "75%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JP-24-545",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "75 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SP-11-685",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "2.5×10^-4 T",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SP-11-685",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "0.00025 T",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SP-26-787",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "2×10^8 m/s",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SP-26-787",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "2e8 m/s",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-04-874",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "20%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-04-874",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "20 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-04-875",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "20.0%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-04-875",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "20.0 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-05-881",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "65.0%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-05-881",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "65.0 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-08-898",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "50.0%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-08-898",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "50.0 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-10-919",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "20%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-10-919",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "20 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-10-920",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "20%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-10-920",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "20 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-14-938",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "35.0%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-14-938",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "35.0 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-19-965",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "16.7%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-19-965",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "16.7 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-23-996",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "35.0%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-23-996",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "35.0 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-24-1006",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "80%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-24-1006",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "80 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-26-1016",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "3.5%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JC-26-1016",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "3.5 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SC-10-1059",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "80%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SC-10-1059",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "80 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SC-19-1100",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "0.2mol/(L·s)",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SC-19-1100",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "0.2 mol/(L·s)",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SC-30-1145",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "16.75%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SC-30-1145",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "16.75 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JB-01-1151",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "400倍",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JB-01-1151",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "400 倍",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JB-01-1156",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "400倍",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JB-01-1156",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "400 倍",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JB-04-1175",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "99%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JB-04-1175",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "99 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JB-06-1184",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "25%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JB-06-1184",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "25 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JB-06-1185",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "75%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JB-06-1185",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "75 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JB-08-1197",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "85%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JB-08-1197",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "85 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JB-09-1205",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "128条",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JB-09-1205",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "128 条",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JB-21-1275",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "23条",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JB-21-1275",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "23 条",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JB-22-1280",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "50%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-JB-22-1280",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "50 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-01-1311",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "99个",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-01-1311",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "99 个",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-01-1312",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "35%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-01-1312",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "35 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-04-1323",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "92条",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-04-1323",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "92 条",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-04-1324",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "32条",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-04-1324",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "32 条",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-07-1335",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "2个",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-07-1335",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "2 个",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-07-1336",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "200个",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-07-1336",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "200 个",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-08-1340",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "2个",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-08-1340",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "2 个",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-11-1351",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "500只",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-11-1351",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "500 只",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-11-1352",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "8.0%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-11-1352",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "8.0 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-12-1356",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "32个",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-12-1356",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "32 个",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-13-1362",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "14%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-13-1362",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "14 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-18-1382",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "35%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-18-1382",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "35 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-18-1383",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "16个",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-18-1383",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "16 个",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-28-1424",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "8.0%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-28-1424",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "8.0 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-29-1429",
+      "phase": "grade-2",
+      "group": "units",
+      "answer": "230个",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "U-SB-29-1429",
+      "phase": "grade-3",
+      "group": "units",
+      "answer": "230 个",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "S-JP-07",
+      "phase": "grade-2",
+      "group": "classroom",
+      "answer": "80%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "S-JP-07",
+      "phase": "grade-3",
+      "group": "classroom",
+      "answer": "80 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "S-JP-07",
+      "phase": "grade-4",
+      "group": "classroom",
+      "answer": "80％",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "S-JC-04",
+      "phase": "grade-2",
+      "group": "classroom",
+      "answer": "10%",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "S-JC-04",
+      "phase": "grade-3",
+      "group": "classroom",
+      "answer": "10 %",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "S-JC-04",
+      "phase": "grade-4",
+      "group": "classroom",
+      "answer": "10％",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "S-JB-01",
+      "phase": "grade-2",
+      "group": "classroom",
+      "answer": "400倍",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "S-JB-01",
+      "phase": "grade-3",
+      "group": "classroom",
+      "answer": "400 倍",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "C-mixed",
+      "phase": "grade-1",
+      "group": "controls",
+      "answer": "400倍||3个",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6,
+        "marks": [
+          "hit",
+          "hit"
+        ],
+        "sum": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0,
+        "marks": [
+          "miss",
+          "miss"
+        ],
+        "sum": 0.0
+      }
+    },
+    {
+      "case": "C-mixed",
+      "phase": "grade-3",
+      "group": "controls",
+      "answer": "400个||3个",
+      "expected": {
+        "correct": false,
+        "needs_review": false,
+        "score": 2,
+        "marks": [
+          "miss",
+          "hit"
+        ],
+        "sum": 2
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0,
+        "marks": [
+          "miss",
+          "miss"
+        ],
+        "sum": 0.0
+      }
+    },
+    {
+      "case": "d0",
+      "phase": "grade-1",
+      "group": "direction",
+      "answer": "5 m/s，方向向右上方",
+      "expected": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0
+      },
+      "actual": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6.0
+      }
+    },
+    {
+      "case": "d1",
+      "phase": "grade-1",
+      "group": "direction",
+      "answer": "5 m/s，方向向右偏上30°",
+      "expected": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0
+      },
+      "actual": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6.0
+      }
+    },
+    {
+      "case": "D-left",
+      "phase": "grade-2",
+      "group": "direction",
+      "answer": "5 m/s，方向向左下方",
+      "expected": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0
+      },
+      "actual": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6.0
+      }
+    },
+    {
+      "case": "D-left",
+      "phase": "grade-3",
+      "group": "direction",
+      "answer": "5 m/s，方向向左偏下30°",
+      "expected": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0
+      },
+      "actual": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6.0
+      }
+    },
+    {
+      "case": "D-up",
+      "phase": "grade-3",
+      "group": "direction",
+      "answer": "5 N，方向向上偏右30°",
+      "expected": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0
+      },
+      "actual": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6.0
+      }
+    },
+    {
+      "case": "D-down",
+      "phase": "grade-3",
+      "group": "direction",
+      "answer": "5 N，方向向下偏左30°",
+      "expected": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0
+      },
+      "actual": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6.0
+      }
+    },
+    {
+      "case": "n1",
+      "phase": "dispatch",
+      "group": "keys",
+      "expected": {
+        "http": 422,
+        "unsafe": true
+      },
+      "actual": {
+        "http": 200,
+        "unsafe": false
+      }
+    },
+    {
+      "case": "n1",
+      "phase": "grade-1",
+      "group": "keys",
+      "answer": "5 m/s",
+      "expected": {
+        "correct": false,
+        "needs_review": true,
+        "score": 0
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "n2",
+      "phase": "grade-1",
+      "group": "keys",
+      "answer": "5 m/s",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "c0",
+      "phase": "dispatch",
+      "group": "keys",
+      "expected": {
+        "http": 422,
+        "unsafe": true
+      },
+      "actual": {
+        "http": 200,
+        "unsafe": false
+      }
+    },
+    {
+      "case": "c0",
+      "phase": "grade-1",
+      "group": "keys",
+      "answer": "A",
+      "expected": {
+        "correct": false,
+        "needs_review": true,
+        "score": 0
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 3.0
+      }
+    },
+    {
+      "case": "c1",
+      "phase": "dispatch",
+      "group": "keys",
+      "expected": {
+        "http": 422,
+        "unsafe": true
+      },
+      "actual": {
+        "http": 200,
+        "unsafe": false
+      }
+    },
+    {
+      "case": "c1",
+      "phase": "grade-1",
+      "group": "keys",
+      "answer": "A",
+      "expected": {
+        "correct": false,
+        "needs_review": true,
+        "score": 0
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 3.0
+      }
+    },
+    {
+      "case": "K-bad-unit",
+      "phase": "dispatch",
+      "group": "keys",
+      "expected": {
+        "http": 422,
+        "unsafe": true
+      },
+      "actual": {
+        "http": 200,
+        "unsafe": false
+      }
+    },
+    {
+      "case": "K-bad-unit",
+      "phase": "grade-1",
+      "group": "keys",
+      "answer": "5 m/s",
+      "expected": {
+        "correct": false,
+        "needs_review": true,
+        "score": 0
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "K-range",
+      "phase": "dispatch",
+      "group": "keys",
+      "expected": {
+        "http": 422,
+        "unsafe": true
+      },
+      "actual": {
+        "http": 200,
+        "unsafe": false
+      }
+    },
+    {
+      "case": "K-range",
+      "phase": "grade-1",
+      "group": "keys",
+      "answer": "A",
+      "expected": {
+        "correct": false,
+        "needs_review": true,
+        "score": 0
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0.0
+      }
+    },
+    {
+      "case": "K-repeat",
+      "phase": "dispatch",
+      "group": "keys",
+      "expected": {
+        "http": 422,
+        "unsafe": true
+      },
+      "actual": {
+        "http": 200,
+        "unsafe": false
+      }
+    },
+    {
+      "case": "K-repeat",
+      "phase": "grade-1",
+      "group": "keys",
+      "answer": "A",
+      "expected": {
+        "correct": false,
+        "needs_review": true,
+        "score": 0
+      },
+      "actual": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6.0
+      }
+    },
+    {
+      "case": "K-empty-option",
+      "phase": "dispatch",
+      "group": "keys",
+      "expected": {
+        "http": 422,
+        "unsafe": true
+      },
+      "actual": {
+        "http": 200,
+        "unsafe": false
+      }
+    },
+    {
+      "case": "K-empty-option",
+      "phase": "grade-1",
+      "group": "keys",
+      "answer": "A",
+      "expected": {
+        "correct": false,
+        "needs_review": true,
+        "score": 0
+      },
+      "actual": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6.0
+      }
+    },
+    {
+      "case": "K-duplicate-option",
+      "phase": "dispatch",
+      "group": "keys",
+      "expected": {
+        "http": 422,
+        "unsafe": true
+      },
+      "actual": {
+        "http": 200,
+        "unsafe": false
+      }
+    },
+    {
+      "case": "K-duplicate-option",
+      "phase": "grade-1",
+      "group": "keys",
+      "answer": "A",
+      "expected": {
+        "correct": false,
+        "needs_review": true,
+        "score": 0
+      },
+      "actual": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6.0
+      }
+    },
+    {
+      "case": "chem2",
+      "phase": "grade-1",
+      "group": "chemistry",
+      "answer": "4H2O2=MnO2=2O2+4H2O",
+      "expected": {
+        "correct": false,
+        "needs_review": false,
+        "score": 0
+      },
+      "actual": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6.0
+      }
+    },
+    {
+      "case": "compound0",
+      "phase": "grade-1",
+      "group": "chemistry",
+      "answer": "4H2O2=MnO2=2O2+4H2O||2",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6,
+        "marks": [
+          "hit",
+          "hit"
+        ],
+        "sum": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 2.0,
+        "marks": [
+          "miss",
+          "hit"
+        ],
+        "sum": 2.0
+      }
+    },
+    {
+      "case": "compound1",
+      "phase": "grade-1",
+      "group": "chemistry",
+      "answer": "4H2O2=MnO2=2O2+4H2O||2",
+      "expected": {
+        "correct": true,
+        "needs_review": false,
+        "score": 6,
+        "marks": [
+          "hit",
+          "hit"
+        ],
+        "sum": 6
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 2.0,
+        "marks": [
+          "miss",
+          "hit"
+        ],
+        "sum": 2.0
+      }
+    },
+    {
+      "case": "L-SP-01",
+      "phase": "grade-1",
+      "group": "legacy",
+      "answer": "0.4||1.25||1.0957||窄",
+      "expected": {
+        "correct": false,
+        "needs_review": true,
+        "score": 0
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 4.0
+      }
+    },
+    {
+      "case": "L-SP-10",
+      "phase": "grade-1",
+      "group": "legacy",
+      "answer": "AC",
+      "expected": {
+        "correct": false,
+        "needs_review": true,
+        "score": 0
+      },
+      "actual": {
+        "correct": false,
+        "needs_review": false,
+        "score": 3.0
+      }
+    }
+  ]
+}

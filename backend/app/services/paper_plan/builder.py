@@ -27,7 +27,9 @@ def prepare_structure(b: Blueprint):
     slots: list[str] | None = None
     if bp:
         b.count = bp["count"]
-        b.target = bp["target_p"]
+        # Honor explicit teacher difficulty override instead of silently resetting to blueprint default target_p.
+        if "target" not in b.model_fields_set:
+            b.target = bp["target_p"]
         b.total = bp["total_score"]
         b.choice = bp["choice"]
         b.paper_format = bp.get("paper_format", "exam_mix")
@@ -222,6 +224,7 @@ def build_paper_plan(
             innovation_only=inn_only,
             stage=stage,
             subject=b.subject,
+            plan_seed=int(getattr(b, "plan_seed", 0) or 0),
         )
     selection = order_selection_by_slots(selection, slots=slots, section_specs=sec_specs)
 
@@ -340,6 +343,14 @@ def _section_specs_from_planned(norm_specs: list[dict]):
         "blank": "请把最简结果（必要时带标准物理/化学单位）填写在题中横线上。",
         "essay": "解答应写出必要的文字说明、方程式和重要演算步骤。",
     }
+    qk_notes = {
+        "multi_choice": "在每小题给出的四个选项中，有多项符合题目要求。全部选对的得满分，选对但不全的得部分分，有选错的得 0 分。",
+        "experiment": "请按实验原理、仪器读数与有效数字规范作答。",
+    }
+    qk_titles = {
+        "multi_choice": "多项选择题",
+        "experiment": "实验探究题",
+    }
     effective_slots = [s["slot_kind"] for s in norm_specs]
     has_named = any(bool(s.get("section")) for s in norm_specs)
     has_mixed = len(set(effective_slots)) > 1
@@ -351,8 +362,20 @@ def _section_specs_from_planned(norm_specs: list[dict]):
         sk = s["slot_kind"]
         pts = int(s["points"])
         qk = s["question_kind"]
-        title = (s.get("section") or "").strip() or section_titles.get(sk, "一、练习题")
-        note = (s.get("section_note") or "").strip() or section_notes.get(sk, "")
+        raw_title = (s.get("section") or "").strip()
+        raw_note = (s.get("section_note") or "").strip()
+        if raw_title:
+            title = raw_title
+        elif qk in qk_titles:
+            title = qk_titles[qk]
+        else:
+            title = section_titles.get(sk, "一、练习题")
+        if raw_note:
+            note = raw_note
+        elif qk in qk_notes:
+            note = qk_notes[qk]
+        else:
+            note = section_notes.get(sk, "")
         if specs and specs[-1]["slot"] == sk and specs[-1]["title"] == title:
             specs[-1]["count"] += 1
             specs[-1]["points"].append(pts)

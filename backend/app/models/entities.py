@@ -222,6 +222,7 @@ class QuestionRecord(Base):
     family_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
     slot_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     hint_used: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    grading_meta: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True, default=None)
 
     evidence: Mapped["Evidence"] = relationship(lazy="selectin")
     appeals: Mapped[list["Appeal"]] = relationship(lazy="selectin")

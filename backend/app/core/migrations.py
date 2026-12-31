@@ -22,6 +22,7 @@ _QUESTION_RECORD_MIGRATIONS = {
     "family_id": "TEXT",
     "slot_id": "TEXT",
     "hint_used": "INTEGER NOT NULL DEFAULT 0",
+    "grading_meta": "TEXT",
 }
 
 _TENANT_MIGRATIONS = {
@@ -34,6 +35,7 @@ _TENANT_MIGRATIONS = {
 
 _POSTGRES_DDL_OVERRIDES: dict[tuple[str, str], str] = {
     ("question_records", "hint_used"): "BOOLEAN NOT NULL DEFAULT FALSE",
+    ("question_records", "grading_meta"): "JSONB",
 }
 
 

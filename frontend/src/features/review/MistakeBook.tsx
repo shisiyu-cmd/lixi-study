@@ -34,9 +34,12 @@ type Mistake = QuestionRecord & {
   due: string | null
   ready: boolean
   step: number
-  retrievability?: number
-  stability_days?: number
-  forgetting_risk?: 'critical' | 'warning' | 'stable'
+  retrievability?: number | null
+  stability_days?: number | null
+  forgetting_risk?: 'critical' | 'warning' | 'stable' | null
+  assessment?: 'normal' | 'suspect' | 'resolved' | string
+  reason_code?: string | null
+  reason_detail?: string | null
 }
 export function MistakeBook({
   st,
@@ -110,9 +113,17 @@ export function MistakeBook({
               <div className="flex flex-wrap items-center gap-2.5 justify-between">
                 <h2>
                   {opened.exam_title} ·{' '}
-                  {opened.status === 'review_needed'
-                    ? '待复核'
-                    : opened.total_obtained + '/' + opened.total_max}
+                  {opened.status === 'review_needed' ||
+                  (opened.questions.length > 0 &&
+                    opened.questions.every(
+                      (q) => q.feedback_state === 'pending_key_review' || q.feedback_state === 'pending_review',
+                    ))
+                    ? '待核对'
+                    : opened.questions.some(
+                          (q) => q.feedback_state === 'pending_key_review' || q.feedback_state === 'pending_review',
+                        )
+                      ? '部分题目待核对'
+                      : opened.total_obtained + '/' + opened.total_max}
                 </h2>
                 <Button variant="ghost" size="sm" onClick={() => open(undefined)}>
                   返回原卷列表
@@ -121,41 +132,72 @@ export function MistakeBook({
               {opened.raw_images.map((_, i) => (
                 <PageImage id={opened.id} key={i} index={i} />
               ))}
-              {opened.questions.map((q) => (
-                <div key={q.id} className="space-y-2 border-t border-slate-100 pt-4">
-                  <b>
-                    第 {q.question_no} 题　
-                    {q.rubric?.some((r) => r.status === 'pending')
-                      ? '待阅卷'
-                      : q.obtained_score + ' / ' + q.max_score + ' 分'}
-                  </b>
-                  <p>
-                    <MathText text={q.stem_latex} />
-                  </p>
-                  <Evidence q={q} id={opened.id} />
-                  <p className="text-xs text-slate-500">
-                    作答　
-                    <MathText text={q.student_answer_summary} />
-                  </p>
-                  <p className="rounded-lg bg-slate-50 text-sm text-slate-700 p-3.5">{q.ai_analysis}</p>
-                  {role === 'student' &&
-                    (q.appeal ? (
-                      <Hint>已申请复核 · {q.appeal}</Hint>
-                    ) : (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        type="button"
-                        onClick={() => {
-                          setAppealTarget(q)
-                          setAppealReason('')
-                        }}
-                      >
-                        对本题得分有疑问
-                      </Button>
-                    ))}
-                </div>
-              ))}
+              {opened.questions.map((q) => {
+                const fbState =
+                  q.feedback_state || (q.rubric?.some((r) => r.status === 'pending') ? 'pending_review' : 'confirmed')
+                const isPendingKey = fbState === 'pending_key_review'
+                const isPending = isPendingKey || fbState === 'pending_review'
+                const displayText =
+                  q.display_analysis !== undefined && q.display_analysis !== null
+                    ? q.display_analysis
+                    : isPending
+                      ? ''
+                      : q.ai_analysis || ''
+                return (
+                  <div key={q.id} className="space-y-2 border-t border-slate-100 pt-4">
+                    <b>
+                      第 {q.question_no} 题　
+                      {isPendingKey
+                        ? '参考答案核对中'
+                        : isPending
+                          ? '待复核'
+                          : fbState === 'corrected'
+                            ? `教师已更正 · ${q.obtained_score} / ${q.max_score} 分`
+                            : q.obtained_score + ' / ' + q.max_score + ' 分'}
+                    </b>
+                    <p className="break-words">
+                      <MathText text={q.stem_latex} />
+                    </p>
+                    <Evidence q={q} id={opened.id} />
+                    <div className="text-xs text-slate-500">
+                      作答　
+                      {q.display_parts && q.display_parts.length > 0 ? (
+                        <div className="mt-1 space-y-0.5 pl-2 border-l-2 border-slate-200 text-slate-700">
+                          {q.display_parts.map((pt) => (
+                            <div key={pt.index} className="break-words">
+                              <span className="font-semibold">{pt.label}：</span>
+                              <MathText text={pt.student_answer || '未作答'} />
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <MathText text={q.student_answer_summary || '未作答'} />
+                      )}
+                    </div>
+                    {displayText && (
+                      <div className="rounded-lg bg-slate-50 text-sm text-slate-700 p-3.5 break-words">
+                        <MathText text={displayText} />
+                      </div>
+                    )}
+                    {role === 'student' &&
+                      (q.appeal ? (
+                        <Hint>已申请复核 · {q.appeal}</Hint>
+                      ) : (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          type="button"
+                          onClick={() => {
+                            setAppealTarget(q)
+                            setAppealReason('')
+                          }}
+                        >
+                          对本题得分有疑问
+                        </Button>
+                      ))}
+                  </div>
+                )
+              })}
             </>
           ) : (
             <>
@@ -184,22 +226,53 @@ export function MistakeBook({
         </Card>
       ) : (
         <Card>
-          <div className="flex flex-wrap items-center gap-2.5 justify-between">
-            <h2>今日复习 · {list.data?.filter((q) => q.ready).length || 0} 题</h2>
-            <Button variant="ghost" size="sm" onClick={() => only(!today)}>
-              {today ? '查看全部' : '只看今天'}
-            </Button>
-          </div>
+          {(() => {
+            const allRows = list.data || []
+            const suspectRows = role === 'teacher' ? allRows.filter((q) => q.assessment === 'suspect') : []
+            const normalRows = allRows.filter((q) => q.assessment !== 'suspect')
+            return (
+              <>
+                {suspectRows.length > 0 && (
+                  <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50/85 p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <strong className="text-sm text-amber-950">
+                        历史判分待核 · {suspectRows.length} 题（已隔离，不计入正式错题与薄弱点）
+                      </strong>
+                    </div>
+                    {suspectRows.map((sq) => (
+                      <div key={sq.id} className="rounded-lg bg-white/90 border border-amber-200 p-3 space-y-1.5 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-900">
+                            {sq.exam} · 第 {sq.question_no} 题
+                          </span>
+                          <Button variant="secondary" size="sm" onClick={() => read(sq.submission)}>
+                            查看原卷详情
+                          </Button>
+                        </div>
+                        {sq.reason_detail && <p className="text-amber-900">{sq.reason_detail}</p>}
+                        <div className="text-slate-700 break-words">
+                          <MathText text={sq.stem_latex} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center gap-2.5 justify-between">
+                  <h2>今日复习 · {normalRows.filter((q) => q.ready).length} 题</h2>
+                  <Button variant="ghost" size="sm" onClick={() => only(!today)}>
+                    {today ? '查看全部' : '只看今天'}
+                  </Button>
+                </div>
 
-          {!list.data && !list.error && <Skeleton />}
-          {list.data && !list.data.some((q) => !today || q.ready) && (
-            <EmptyState
-              title={today ? '今天的复习已完成' : '暂时没有错题'}
-              description={today ? '可以回看往期记录，或继续练习。' : '确认成绩后，失分的题目会在这里归档。'}
-              action={today ? <Button onClick={() => only(false)}>查看全部</Button> : undefined}
-            />
-          )}
-          {Array.from(groupMistakes(list.data || [], bank.data || [], today)).map(([chapter, items]) => (
+                {!list.data && !list.error && <Skeleton />}
+                {list.data && !normalRows.some((q) => !today || q.ready) && (
+                  <EmptyState
+                    title={today ? '今天的复习已完成' : '暂时没有错题'}
+                    description={today ? '可以回看往期记录，或继续练习。' : '确认成绩后，失分的题目会在这里归档。'}
+                    action={today ? <Button onClick={() => only(false)}>查看全部</Button> : undefined}
+                  />
+                )}
+                {Array.from(groupMistakes(normalRows, bank.data || [], today)).map(([chapter, items]) => (
             <details key={chapter} open className="border-t border-slate-100 pt-3">
               <summary className="text-slate-800">
                 {chapter}　<Hint>{items.length} 题</Hint>
@@ -255,9 +328,13 @@ export function MistakeBook({
                           <RetryBox id={q.id} changed={() => refresh((v) => v + 1)} />
                         )}
                         {detail === q.id && (
-                          <div className="rounded-lg bg-slate-50 text-sm text-slate-700 p-3.5">
+                          <div className="rounded-lg bg-slate-50 text-sm text-slate-700 p-3.5 space-y-1.5 break-words">
                             <MathText text={q.student_answer_summary} />
-                            <p>{q.ai_analysis}</p>
+                            {(q.display_analysis || q.ai_analysis) && (
+                              <div>
+                                <MathText text={q.display_analysis || q.ai_analysis || ''} />
+                              </div>
+                            )}
                             {kp && <p>{kp.rule}</p>}
                           </div>
                         )}
@@ -319,6 +396,9 @@ export function MistakeBook({
               })}
             </details>
           ))}
+              </>
+            )
+          })()}
         </Card>
       )}
       <Modal

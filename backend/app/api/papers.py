@@ -43,7 +43,9 @@ from app.services.ai_variant import VariantUnavailable, supports_ai_variant
 from app.services.catalog import lookup
 from app.services.variants import _scale_sub_questions, stem_family, book_of, choice_identity
 from app.services.diagnosis.engine import recompute_student_mastery
+from app.services.diagnosis.mastery import live_student_weakness_weights
 from app.services.diagnosis.practice import practice_points
+from app.services.grading_evidence import GRADING_RULE_VERSION
 from app.seeds.knowledge_graph import SUBJECT_LABELS
 
 from app.schemas.paper_requests import Blueprint, PlannedSlot, PlanRequest
@@ -57,7 +59,15 @@ from app.services.paper_variations import (
     _pick_same_node_replacement, _renumber,
 )
 from app.services.paper_documents import _commit_with_revision, summary
-from app.services.paper_scoring import align_scores, needs_approval, prepare_persisted_items, verify_scores
+from app.services.paper_scoring import (
+    align_scores,
+    find_corrupt_auto_item_reason,
+    find_legacy_defect_reason,
+    needs_approval,
+    prepare_persisted_items,
+    validate_auto_item_keys,
+    verify_scores,
+)
 from app.services.paper_items import _QTYPE_LABELS, _difficulty_of, _public_item, _qtype_of, _tier_band
 
 router = APIRouter(prefix="/api/v1")
@@ -188,13 +198,7 @@ def plan_paper(
         raise HTTPException(422, "请选择与学段和学科匹配的蓝图")
 
     pool, _ = filter_pool(db, stage, b.subject, b)
-    stats = defaultdict(dict)
-    if students:
-        for snap in db.query(StudentMasterySnapshot).filter(
-            StudentMasterySnapshot.subject == b.subject,
-            StudentMasterySnapshot.student_id.in_([s.id for s in students]),
-        ):
-            stats[snap.student_id][snap.knowledge_node_id] = int(100 - snap.mastery_score)
+    stats = live_student_weakness_weights(db, students, b.subject) if students else defaultdict(dict)
     weights = {
         n.id: round(statistics.mean(s.get(n.id, 0) for s in stats.values())) if stats else 0 for n in pool
     }
@@ -268,12 +272,7 @@ def create(
     ):
         raise HTTPException(422, "请选择与学段和学科匹配的蓝图")
     pool, full_catalog = filter_pool(db, st.stage, b.subject, b)
-    stats = defaultdict(dict)
-    for snap in db.query(StudentMasterySnapshot).filter(
-        StudentMasterySnapshot.subject == b.subject,
-        StudentMasterySnapshot.student_id.in_([s.id for s in students]),
-    ):
-        stats[snap.student_id][snap.knowledge_node_id] = int(100 - snap.mastery_score)
+    stats = live_student_weakness_weights(db, students, b.subject)
     weights = {
         n.id: round(statistics.mean(s.get(n.id, 0) for s in stats.values())) if stats else 0 for n in pool
     }
@@ -722,6 +721,7 @@ def approve_item_review(
     items = ensure_item_identities(list(p.items or []))
     idx = resolve_item_index(items, item_ref)
     target = dict(items[idx])
+    validate_auto_item_keys([target], reject_legacy_defects=True)
     target["needs_teacher_review"] = False
     target["teacher_approved"] = True
     target["verified"] = True
@@ -909,6 +909,7 @@ def replace_question(db, p, index, body, *, actor_id=None):
         from app.services.agent_bridge import stage_direct_variant
         return stage_direct_variant(db, p, actor_id, index, new_item)
     new_item["slot_id"] = old.get("slot_id") or f"s{index + 1}"
+    validate_auto_item_keys([new_item], reject_legacy_defects=True)
     items[index] = new_item
     _commit_with_revision(db, p, items, getattr(body, "expected_revision", None))
     return summary(p, "teacher")
@@ -1049,6 +1050,7 @@ def revise_questions(db, p, body):
         choices = item.get("choices") or []
         if choices and len(set(map(choice_identity, choices))) != len(choices):
             raise HTTPException(422, "同一道题的选项不能重复")
+    validate_auto_item_keys(new_items)
     new_items = align_scores(new_items)
     from app.services.typeset import section_notes
 
@@ -1256,8 +1258,21 @@ def grade(
         review_reasons.append("本卷含未经教师核准的外部/Agent 题目，已转入待复核队列，确认后才计入正式掌握度。")
     if force_review_reason:
         review_reasons.append(force_review_reason)
+    corrupt_reasons = {
+        idx: reason
+        for idx, it in enumerate(grading_items)
+        for reason in (find_corrupt_auto_item_reason(it),)
+        if reason
+    }
+    if corrupt_reasons:
+        nums = "、".join(f"第 {idx + 1} 题" for idx in sorted(corrupt_reasons))
+        review_reasons.append(f"本卷 {nums} 存在历史参考答案异常或缺失，已转入待复核队列，确认后才计入正式掌握度。")
     needs_review_overall = bool(
-        manual or unreviewed_external or force_review_reason or (confidence and min(confidence) < 0.8)
+        manual
+        or unreviewed_external
+        or corrupt_reasons
+        or force_review_reason
+        or (confidence and min(confidence) < 0.8)
     )
     lock_rev = expected_revision if expected_revision is not None else int(getattr(p, "revision", 1) or 1)
     lock_mv = expected_manifest_version if expected_manifest_version is not None else getattr(p, "manifest_version", None)
@@ -1300,25 +1315,75 @@ def grade(
     for i, (item, answer) in enumerate(zip(grading_items, answers)):
         human = item.get("kind") == "manual"
         points = item.get("points", round(scores[i + 1] - scores[i], 2))
-        needs_review = human
+        corrupt_reason = corrupt_reasons.get(i)
+        needs_review = human or bool(corrupt_reason)
+        grade_reason_code: str | None = None
         if human:
             ok, error, err_type, earned = False, "等待老师按步骤评分", "待阅卷", 0.0
             grade_detail = None
+        elif corrupt_reason:
+            ok, error, err_type, earned = False, corrupt_reason, "待阅卷", 0.0
+            grade_detail = None
+            grade_reason_code = "legacy_value_mismatch" if find_legacy_defect_reason(item) else "invalid_key"
+            sub.status = "review_needed"
         else:
             grade_result = evaluate_score(item, answer, max_points=points, subject=p.exam.subject)
             ok, error = grade_result["correct"], grade_result.get("error")
             err_type = grade_result.get("error_type")
             earned = grade_result["score"]
             grade_detail = grade_result.get("details")
+            grade_reason_code = grade_result.get("reason_code")
             needs_review = bool(grade_result.get("needs_review"))
             if needs_review:
                 sub.status = "review_needed"
-        stem = item["stem"] + (f"（单位 {item['unit']}）" if item.get("kind") and item["unit"] else "")
+        stem = item["stem"] + (f"（单位 {item.get('unit')}）" if item.get("kind") and item.get("unit") else "")
         sub_text = " ".join(
             f"{s.get('label', '')} {s.get('prompt', '')}".strip() for s in (item.get("sub_questions") or [])
         )
-        base_expl = explanation(item)
-        diag_note = f"【自动判分诊断】{error}　" if (not human and not ok and error) else ""
+        base_expl = "" if corrupt_reason else explanation(item)
+        diag_note = f"【自动判分诊断】{error}　" if (not human and not corrupt_reason and not ok and error) else ""
+        if corrupt_reason:
+            q_analysis = None
+            q_meta = {
+                "rule_version": GRADING_RULE_VERSION,
+                "assessment": "suspect",
+                "reason_code": grade_reason_code or "invalid_key",
+                "reason_detail": corrupt_reason,
+                "answer_state": "withheld",
+                "effective_feedback": None,
+                "original_score": 0.0,
+            }
+        elif human:
+            q_analysis = base_expl or None
+            q_meta = {
+                "rule_version": GRADING_RULE_VERSION,
+                "assessment": "normal",
+                "reason_code": None,
+                "reason_detail": None,
+                "answer_state": "usable",
+                "effective_feedback": None,
+            }
+        elif needs_review:
+            q_analysis = base_expl or None
+            q_meta = {
+                "rule_version": GRADING_RULE_VERSION,
+                "assessment": "suspect",
+                "reason_code": grade_reason_code or "needs_review",
+                "reason_detail": error or "本题答案存在歧义，需要教师人工复核",
+                "answer_state": "usable",
+                "effective_feedback": None,
+                "original_score": round(float(earned), 2),
+            }
+        else:
+            q_analysis = (diag_note + base_expl).strip() or None
+            q_meta = {
+                "rule_version": GRADING_RULE_VERSION,
+                "assessment": "normal",
+                "reason_code": None if ok else grade_reason_code,
+                "reason_detail": None if ok else error,
+                "answer_state": "usable",
+                "effective_feedback": None,
+            }
         from app.services.question_catalog import family_id_of
 
         qr = QuestionRecord(
@@ -1334,11 +1399,12 @@ def grade(
             obtained_score=round(float(earned), 2),
             is_correct=ok,
             error_type=None if ok else err_type,
-            ai_analysis=diag_note + base_expl,
+            ai_analysis=q_analysis,
             confidence=0 if needs_review else confidence[i] if confidence else 1,
             family_id=str(item.get("family_id") or family_id_of(item)),
             slot_id=str(item.get("slot_id") or f"s{i + 1}"),
             hint_used=bool(hints_used[i]) if hints_used and i < len(hints_used) else False,
+            grading_meta=q_meta,
         )
         qr.knowledge_links.append(QuestionKnowledgeLink(knowledge_node_id=item["node"]))
         if human:
@@ -1350,13 +1416,19 @@ def grade(
                 page=1,
                 hits=[
                     {
-                        "name": f"{d.get('label', '')} {d.get('prompt', '')}".strip()[:80],
+                        "name": (
+                            str(d.get("label") or "").strip()
+                            if str(d.get("label") or "").strip() and "$" not in str(d.get("label") or "")
+                            else f"第 {idx_d} 空"
+                        ),
+                        "prompt": str(d.get("prompt") or "").strip(),
                         "points": d.get("max_score", 0),
                         "status": d["status"],
                         "score": d["score"],
                         "evidence": "" if d["status"] == "hit" else f"作答：{d.get('answer', '')}；{d.get('error') or ''}",
+                        "evidence_source": "auto",
                     }
-                    for d in grade_detail
+                    for idx_d, d in enumerate(grade_detail, 1)
                 ],
             )
         if image:
@@ -1375,7 +1447,7 @@ def grade(
     sub.total_obtained = round(sub.total_obtained, 2)
     db.flush()
     recompute_student_mastery(db, p.student, p.exam.subject, commit=commit)
-    return _serialize_submission(sub)
+    return _serialize_submission(sub, role=role, db=db)
 
 
 class Answers(BaseModel):

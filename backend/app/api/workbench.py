@@ -128,6 +128,9 @@ def save_template(
             raise HTTPException(422, "内容含无法打印的控制字符")
         n = nodes[q.node]
         items.append(dict(**q.model_dump(), code=n.code, name=n.name))
+    from app.services.paper_scoring import validate_auto_item_keys
+
+    validate_auto_item_keys(items, reject_legacy_defects=True)
     data = dict(title=body.title, stage=body.stage, subject=body.subject, items=items)
     if template_id is None:
         row = ExamTemplate(**data, tenant_id=tenant.id, teacher_id=mem.user_id)
@@ -194,8 +197,9 @@ def dispatch(pk: int, body: Dispatch, ctx=Depends(get_active_teacher_tenant), db
     )
     from app.services.paper_snapshot import ensure_item_identities, stamp_paper_manifest
 
-    from app.services.paper_scoring import align_scores, verify_scores
+    from app.services.paper_scoring import align_scores, validate_auto_item_keys, verify_scores
     frozen_items = ensure_item_identities(align_scores(master.items or []))
+    validate_auto_item_keys(frozen_items, reject_legacy_defects=True)
     verify_scores(frozen_items)
     for student in members:
         p = Paper(student_id=student.id, exam_id=exam.id, items=frozen_items, token=secrets.token_hex(12))
@@ -595,6 +599,8 @@ class Retry(BaseModel):
 @router.post("/questions/{qid}/retry")
 def retry(qid: int, body: Retry, user=Depends(get_current_user), db: Session = Depends(get_db)):
     from app.models.learning import Review
+    from app.services.grading_evidence import collect_question_evidence_bundle
+    from app.services.paper_scoring import find_corrupt_auto_item_reason
     from datetime import timedelta
 
     q = own_question(db, user, qid)
@@ -602,9 +608,20 @@ def retry(qid: int, body: Retry, user=Depends(get_current_user), db: Session = D
     paper = db.query(Paper).filter_by(submission_id=sub.id).first()
     if sub.status != "confirmed" or not paper or q.is_correct:
         raise HTTPException(422, "仅已确认的在线错题支持自动重做")
-    item = paper.items[q.order_index - 1]
+    excluded_qids, meta_by_qid, item_by_qid = collect_question_evidence_bundle(
+        db, [sub], papers_by_sub_id={sub.id: paper}
+    )
+    q_meta = meta_by_qid.get(q.id) or {}
+    item = item_by_qid.get(q.id)
+    if q.id in excluded_qids or q_meta.get("answer_state") == "withheld":
+        raise HTTPException(422, "该题存在历史判分待核或参考答案受限，暂不支持自动重做。本次不调整复习计划。")
+    if item is None:
+        raise HTTPException(422, "未可靠匹配到原派发试题，暂不支持自动重做。本次不调整复习计划。")
     if item.get("kind") == "manual":
         raise HTTPException(422, "解答题请对照采分点复习")
+    corrupt_reason = find_corrupt_auto_item_reason(item)
+    if corrupt_reason:
+        raise HTTPException(422, f"{corrupt_reason}。本次不调整复习计划。")
     result = evaluate_score(item, body.answer, subject=sub.exam.subject)
     if result.get("needs_review"):
         raise HTTPException(422, "答案暂时无法自动核对，请与老师确认。本次不调整复习计划。")

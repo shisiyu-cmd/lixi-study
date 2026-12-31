@@ -2,7 +2,7 @@ import { ReviewActions } from './ReviewActions'
 import { KnowledgePicker } from './KnowledgePicker'
 import { AlertCircle, BookmarkPlus, Bot, Check, Copy, Crop, FileImage, RefreshCw, Save, Sparkles, Users } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { RubricEditor } from '../../components/Answers'
+import { RubricEditor, supportsStepMarks } from '../../components/Answers'
 import { CropFigure, ManualCropModal, VectorFigure } from '../../components/FigureBox'
 import { MathText } from '../../components/MathText'
 import { Button, Card, ConfirmDialog, type ConfirmState, Input, Notice, Pressable, Select, useToast } from '../../components/ui'
@@ -17,12 +17,21 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
   const [confirm, setConfirm] = useState<ConfirmState>(null)
   const [hints, setHints] = useState<{ id: number; rows: Record<number, string[]>; model: boolean }>()
   const [pregrading, setPregrading] = useState(false)
-  const [pendingGradingJob, setPendingGradingJob] = useState<{ id: number; target_agent_name: string; prompt: string; status: string } | null>(null)
+  const [pendingGradingJob, setPendingGradingJob] = useState<{
+    id: number
+    target_agent_name: string
+    prompt: string
+    status: string
+    validation_error?: string
+  } | null>(null)
+  const [retryingAgentJob, setRetryingAgentJob] = useState(false)
   const [pendingHintsJob, setPendingHintsJob] = useState<{ id: number; target_agent_name: string; prompt: string; status: string } | null>(null)
   const [copiedPrompt, setCopiedPrompt] = useState('')
   const [savingBankQid, setSavingBankQid] = useState<number | null>(null)
   const [confirmMaxAdjust, setConfirmMaxAdjust] = useState(false)
   const [focusPriorityOnly, setFocusPriorityOnly] = useState(false)
+  const [focusSuspectOnly, setFocusSuspectOnly] = useState(false)
+  const [touchedPendingScores, setTouchedPendingScores] = useState<Record<number, string>>({})
   const toast = useToast()
   const {
     onOpenStudentReport,
@@ -49,7 +58,9 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
   useEffect(() => {
     setConfirmMaxAdjust(false)
     setFocusPriorityOnly(false)
-  }, [selectedSub?.id])
+    setFocusSuspectOnly(false)
+    setTouchedPendingScores({})
+  }, [selectedSub?.id, selectedSub?.review_version])
 
   useEffect(() => {
     if (pendingReviewRestore && selectedSub && selectedSub.exam_id === pendingReviewRestore.examId) {
@@ -57,22 +68,50 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
     }
   }, [pendingReviewRestore, selectedSub])
 
-  // Auto-poll pending_agent submissions until the selected Agent finishes grading into review_needed
+  // Sync Agent grading job directly by job id (never truncated by list limit) and stop polling on terminal states.
   useEffect(() => {
-    if (!selectedSub || selectedSub.status !== 'pending_agent') {
+    if (!selectedSub || !['pending_agent', 'cancelled_agent'].includes(selectedSub.status)) {
       setPendingGradingJob(null)
       return
     }
     let alive = true
+    let timerId: number | null = null
+    const stopTimer = () => {
+      if (timerId !== null) {
+        window.clearInterval(timerId)
+        timerId = null
+      }
+    }
     const sync = async () => {
       try {
-        const jobs = await api.listAgentJobs('all', 25)
-        const mine = jobs.find((j) => j.job_type === 'grade_submission' && j.resource_id === selectedSub.id)
-        if (!alive) return
-        if (mine && (mine.status === 'pending' || mine.status === 'claimed')) {
-          setPendingGradingJob({ id: mine.id, target_agent_name: mine.target_agent_name, prompt: mine.prompt, status: mine.status })
-        } else if (mine && mine.status === 'completed') {
+        let mine = null
+        if (selectedSub.agent_job_id) {
+          mine = await api.getAgentJob(selectedSub.agent_job_id)
+        } else {
+          const jobs = await api.listAgentJobs('all', 100)
+          mine = jobs.find((j) => j.job_type === 'grade_submission' && j.resource_id === selectedSub.id) || null
+        }
+        if (!alive || !mine) return
+        if (mine.status === 'pending' || mine.status === 'claimed') {
+          setPendingGradingJob({
+            id: mine.id,
+            target_agent_name: mine.target_agent_name,
+            prompt: mine.prompt,
+            status: mine.status,
+            validation_error: mine.validation_error || '',
+          })
+        } else if (mine.status === 'rejected' || mine.status === 'cancelled') {
+          setPendingGradingJob({
+            id: mine.id,
+            target_agent_name: mine.target_agent_name,
+            prompt: mine.prompt,
+            status: mine.status,
+            validation_error: mine.validation_error || '',
+          })
+          stopTimer()
+        } else if (mine.status === 'completed') {
           setPendingGradingJob(null)
+          stopTimer()
           await loadList()
           await openDetail(selectedSub.id)
           toast(`${mine.claimed_by_agent || mine.target_agent_name} 已完成拍卷识图批改，请核对各题并确认入库。`, 'success')
@@ -82,12 +121,39 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
       }
     }
     void sync()
-    const timer = window.setInterval(() => void sync(), 2500)
+    const initiallyTerminal =
+      selectedSub.status === 'cancelled_agent' ||
+      selectedSub.agent_job_status === 'rejected' ||
+      selectedSub.agent_job_status === 'cancelled'
+    if (!initiallyTerminal) {
+      timerId = window.setInterval(() => void sync(), 2500)
+    }
     return () => {
       alive = false
-      window.clearInterval(timer)
+      stopTimer()
     }
-  }, [selectedSub?.id, selectedSub?.status])
+  }, [selectedSub?.id, selectedSub?.status, selectedSub?.agent_job_id, selectedSub?.agent_job_status])
+
+  const effectiveAgentJobStatus = pendingGradingJob?.status || selectedSub?.agent_job_status || null
+  const effectiveAgentJobId = pendingGradingJob?.id || selectedSub?.agent_job_id || null
+  const effectiveAgentJobError = pendingGradingJob?.validation_error || selectedSub?.agent_job_error || null
+  const isAgentRejected = selectedSub?.status === 'pending_agent' && effectiveAgentJobStatus === 'rejected'
+  const isAgentCancelled = selectedSub?.status === 'cancelled_agent' || effectiveAgentJobStatus === 'cancelled'
+
+  const handleRetryAgentGrading = async () => {
+    if (!effectiveAgentJobId || !selectedSub || retryingAgentJob) return
+    setRetryingAgentJob(true)
+    try {
+      await api.retryAgentJob(effectiveAgentJobId)
+      await loadList()
+      await openDetail(selectedSub.id)
+      toast(`已重新派发 Agent 批改任务 #${effectiveAgentJobId}，等待接单。`, 'success')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '重新派发失败', 'error')
+    } finally {
+      setRetryingAgentJob(false)
+    }
+  }
 
   // Auto-poll pending review_hints Agent job and populate hints live (read-only, never changes scores)
   useEffect(() => {
@@ -126,8 +192,11 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
   )
 
   const OBJECTIVE_TYPES = new Set(['choice', 'single_choice', 'multi_choice', 'blank', 'fill'])
+  const isSuspectQuestion = (q: NonNullable<typeof selectedSub>['questions'][number]) =>
+    q.grading_meta?.assessment === 'suspect'
   const isHighConfObjective = (q: NonNullable<typeof selectedSub>['questions'][number]) => {
     if (!OBJECTIVE_TYPES.has(q.question_type)) return false
+    if (isSuspectQuestion(q)) return false
     if (q.confidence < 0.9) return false
     if (q.appeal) return false
     if (q.audit_flags && q.audit_flags.length > 0) return false
@@ -135,16 +204,19 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
     return true
   }
   const isPriorityQuestion = (q: NonNullable<typeof selectedSub>['questions'][number]) =>
-    !q.teacher_verified && (!isHighConfObjective(q) || q.confidence < 0.85)
+    isSuspectQuestion(q) || (!q.teacher_verified && (!isHighConfObjective(q) || q.confidence < 0.85))
 
   const highConfUnverifiedCount = selectedSub
     ? selectedSub.questions.filter((q) => !q.teacher_verified && isHighConfObjective(q)).length
     : 0
+  const suspectQuestionCount = selectedSub ? selectedSub.questions.filter(isSuspectQuestion).length : 0
   const priorityQuestionCount = selectedSub ? selectedSub.questions.filter(isPriorityQuestion).length : 0
   const visibleQuestions = selectedSub
-    ? focusPriorityOnly
-      ? selectedSub.questions.filter(isPriorityQuestion)
-      : selectedSub.questions
+    ? focusSuspectOnly
+      ? selectedSub.questions.filter(isSuspectQuestion)
+      : focusPriorityOnly
+        ? selectedSub.questions.filter(isPriorityQuestion)
+        : selectedSub.questions
     : []
 
   const handleBatchVerifyHighConf = () => {
@@ -235,18 +307,35 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
             )}
           </div>
           <div className="review-tools ui-glass-bar">
-            {totals && selectedSub.questions.length > 0 && (
-              <p className="text-sm font-semibold tabular-nums text-teal-800">
-                得分 {Number(totals.earned.toFixed(2))} / 原卷满分 {Number(selectedSub.total_max.toFixed(2))} 分
-                {Math.abs(selectedSub.total_max - totals.possible) > 0.01 && (
-                  <span className="ml-2 text-xs font-medium text-amber-800">
-                    （已识别题合计 {Number(totals.possible.toFixed(2))} 分，差额{' '}
-                    {Number((selectedSub.total_max - totals.possible).toFixed(2))} 分）
-                  </span>
-                )}
-              </p>
-            )}
-            {selectedSub.status === 'pending_agent' ? (
+            {totals && selectedSub.questions.length > 0 && (() => {
+              const allPlaceholderPending = selectedSub.questions.every(
+                (q) =>
+                  q.feedback_state === 'pending_key_review' &&
+                  !q.teacher_verified &&
+                  q.obtained_score === 0 &&
+                  (!q.rubric?.length || q.rubric.every((r) => r.status === 'pending')),
+              )
+              return (
+                <p className="text-sm font-semibold tabular-nums text-teal-800">
+                  {allPlaceholderPending ? (
+                    <>待核 / 原卷满分 {Number(selectedSub.total_max.toFixed(2))} 分</>
+                  ) : (
+                    <>得分 {Number(totals.earned.toFixed(2))} / 原卷满分 {Number(selectedSub.total_max.toFixed(2))} 分</>
+                  )}
+                  {Math.abs(selectedSub.total_max - totals.possible) > 0.01 && (
+                    <span className="ml-2 text-xs font-medium text-amber-800">
+                      （已识别题合计 {Number(totals.possible.toFixed(2))} 分，差额{' '}
+                      {Number((selectedSub.total_max - totals.possible).toFixed(2))} 分）
+                    </span>
+                  )}
+                </p>
+              )
+            })()}
+            {isAgentRejected ? (
+              <span className="text-xs font-semibold text-rose-700">Agent 批改被拒（可重试）</span>
+            ) : isAgentCancelled ? (
+              <span className="text-xs font-semibold text-slate-600">批改已取消（可重试）</span>
+            ) : selectedSub.status === 'pending_agent' ? (
               <span className="text-xs font-semibold text-teal-800">等待所选 Agent 完成识图批改…</span>
             ) : selectedSub.status === 'review_needed' ? (
               <>
@@ -264,7 +353,11 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
                   </Button>
                 )}
               </>
-            ) : <span className="text-xs text-slate-600">{selectedSub.status === 'confirmed' ? '已确认入库' : '批改已取消'}</span>}
+            ) : selectedSub.status === 'confirmed' ? (
+              <span className="text-xs font-semibold text-emerald-700">已确认入库</span>
+            ) : (
+              <span className="text-xs text-slate-600">处理中（{selectedSub.status}）</span>
+            )}
             <ReviewActions key={selectedSub.id} sub={selectedSub} disabled={saving}
               onSupplement={(updated) => { setConfirmMaxAdjust(false); model.setSelectedSub(updated); void loadList() }}
               onRefresh={() => { void openDetail(selectedSub.id); void loadList(); model.onDataChanged?.() }}
@@ -319,13 +412,58 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
               </label>
             </div>
           )}
-          {selectedSub.status === 'pending_agent' && (
+          {isAgentRejected && (
+            <div role="alert" className="rounded-xl border border-rose-300 bg-rose-50/90 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-950">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <div className="font-semibold">
+                    外部 Agent（{pendingGradingJob?.target_agent_name || selectedSub.agent_target_name || selectedSub.parser_provider}）批改结果被系统拒收
+                    {effectiveAgentJobId ? `（任务 #${effectiveAgentJobId}）` : ''}
+                  </div>
+                  <div className="text-rose-800">
+                    失败原因：{effectiveAgentJobError || selectedSub.ai_summary || '回传结果未通过分值或格式校验，已拦截未入库。'}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {effectiveAgentJobId && (
+                  <Button variant="primary" size="sm" type="button" loading={retryingAgentJob} onClick={() => void handleRetryAgentGrading()}>
+                    <RefreshCw className="w-3 h-3" />
+                    重新派发批改
+                  </Button>
+                )}
+                <Button variant="glass" size="sm" type="button" onClick={() => void openDetail(selectedSub.id)}>
+                  立即刷新
+                </Button>
+              </div>
+            </div>
+          )}
+          {isAgentCancelled && !isAgentRejected && (
+            <div role="status" className="rounded-xl border border-slate-300 bg-slate-50/90 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-800">
+              <div className="flex items-center gap-2">
+                <Bot className="w-4 h-4 text-slate-600 shrink-0" />
+                <span>
+                  外部 Agent 批改任务{effectiveAgentJobId ? ` #${effectiveAgentJobId}` : ''} 已取消，原卷图片已保留；尚未进入成绩与学情。
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {effectiveAgentJobId && (
+                  <Button variant="primary" size="sm" type="button" loading={retryingAgentJob} onClick={() => void handleRetryAgentGrading()}>
+                    <RefreshCw className="w-3 h-3" />
+                    重新派发批改
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+          {selectedSub.status === 'pending_agent' && !isAgentRejected && !isAgentCancelled && (
             <div role="status" className="rounded-xl border border-teal-200 bg-teal-50/85 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-teal-950">
               <div className="flex items-center gap-2">
                 <Bot className="w-4 h-4 text-teal-700 shrink-0" />
                 <span>
-                  原卷照片已保存，正在等待所选 Agent（{pendingGradingJob?.target_agent_name || selectedSub.parser_provider}）识图批改
-                  {pendingGradingJob ? `（任务 #${pendingGradingJob.id}）` : ''}；提交后将自动进入待复核状态。
+                  原卷照片已保存，正在等待所选 Agent（{pendingGradingJob?.target_agent_name || selectedSub.agent_target_name || selectedSub.parser_provider}）识图批改
+                  {effectiveAgentJobId ? `（任务 #${effectiveAgentJobId}）` : ''}；提交后将自动进入待复核状态。
                 </span>
               </div>
               <div className="flex items-center gap-1.5">
@@ -381,13 +519,29 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
               <Users className="w-3.5 h-3.5" />
               整班同题复核
             </Button>
+            {suspectQuestionCount > 0 && (
+              <Button
+                variant={focusSuspectOnly ? 'primary' : 'glass'}
+                size="sm"
+                type="button"
+                onClick={() => {
+                  setFocusSuspectOnly((v) => !v)
+                  setFocusPriorityOnly(false)
+                }}
+              >
+                {focusSuspectOnly ? '显示全部题目' : `历史判分待核 (${suspectQuestionCount})`}
+              </Button>
+            )}
             {selectedSub.status === 'review_needed' && (
               <>
                 <Button
                   variant={focusPriorityOnly ? 'primary' : 'glass'}
                   size="sm"
                   type="button"
-                  onClick={() => setFocusPriorityOnly((v) => !v)}
+                  onClick={() => {
+                    setFocusPriorityOnly((v) => !v)
+                    setFocusSuspectOnly(false)
+                  }}
                 >
                   {focusPriorityOnly ? '显示全部题目' : `仅看重点待核题 (${priorityQuestionCount})`}
                 </Button>
@@ -416,6 +570,12 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
             )}
           </div>
 
+          {suspectQuestionCount > 0 && selectedSub.status === 'confirmed' && (
+            <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50/90 p-3.5 text-xs text-amber-950">
+              本卷包含 <b>{suspectQuestionCount}</b> 道「历史判分待核」题（已自动退出薄弱点推荐与掌握度计算）。
+              请先点击上方「重开复核」进行逐题核对或更正，确认后恢复有效学情。
+            </div>
+          )}
           {selectedSub.audit_summary && !selectedSub.audit_summary.passed && (
             <div className="rounded-lg border border-sky-300 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900 space-y-1">
               <div className="font-semibold flex items-center gap-1.5">
@@ -496,10 +656,94 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
                         <ul>{hints.rows[q.id].map((row, i) => <li key={i}>{row}</li>)}</ul>
                       </aside>
                     )}
-                    {selectedSub.parser_provider === 'rubric' && q.rubric?.length ? (
-                      <RubricEditor q={q} change={(patch) => updateQuestionField(q.id, patch)} />
+                    {supportsStepMarks(q, selectedSub) ? (
+                      <RubricEditor
+                        q={q}
+                        label={selectedSub.parser_provider === 'rubric' ? '按步骤评分' : '按空核对评分'}
+                        change={(patch) => updateQuestionField(q.id, patch)}
+                      />
                     ) : (
                       <Evidence q={q} id={selectedSub.id} hideCrop />
+                    )}
+                    {q.grading_meta?.assessment === 'suspect' && (
+                      <div className="rounded-lg border border-amber-300 bg-amber-50/90 p-3 text-xs text-amber-950 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold">
+                            历史判分待核 · {q.grading_meta.reason_detail || '新版判分规则或原卷校验发现疑点'}
+                          </span>
+                          <span className="text-[11px] font-mono text-amber-900">
+                            原判 {q.grading_meta.original_score ?? q.obtained_score}/{q.max_score} 分
+                            {q.grading_meta.recomputed_score != null
+                              ? ` · 规则重算 ${q.grading_meta.recomputed_score}/${q.max_score} 分`
+                              : ''}
+                          </span>
+                        </div>
+                        {q.grading_meta.original_analysis && (
+                          <details className="text-[11px] text-amber-900">
+                            <summary className="cursor-pointer font-medium">查看原判剖析（仅教师查证，不回流学生端）</summary>
+                            <div className="mt-1 rounded bg-white/80 p-2 border border-amber-200">
+                              <MathText text={q.grading_meta.original_analysis} />
+                            </div>
+                          </details>
+                        )}
+                        {selectedSub.status === 'review_needed' && (
+                          <div className="space-y-2 pt-1 border-t border-amber-200/80">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={q.resolution_action === 'confirmed_original' ? 'primary' : 'secondary'}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  updateQuestionField(q.id, {
+                                    resolution_action:
+                                      q.resolution_action === 'confirmed_original' ? null : 'confirmed_original',
+                                  })
+                                }}
+                              >
+                                {q.resolution_action === 'confirmed_original' ? '✓ 已选保留原判' : '保留原判（需填理由）'}
+                              </Button>
+                              {q.grading_meta.recomputed_score != null && !supportsStepMarks(q, selectedSub) && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="secondary"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    const sVal = Number(q.grading_meta?.recomputed_score ?? q.obtained_score)
+                                    updateQuestionField(q.id, {
+                                      obtained_score: sVal,
+                                      is_correct: sVal >= q.max_score - 0.01,
+                                      error_type: sVal >= q.max_score - 0.01 ? null : q.error_type || null,
+                                      resolution_action: 'corrected',
+                                    })
+                                  }}
+                                >
+                                  采纳重算分 ({q.grading_meta.recomputed_score} 分)
+                                </Button>
+                              )}
+                            </div>
+                            {q.resolution_action === 'confirmed_original' && (
+                              <Input
+                                aria-label={`第 ${q.question_no} 题保留原判理由`}
+                                placeholder="填写保留原判的核对理由（必填）"
+                                value={q.resolution_reason || ''}
+                                onClick={(e) => e.stopPropagation()}
+                                onChange={(e) => updateQuestionField(q.id, { resolution_reason: e.target.value })}
+                                className="w-full text-xs"
+                              />
+                            )}
+                            <Input
+                              aria-label={`第 ${q.question_no} 题教师更正说明`}
+                              placeholder="填写生效后的教师讲解/更正说明（选填，将覆盖失效旧解析）"
+                              value={q.teacher_note ?? ''}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => updateQuestionField(q.id, { teacher_note: e.target.value })}
+                              className="w-full text-xs"
+                            />
+                          </div>
+                        )}
+                      </div>
                     )}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 flex-wrap">
@@ -572,22 +816,80 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2 text-xs">
-                        <label className="text-slate-500">得分</label>
-                        <Input
-                          type="number"
-                          step="0.5"
-                          disabled={selectedSub.parser_provider === 'rubric' && !!q.rubric?.length}
-                          value={q.obtained_score}
-                          onChange={(e) =>
-                            updateQuestionField(q.id, {
-                              obtained_score: Number(e.target.value),
-                              is_correct: Number(e.target.value) >= q.max_score * 0.99,
-                            })
-                          }
-                          className="w-16 text-right font-semibold tabular-nums"
-                        />
-                        <span className="text-slate-400">/</span>
+                        <div className="flex items-center gap-2 text-xs">
+                          <label className="text-slate-500">得分</label>
+                          {q.feedback_state === 'pending_key_review' &&
+                          !q.teacher_verified &&
+                          q.obtained_score === 0 &&
+                          (!q.rubric?.length || q.rubric.every((r) => r.status === 'pending')) ? (
+                            supportsStepMarks(q, selectedSub) ? (
+                              <span className="px-2 py-1 rounded-md border border-amber-300 bg-amber-50 text-amber-900 font-semibold">
+                                待核
+                              </span>
+                            ) : (
+                              <div className="inline-flex items-center gap-1.5">
+                                <Input
+                                  type="number"
+                                  step="0.5"
+                                  min={0}
+                                  max={q.max_score}
+                                  aria-label={`第 ${q.question_no} 题得分`}
+                                  placeholder="待核"
+                                  disabled={selectedSub.status !== 'review_needed'}
+                                  value={touchedPendingScores[q.id] ?? ''}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => {
+                                    const raw = e.target.value
+                                    setTouchedPendingScores((prev) => ({ ...prev, [q.id]: raw }))
+                                    if (raw !== '') {
+                                      const v = Number(raw)
+                                      if (Number.isFinite(v)) {
+                                        updateQuestionField(q.id, {
+                                          obtained_score: v,
+                                          is_correct: v >= q.max_score * 0.99,
+                                        })
+                                      }
+                                    }
+                                  }}
+                                  className="w-16 text-right font-semibold tabular-nums border-amber-300 bg-amber-50/70 placeholder:text-amber-800"
+                                />
+                                {selectedSub.status === 'review_needed' && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="glass"
+                                    className="!min-h-7 !px-2 !text-[11px] text-emerald-800"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      setTouchedPendingScores((prev) => ({ ...prev, [q.id]: String(q.max_score) }))
+                                      updateQuestionField(q.id, {
+                                        obtained_score: q.max_score,
+                                        is_correct: true,
+                                      })
+                                    }}
+                                  >
+                                    满分
+                                  </Button>
+                                )}
+                              </div>
+                            )
+                          ) : (
+                            <Input
+                              type="number"
+                              step="0.5"
+                              aria-label={`第 ${q.question_no} 题得分`}
+                              disabled={supportsStepMarks(q, selectedSub)}
+                              value={q.obtained_score}
+                              onChange={(e) =>
+                                updateQuestionField(q.id, {
+                                  obtained_score: Number(e.target.value),
+                                  is_correct: Number(e.target.value) >= q.max_score * 0.99,
+                                })
+                              }
+                              className="w-16 text-right font-semibold tabular-nums"
+                            />
+                          )}
+                          <span className="text-slate-400">/</span>
                         <Input
                           type="number"
                           step="0.5"
@@ -652,12 +954,23 @@ export function SubmissionDetailReview(model: ReturnType<typeof useGrading>) {
                     <div className="text-xs text-slate-700 bg-slate-50 px-3 py-2 rounded-lg space-y-1">
                       <div>
                         <span className="font-medium text-slate-500">学生作答：</span>
-                        <MathText text={q.student_answer_summary} />
+                        {q.display_parts && q.display_parts.length > 0 ? (
+                          <div className="mt-1 space-y-0.5 pl-2 border-l-2 border-slate-200">
+                            {q.display_parts.map((pt) => (
+                              <div key={pt.index}>
+                                <span className="font-semibold">{pt.label}：</span>
+                                <MathText text={pt.student_answer || '未作答'} />
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <MathText text={q.student_answer_summary} />
+                        )}
                       </div>
-                      {q.ai_analysis && (
+                      {(q.display_analysis || q.ai_analysis) && (
                         <div>
-                          <span className="font-medium text-slate-500">AI 剖析：</span>
-                          <MathText text={q.ai_analysis} />
+                          <span className="font-medium text-slate-500">剖析与反馈：</span>
+                          <MathText text={q.display_analysis || q.ai_analysis || ''} />
                         </div>
                       )}
                     </div>

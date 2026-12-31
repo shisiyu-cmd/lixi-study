@@ -1,6 +1,6 @@
 import { AlertCircle, ArrowLeft, Check, CheckCircle2, Save } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { marks, RubricEditor } from '../../components/Answers'
+import { buildQuestionReviewPayload, RubricEditor, supportsStepMarks } from '../../components/Answers'
 import { PageImage } from '../grading/Evidence'
 import { ReviewActions } from '../grading/ReviewActions'
 import { MathText } from '../../components/MathText'
@@ -78,23 +78,7 @@ export function MobileLightReview({ submissionId, onBack, onChanged }: Props) {
               adjustment_reason: '教师在移动端轻复核台确认按已核对题目调整原卷满分',
             }
           : {}),
-        questions: sub.questions.map((q) => {
-          const obt = Number(q.obtained_score || 0)
-          const mx = Number(q.max_score || 0)
-          const ok = obt >= mx * 0.99
-          return {
-            id: q.id,
-            appeal_id: q.appeal_id,
-            marks: marks(q, sub, !confirm),
-            obtained_score: obt,
-            max_score: mx,
-            is_correct: ok,
-            error_type: ok ? null : q.error_type || null,
-            ai_analysis: q.ai_analysis,
-            knowledge_node_ids: q.knowledge_node_ids,
-            teacher_verified: confirm,
-          }
-        }),
+        questions: sub.questions.map((q) => buildQuestionReviewPayload(q, sub, { confirm })),
       })
       setSub(updated)
       onChanged()
@@ -235,7 +219,7 @@ export function MobileLightReview({ submissionId, onBack, onChanged }: Props) {
       ) : (
         <div className="space-y-2.5">
           {sub.questions.map((q) => {
-            const rubric = sub.parser_provider === 'rubric' && Boolean(q.rubric?.length)
+            const rubric = supportsStepMarks(q, sub)
             const full = Number(q.obtained_score) >= Number(q.max_score) * 0.99
             return (
               <Card key={q.id} className="p-3.5 space-y-2.5">
@@ -332,12 +316,16 @@ export function MobileLightReview({ submissionId, onBack, onChanged }: Props) {
 
                 {q.student_answer_summary && (
                   <div className="text-[11px] text-slate-500">
-                    作答摘要：<span className="text-slate-700">{q.student_answer_summary}</span>
+                    作答摘要：<span className="text-slate-700"><MathText text={q.student_answer_summary} /></span>
                   </div>
                 )}
 
                 {editable && rubric && (
-                  <RubricEditor q={q} change={(patch) => updateQuestion(q.id, patch)} />
+                  <RubricEditor
+                    q={q}
+                    label={sub.parser_provider === 'rubric' ? '按步骤评分' : '按空核对评分'}
+                    change={(patch) => updateQuestion(q.id, patch)}
+                  />
                 )}
                 {editable && !full && (
                   <Select

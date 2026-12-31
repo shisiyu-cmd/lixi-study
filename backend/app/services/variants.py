@@ -64,7 +64,17 @@ def _candidate_question_bank_templates(
 
     def tier_sorted(items):
         items = list(items)
-        rng.shuffle(items)  # Stable sort below only randomizes ties within the same tier.
+        rng.shuffle(items)  # Stable sort below only randomizes ties within the same tier/depth bucket.
+        if tier_pref == "hard" and band <= 48:
+            # Prefer true Gaokao-caliber high-depth templates (p_estimate <= 38) on hard/capstone slots.
+            return sorted(
+                items,
+                key=lambda t: (
+                    t.tier != tier_pref,
+                    0 if t.p_estimate <= 38 else 1,
+                    abs(int(t.p_estimate) - int(band)),
+                ),
+            )
         return sorted(items, key=lambda t: t.tier != tier_pref)
 
     if question_kind == "multi_choice":
@@ -162,12 +172,20 @@ def ensure_section_slots(
     stage: str | None = None,
     subject: str | None = None,
     locked_indices: set[int] | None = None,
+    plan_seed: int = 0,
 ):
     """Swap planned nodes so blueprint experiment / multi-choice / innovation sections are backed by real templates."""
     if not section_specs:
         return selection
+    import hashlib
     from app.services.paper_plan.contracts import infer_question_kind
     from app.services.paper_plan.validate import compatible_innovation_codes, compatible_innovation_count
+
+    if plan_seed:
+        seed_bytes = hashlib.sha256(f"slots:{int(plan_seed)}:{stage or ''}:{subject or ''}".encode("utf-8")).digest()
+        slot_rng: Any = random.Random(int.from_bytes(seed_bytes[:8], "big"))
+    else:
+        slot_rng = random
 
     flat = _flatten_section_slots(section_specs)
     sel = list(selection)
@@ -346,7 +364,7 @@ def ensure_section_slots(
                      and not any(w in flat[j][1] for w in ("实验", "多项选择", "多选"))))
             ]
             if available:
-                j = random.choice(available)
+                j = slot_rng.choice(available)
                 chosen, other_band = sel[j]
                 sel[j] = (node, other_band)
                 sel[idx] = (chosen, band)
@@ -486,6 +504,20 @@ def _scale_sub_questions(subs: list[dict], target_points: int | None) -> list[di
 
 
 _UNIT_CN_MAP = (
+    ("焦耳每千克摄氏度", "J/(kg*degC)"),
+    ("焦每千克摄氏度", "J/(kg*degC)"),
+    ("米每二次方秒", "m/s^2"),
+    ("米每平方秒", "m/s^2"),
+    ("千米每小时", "km/h"),
+    ("公里每小时", "km/h"),
+    ("克每立方厘米", "g/cm^3"),
+    ("千克每立方米", "kg/m^3"),
+    ("千焦每摩尔", "kJ/mol"),
+    ("焦耳每千克", "J/kg"),
+    ("焦每千克", "J/kg"),
+    ("千米每时", "km/h"),
+    ("摩尔每升", "mol/L"),
+    ("米每秒", "m/s"),
     ("米/秒²", "m/s^2"),
     ("米/秒^2", "m/s^2"),
     ("米/秒", "m/s"),
@@ -546,8 +578,17 @@ _UNIT_CN_MAP = (
     ("度", "degree"),
 )
 
+_COUNT_CLASSIFIERS: frozenset[str] = frozenset(
+    ("个", "条", "倍", "只", "次", "种", "对", "份", "根", "段", "组", "人", "粒", "颗", "株", "枚", "块", "支", "盏", "名", "道", "页")
+)
+
+# Balanced parenthesized compound unit tokens like mol/(L*s), J/(kg*degC), m/s^2, kg*m/s^2
+_UNIT_ATOM = r"(?:[A-Za-zΩμ℃°]+(?:\^?-?[1-3])?|\([A-Za-zΩμ℃°]+(?:[·*⋅/][A-Za-zΩμ℃°]+(?:\^?-?[1-3])?)*\)(?:\^?-?[1-3])?)"
 _UNIT_EXPR_RE = re.compile(
-    r"^(?P<num>.+?)\s*(?P<unit>(?:[A-Za-zΩμ℃°]+(?:[·*/][A-Za-zΩμ℃°]+)*(?:\^?-?[1-3])?)+)$"
+    rf"^(?P<num>.+?)\s*(?P<unit>{_UNIT_ATOM}(?:[·*⋅/]{_UNIT_ATOM})*)$"
+)
+_UNIT_SCALE_PREFIX_RE = re.compile(
+    r"^(?:[×*·⋅]\s*)?10\s*(?:\^\s*\{?([+-]?\d{1,2})\}?|([⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+))\s+(.+)$"
 )
 
 
@@ -555,17 +596,25 @@ def _normalize_unit_str(raw_unit: str) -> str:
     u = (raw_unit or "").strip()
     if not u:
         return ""
+    u = re.sub(r"\^\{\s*([+-]?\d{1,2})\s*\}", r"^\1", u)
     u = (
-        u.replace("⁻¹", "^-1")
+        u.replace("％", "%")
+        .replace("（", "(")
+        .replace("）", ")")
+        .replace("／", "/")
+        .replace("⁻¹", "^-1")
         .replace("⁻²", "^-2")
         .replace("⁻³", "^-3")
         .replace("²", "^2")
         .replace("³", "^3")
         .replace("−", "-")
+        .replace("－", "-")
         .replace("·", "*")
         .replace("⋅", "*")
         .replace("×", "*")
     )
+    if u == "%" or u in _COUNT_CLASSIFIERS:
+        return u
     for cn, en in _UNIT_CN_MAP:
         if cn in u:
             u = u.replace(cn, en)
@@ -584,30 +633,104 @@ def _normalize_unit_str(raw_unit: str) -> str:
     return u.strip()
 
 
+def parse_unit_spec(raw_unit: str) -> tuple[str, sp.Expr, str]:
+    """Parse a target or supplied unit string into ``(kind, scale, canonical_unit)``.
+
+    - ``("none", 1, "")``: dimensionless / no unit
+    - ``("percent", 1, "%")``: percentage points (e.g. unit='%', expected='80' <-> '80%' <-> '80 %')
+    - ``("classifier", 1, "倍")``: exact Chinese countable classifier (whitelist only, never interchangeable)
+    - ``("physical", 10**k, pint_unit)``: physical unit with optional leading power-of-10 scale (e.g. '10^-4 T')
+    Raises ``ValueError`` if ``raw_unit`` is non-empty and unrecognized/invalid.
+    """
+    raw = (raw_unit or "").strip().replace("％", "%").replace("（", "(").replace("）", ")").replace("／", "/")
+    if not raw:
+        return "none", sp.Integer(1), ""
+    if raw == "%":
+        return "percent", sp.Integer(1), "%"
+    if raw in _COUNT_CLASSIFIERS:
+        return "classifier", sp.Integer(1), raw
+
+    scale: sp.Expr = sp.Integer(1)
+    unit_part = raw
+    m_scale = _UNIT_SCALE_PREFIX_RE.fullmatch(raw)
+    if m_scale:
+        exp_str = m_scale.group(1) or m_scale.group(2).translate(_SUP_MAP)
+        exp_i = int(exp_str)
+        if not -40 <= exp_i <= 40:
+            raise ValueError("单位倍率超出范围")
+        scale = sp.Integer(10) ** exp_i
+        unit_part = m_scale.group(3).strip()
+
+    norm = _normalize_unit_str(unit_part)
+    if not norm or norm == "%" or norm in _COUNT_CLASSIFIERS:
+        if scale != 1:
+            raise ValueError("单位格式无效")
+        if norm == "%":
+            return "percent", sp.Integer(1), "%"
+        if norm in _COUNT_CLASSIFIERS:
+            return "classifier", sp.Integer(1), norm
+        raise ValueError("单位格式无效")
+    # Validate physical unit with pint (reject garbage like '哈哈' or unbalanced parens)
+    if not re.search(r"[A-Za-z]", norm):
+        raise ValueError(f"无法识别单位：{raw_unit}")
+    try:
+        units().Unit(norm)
+    except Exception as exc:
+        raise ValueError(f"无法识别单位：{raw_unit}") from exc
+    return "physical", scale, norm
+
+
 def _split_value_and_unit(raw: str) -> tuple[str, str]:
     text = (raw or "").strip()
     if not text:
         return "", ""
-    # Normalize Unicode superscript exponents on unit tails before regex matching (e.g. m/s², mol·L⁻¹)
+    # Normalize LaTeX brace exponents, Unicode superscript exponents & fullwidth punctuation on unit tails
+    probe = re.sub(r"\^\{\s*([+-]?\d{1,2})\s*\}", r"^\1", text)
     probe = (
-        text.replace("⁻¹", "^-1")
+        probe.replace("％", "%")
+        .replace("（", "(")
+        .replace("）", ")")
+        .replace("／", "/")
+        .replace("⁻¹", "^-1")
         .replace("⁻²", "^-2")
         .replace("⁻³", "^-3")
         .replace("²", "^2")
         .replace("³", "^3")
     )
-    # Replace Chinese unit suffixes before regex matching
+    # 1. Trailing percent sign (reject repeated '%%' / '% %' by NOT stripping them)
+    if probe.endswith("%"):
+        head = probe[:-1].strip()
+        if head and not head.endswith("%"):
+            return head, "%"
+        return text, ""
+    # 2. Trailing Chinese compound/physical units (longest-first, so 米/秒 matches before 秒!)
     for cn, en in _UNIT_CN_MAP:
         if probe.endswith(cn):
             head = probe[: -len(cn)].strip()
             if head:
                 return head, en
-    # Handle trailing Ω / ℃ / ° directly
+    # 3. Trailing Chinese countable classifiers (exact single-char whitelist, e.g. 400倍, 3个, 128条, 500只)
+    if len(probe) >= 2 and probe[-1] in _COUNT_CLASSIFIERS:
+        head = probe[:-1].strip()
+        if head and re.search(r"[0-9)０-９]$", head):
+            return head, probe[-1]
+    # 4. Trailing Ω / ℃ / ° directly
     for sym, en in (("kΩ", "kohm"), ("MΩ", "Mohm"), ("Ω", "ohm"), ("℃", "degC"), ("°C", "degC"), ("°", "degree")):
         if probe.endswith(sym):
             head = probe[: -len(sym)].strip()
             if head:
                 return head, en
+    # 5. Trailing compound unit with Chinese numerator/denominator, e.g. J/(kg·℃) -> normalize tail after space first
+    m_sp = re.fullmatch(r"(?P<num>.+?)\s+(?P<unit>[^\s]+)", probe)
+    if m_sp:
+        n_cand, u_cand = m_sp.group("num").strip(), m_sp.group("unit").strip()
+        if u_cand and re.search(r"[A-Za-zΩμ℃°]", u_cand) and not re.fullmatch(r"[eE][+-]?\d+|pi|sqrt", u_cand, re.I):
+            try:
+                parse_unit_spec(u_cand)
+                return n_cand, u_cand
+            except ValueError:
+                pass
+    # 6. Glued or spaced ASCII/parenthesized physical unit tail (e.g. 0.2mol/(L·s), 5m/s, 2.5×10^-4 T, 2e8 m/s)
     m = _UNIT_EXPR_RE.fullmatch(probe)
     if not m:
         return text, ""
@@ -617,6 +740,9 @@ def _split_value_and_unit(raw: str) -> tuple[str, str]:
     if low_u in ("pi", "sqrt", "e") or re.fullmatch(r"e[+-]?\d+", low_u):
         return text, ""
     if num_part.endswith(("e", "E")) and re.fullmatch(r"[+-]?\d+", unit_part):
+        return text, ""
+    # Ensure unit_part actually contains a unit letter/symbol (not pure '(2)')
+    if not re.search(r"[A-Za-zΩμ℃°]", unit_part):
         return text, ""
     return num_part, unit_part
 
@@ -725,16 +851,7 @@ def units():
     return pint.UnitRegistry()
 
 
-def _value_in_unit(raw: str, target_unit: str = "") -> sp.Expr:
-    """Convert the entire quantity, preserving exact values through affine conversions."""
-    num, supplied = _split_value_and_unit(raw)
-    if not supplied:
-        return value(raw)
-    su, tu = _normalize_unit_str(supplied), _normalize_unit_str(target_unit)
-    if not tu:
-        # A dimensionless answer must not silently discard a physical unit.
-        return value(raw)
-    magnitude = value(num)
+def _convert_physical_exact(magnitude: sp.Expr, su: str, tu: str) -> sp.Expr:
     if su == tu:
         return magnitude
     registry = units()
@@ -743,6 +860,81 @@ def _value_in_unit(raw: str, target_unit: str = "") -> sp.Expr:
     offset = sp.nsimplify(float(zero), tolerance=1e-9, rational=True)
     scale = sp.nsimplify(float(one - zero), tolerance=1e-9, rational=True)
     return magnitude * scale + offset
+
+
+def _value_in_unit_spec(raw: str, target_spec: tuple[str, sp.Expr, str]) -> sp.Expr:
+    """Parse ``raw`` into the scale and unit defined by ``target_spec``."""
+    t_kind, t_scale, t_unit = target_spec
+    num, supplied = _split_value_and_unit(raw)
+    if not supplied:
+        return value(raw)
+
+    s_kind, s_scale, s_unit = parse_unit_spec(supplied)
+    magnitude = value(num)
+
+    if t_kind == "none":
+        if s_kind == "percent":
+            return magnitude / sp.Integer(100)
+        # A dimensionless answer must not silently discard a physical or classifier unit.
+        raise ValueError(f"无单位题目不可附带单位「{supplied}」")
+
+    if t_kind == "percent":
+        if s_kind == "percent":
+            return magnitude
+        raise ValueError(f"单位「{supplied}」与要求单位「%」不匹配")
+
+    if t_kind == "classifier":
+        if s_kind == "classifier" and s_unit == t_unit:
+            return magnitude
+        raise ValueError(f"量词「{supplied}」与要求单位「{t_unit}」不匹配")
+
+    # t_kind == "physical"
+    if s_kind != "physical":
+        raise ValueError(f"单位「{supplied}」与要求单位「{t_unit}」量纲不匹配")
+    eff_mag = magnitude * s_scale
+    in_base = _convert_physical_exact(eff_mag, s_unit, t_unit)
+    return in_base / t_scale if t_scale != 1 else in_base
+
+
+def _value_in_unit(raw: str, target_unit: str = "") -> sp.Expr:
+    """Convert the entire quantity, preserving exact values through affine conversions."""
+    spec = parse_unit_spec(target_unit)
+    return _value_in_unit_spec(raw, spec)
+
+
+def parse_standard_numeric(expected, unit: str = "") -> tuple[sp.Expr, tuple[str, sp.Expr, str]]:
+    """Parse and validate a standard numeric answer + optional target unit into ``(expected_value, target_spec)``.
+
+    Pure, deterministic, reusable across save/dispatch validation AND grading:
+    - Preserves numeric ``0``.
+    - Normalizes compatible inline units on ``expected`` (e.g. key='5米/秒', unit='m/s' -> 5 in m/s).
+    - Raises ``ValueError`` if key is empty/unparseable/non-finite or unit-incompatible (e.g. key='5 kg', unit='m/s').
+    """
+    exp_str = "" if expected is None else str(expected).strip()
+    if not exp_str:
+        raise ValueError("缺少数值标准答案")
+    exp_clean = _clean_student_numeric(exp_str, has_unit=bool((unit or "").strip()))
+    unit_str = (unit or "").strip()
+    if unit_str:
+        target_spec = parse_unit_spec(unit_str)
+        exp_val = _value_in_unit_spec(exp_clean, target_spec)
+    else:
+        num_part, inline_u = _split_value_and_unit(exp_clean)
+        if inline_u:
+            inline_spec = parse_unit_spec(inline_u)
+            if inline_spec[0] == "percent":
+                # Bare dimensionless question whose key is e.g. '50%': store dimensionless ratio 0.5
+                target_spec = ("none", sp.Integer(1), "")
+                exp_val = value(num_part) / sp.Integer(100)
+            else:
+                target_spec = inline_spec
+                exp_val = value(num_part)
+        else:
+            target_spec = ("none", sp.Integer(1), "")
+            exp_val = value(exp_clean)
+    if not exp_val.is_real or not exp_val.is_finite:
+        raise ValueError("标准答案不是有限实数")
+    return exp_val, target_spec
 
 
 _CN_DIGITS = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
@@ -774,11 +966,64 @@ def _parse_cn_int(word: str) -> int | None:
     return total if total > 0 else None
 
 
+_DIR_PHRASE_CORE = (
+    r"(?:垂直于?纸面向里|垂直于?纸面向外|沿斜面向上|沿斜面向下"
+    r"|向右斜上方|向右斜下方|向左斜上方|向左斜下方|斜向右上方|斜向右下方|斜向左上方|斜向左下方"
+    r"|斜向右上|斜向右下|斜向左上|斜向左下|斜向右|斜向左|斜向上|斜向下"
+    r"|向右上方|向右下方|向左上方|向左下方|向右上|向右下|向左上|向左下"
+    r"|右斜上方|右斜下方|左斜上方|左斜下方|右上方|右下方|左上方|左下方"
+    r"|东北方向|东南方向|西北方向|西南方向|向东北|向东南|向西北|向西南"
+    r"|水平向右|水平向左|竖直向上|竖直向下"
+    r"|顺时针|逆时针|向右|向左|向上|向下|向东|向西|向北|向南"
+    r"|朝右|朝左|朝上|朝下)"
+    r"(?:\s*(?:倾斜|斜向|偏\s*[上下左右东南西北]\s*(?:约?\s*\d+(?:\.\d+)?\s*(?:°|度))?))?"
+)
+_DIR_CLAUSE_BODY = (
+    r"(?:(?:方向(?:为|是)?)?"
+    r"(?:(?:并非|不是|绝非|非|不(?:为|是)?|与|跟|同|和|偏离|偏转|可能|也许|大概|大约)\s*)?"
+    + _DIR_PHRASE_CORE
+    + r"(?:\s*(?:的?方向)?相反)?"
+    + r"(?:\s*(?:而是|或者?|还是|且|和|、|,|，|/|并?非|不是|也?不(?:是)?|与)\s*"
+    + r"(?:(?:并非|不是|绝非|非|不(?:为|是)?|与|跟|同|和|偏离|偏转|可能|也许|大概)\s*)?"
+    + r"(?:"
+    + _DIR_PHRASE_CORE
+    + r"|(?:水平(?:线|方向|面)?|竖直(?:线|方向)?|斜面)?\s*(?:成|呈|夹角(?:为|是)?)\s*[+-]?\d+(?:\.\d+)?\s*(?:°|度)角?"
+    + r"|(?:仰角|俯角|偏角|倾角|夹角)\s*(?:为|是|约)?\s*[+-]?\d+(?:\.\d+)?\s*(?:°|度)角?"
+    + r")"
+    + r"(?:\s*(?:的?方向)?相反)?)*"
+    + r"(?:\s*[+-]?\d+(?:\.\d+)?\s*(?:°|度)角?)?)"
+)
+_TRAILING_DIR_EXPLICIT_RE = re.compile(
+    r"(?:[\s,，、；;]+|(?<=[A-Za-z0-9°Ω℃牛顿米秒安伏欧瓦焦赫帕克升时分%％]))"
+    r"方向(?:为|是)?[\u4e00-\u9fffA-Za-z0-9°.\s、，,/+-]+$"
+)
+_TRAILING_DIR_DIRECT_RE = re.compile(
+    r"(?:[\s,，、；;]+|(?<=[A-Za-z°Ω℃牛顿米秒安伏欧瓦焦赫帕克升时分%％]))"
+    + _DIR_CLAUSE_BODY
+    + r"$"
+)
+_LEADING_DIR_RE = re.compile(r"^" + _DIR_CLAUSE_BODY + r"[\s,，、；;]+(?=[+-]?\d)")
+
+
+def _strip_direction_for_numeric(s: str) -> str:
+    """Strip recognized leading/trailing physics direction clauses while rejecting arbitrary non-direction prose."""
+    out = _TRAILING_DIR_EXPLICIT_RE.sub("", s).strip()
+    if out == s:
+        out = _TRAILING_DIR_DIRECT_RE.sub("", s).strip()
+    if out == s:
+        out = _LEADING_DIR_RE.sub("", s).strip()
+    # Only accept stripping when a numeric/symbolic quantity remains
+    if out and re.search(r"\d", out):
+        return out
+    return s
+
+
 def _clean_student_numeric(raw: str, *, has_unit: bool) -> str:
     """Safely strip common Chinese exam answer wrappers without ever accepting prose/garbage."""
     s = (raw or "").strip()
     if not s:
         return ""
+    s = s.translate(_FW_NUM_MAP)
     s = (
         s.replace("－", "-")
         .replace("−", "-")
@@ -793,20 +1038,33 @@ def _clean_student_numeric(raw: str, *, has_unit: bool) -> str:
     # Strip benign leading wrappers like '答：12', '答案是3', '结果为 5', 'x = 5'
     s = re.sub(r"^(?:(?:参考)?答案(?:是|为)?|答(?:是|为)?|结果(?:是|为)?|解得|解|为|是)\s*:?\s*", "", s).strip()
     s = re.sub(r"^[a-zA-Z]\s*=\s*", "", s).strip()
-    # Strip trailing direction clause on physics vector quantities (direction conflict is checked separately in grading.py)
-    if has_unit:
-        s = re.sub(r"[\s,]+方向(?:水平|竖直|沿斜面|垂直)?[\u4e00-\u9fffA-Za-z0-9°]+$", "", s).strip()
+    # Strip recognized physics direction clauses (direction semantics/negation/conflicts are checked separately in grading.py)
+    s = _strip_direction_for_numeric(s)
     # Handle mixed fractions like '3又1/4' or '-2又3/5'
     m_mix = re.fullmatch(r"([+-])?\s*(\d+)\s*又\s*(\d+)\s*/\s*(\d+)", s)
     if m_mix and int(m_mix.group(4)) != 0:
         sign = "-" if m_mix.group(1) == "-" else ""
         return f"{sign}({m_mix.group(2)}+{m_mix.group(3)}/{m_mix.group(4)})"
-    # Handle Chinese spoken fractions ('二分之三', '七分之零') and percentages ('百分之二十五', '百分之零')
-    m_cnpct = re.fullmatch(r"(负)?百分之([一二两三四五六七八九十百零]+)", s)
-    if m_cnpct and not has_unit:
+    # Handle Chinese spoken percentages ('百分之八十', '百分之80', '百分之25.5', '百分之零')
+    m_cnpct_num = re.fullmatch(r"(负)?百分之\s*([+-]?\d+(?:\.\d+)?)", s)
+    if m_cnpct_num:
+        sign = "-" if m_cnpct_num.group(1) else ""
+        if has_unit:
+            return f"{sign}{m_cnpct_num.group(2)}%"
+        return f"({sign}{m_cnpct_num.group(2)}/100)"
+    m_cnpct = re.fullmatch(r"(负)?百分之([一二两三四五六七八九十百零]+)(?:点([零一二三四五六七八九]+))?", s)
+    if m_cnpct:
         num = _parse_cn_int(m_cnpct.group(2))
         if num is not None:
-            return f"({'-' if m_cnpct.group(1) else ''}{num}/100)"
+            dec_part = ""
+            if m_cnpct.group(3):
+                dec_digits = "".join(str(_CN_DIGITS[ch]) for ch in m_cnpct.group(3) if ch in _CN_DIGITS)
+                if len(dec_digits) == len(m_cnpct.group(3)):
+                    dec_part = "." + dec_digits
+            sign = "-" if m_cnpct.group(1) else ""
+            if has_unit:
+                return f"{sign}{num}{dec_part}%"
+            return f"({sign}{num}{dec_part}/100)"
     m_cn = re.fullmatch(r"(负)?([一二两三四五六七八九十百零]+)分之([一二两三四五六七八九十百零]+)", s)
     if m_cn:
         den = _parse_cn_int(m_cn.group(2))
@@ -846,11 +1104,9 @@ def equal(answer, expected, unit="", rel_tol: float = 0.0, abs_tol: float = 0.0)
         exp_str = ("" if expected is None else str(expected)).strip()
         if not ans_str or not exp_str:
             return False
-        exp_num_part, exp_inline_unit = _split_value_and_unit(exp_str)
-        effective_unit = _normalize_unit_str(unit) or _normalize_unit_str(exp_inline_unit)
-        ans_clean = _clean_student_numeric(ans_str, has_unit=bool(effective_unit))
-        exp_val = value(exp_num_part) if exp_inline_unit and not unit else value(exp_str)
-        ans_val = _value_in_unit(ans_clean, effective_unit)
+        exp_val, target_spec = parse_standard_numeric(exp_str, unit)
+        ans_clean = _clean_student_numeric(ans_str, has_unit=(target_spec[0] != "none"))
+        ans_val = _value_in_unit_spec(ans_clean, target_spec)
         diff = sp.simplify(ans_val - exp_val)
         if diff == 0:
             return True
@@ -877,16 +1133,15 @@ def diagnose_numeric_error(answer: str, expected, unit: str = "") -> tuple[str, 
     exp_str = ("" if expected is None else str(expected)).strip()
     if not ans_str:
         return "未作答/时间不足", "未作答"
-    exp_num_part, exp_inline_unit = _split_value_and_unit(exp_str)
-    effective_unit = _normalize_unit_str(unit) or _normalize_unit_str(exp_inline_unit)
     try:
-        exp_val = value(exp_num_part) if exp_inline_unit and not unit else value(exp_str)
+        exp_val, target_spec = parse_standard_numeric(exp_str, unit)
     except Exception:
         return "计算失误", "答案不符"
 
-    # Check if student wrote an incompatible unit with a valid numeric part
-    num_part, supplied = _split_value_and_unit(ans_str)
-    if supplied and effective_unit:
+    ans_clean = _clean_student_numeric(ans_str, has_unit=(target_spec[0] != "none"))
+    # Check if student wrote an incompatible unit/classifier with a valid numeric part
+    num_part, supplied = _split_value_and_unit(ans_clean)
+    if supplied and target_spec[0] != "none":
         num_valid = False
         num_val = None
         try:
@@ -896,17 +1151,17 @@ def diagnose_numeric_error(answer: str, expected, unit: str = "") -> tuple[str, 
             num_valid = False
         if num_valid:
             try:
-                _value_in_unit(ans_str, effective_unit)
+                _value_in_unit_spec(ans_clean, target_spec)
             except Exception:
                 try:
                     if num_val is not None and sp.simplify(num_val - exp_val) == 0:
-                        return "单位换算疏漏", f"数值正确但单位「{supplied}」与要求单位「{unit or effective_unit}」量纲不匹配"
+                        return "单位换算疏漏", f"数值正确但单位「{supplied}」与要求单位「{unit or target_spec[2]}」量纲不匹配"
                 except Exception:
                     pass
-                return "单位换算疏漏", f"单位「{supplied}」格式或量纲有误（应为 {unit or effective_unit}）"
+                return "单位换算疏漏", f"单位「{supplied}」格式或量纲有误（应为 {unit or target_spec[2]}）"
 
     try:
-        ans_val = _value_in_unit(ans_str, effective_unit)
+        ans_val = _value_in_unit_spec(ans_clean, target_spec)
         a_f = float(ans_val.evalf())
         e_f = float(exp_val.evalf())
     except Exception:
@@ -918,7 +1173,7 @@ def diagnose_numeric_error(answer: str, expected, unit: str = "") -> tuple[str, 
     if e_f != 0 and a_f != 0:
         ratio = abs(a_f / e_f)
         # Order of magnitude or common unit-factor errors (10^k, 3.6, 60, 1000)
-        for mult in (10, 100, 1000, 1e4, 1e5, 1e6, 3.6, 60, 3600):
+        for mult in (10, 100, 1000, 1e4, 1e5, 1e6, 1e8, 3.6, 60, 3600):
             if abs(ratio - mult) / mult < 1e-3 or abs(ratio - 1.0 / mult) * mult < 1e-3:
                 return "单位换算疏漏", "结果相差常见数量级或单位换算倍率，请核对单位换算"
         for factor_k in (2.0, 0.5, float(sp.pi.evalf()), 1.0 / float(sp.pi.evalf())):
@@ -1235,13 +1490,20 @@ def _build_ramped_bands(count: int, target: int) -> list[int]:
         return []
     if count == 1:
         return [t]
-    half = min(18, 90 - t, t - 35)
-    if half >= 4:
-        hi, lo = t + half, t - half
-    elif t >= 87:
-        hi, lo = 90, max(82, 2 * t - 90)
+    # Keep high-difficulty targets (<=45) genuinely inside the 'hard' band (<=52) while preserving a smooth ramp.
+    if t <= 45:
+        lo = max(35, t - 7)
+        hi = min(52, max(lo + 4, t + 7)) if count >= 2 else t
+        if t <= 37:
+            lo, hi = 35, min(39, t + 4)
     else:
-        lo, hi = 35, min(43, 2 * t - 35)
+        half = min(18, 90 - t, t - 35)
+        if half >= 4:
+            hi, lo = t + half, t - half
+        elif t >= 87:
+            hi, lo = 90, max(82, 2 * t - 90)
+        else:
+            lo, hi = 35, min(43, 2 * t - 35)
     bands = [int(round(hi - (hi - lo) * i / (count - 1))) for i in range(count)]
     # Nudge gently if rounding drifted beyond ±1 while preserving strict monotonicity
     while len(bands) > 1 and sum(bands) - t * count > count:

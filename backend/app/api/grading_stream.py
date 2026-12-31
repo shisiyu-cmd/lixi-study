@@ -353,6 +353,19 @@ def batch_free_photo_upload(
         for st_id in sid_list
     )
     pref_agent_batch, pref_name_batch = resolve_agent_for_job_type(tenant, "grade_submission")
+    if not demo_mode and not use_agent_batch:
+        _, _, resolved_batch_key_pre, _ = resolve_provider_runtime(
+            base_url_override=base_url,
+            model_override=model,
+        )
+        if not resolved_batch_key_pre:
+            from app.services.agent_bridge import describe_unmatched_vision_route
+
+            mismatch_msg = describe_unmatched_vision_route(
+                db, tenant, subject=subject, student_id=sid_list[0] if sid_list else None
+            )
+            if mismatch_msg:
+                raise HTTPException(422, mismatch_msg)
 
     def _preprocess_and_parse(
         st_id: int, fname: str | None, ext: str | None, raw_bytes: bytes | None, cached_master: list[dict] | None

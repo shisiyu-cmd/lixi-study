@@ -2,7 +2,7 @@ from collections import Counter, defaultdict
 from datetime import date
 
 from sqlalchemy import and_, func, or_
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.config import get_settings
 from app.models.entities import (
@@ -13,6 +13,7 @@ from app.models.entities import (
     Student,
     StudentMasterySnapshot,
 )
+from app.services.grading_evidence import collect_question_assessments
 
 
 def confirmed_submission_clause():
@@ -48,9 +49,11 @@ def recompute_student_mastery(
         .join(Exam, ExamSubmission.exam_id == Exam.id)
         .options(
             joinedload(ExamSubmission.exam),
-            joinedload(ExamSubmission.questions)
-            .joinedload(QuestionRecord.knowledge_links)
+            selectinload(ExamSubmission.questions)
+            .selectinload(QuestionRecord.knowledge_links)
             .joinedload(QuestionKnowledgeLink.knowledge_node),
+            selectinload(ExamSubmission.questions).selectinload(QuestionRecord.appeals),
+            selectinload(ExamSubmission.questions).joinedload(QuestionRecord.evidence),
         )
         .filter(
             ExamSubmission.tenant_id == student.tenant_id,
@@ -61,6 +64,8 @@ def recompute_student_mastery(
         )
         .all()
     )
+
+    excluded_qids, _ = collect_question_assessments(db, submissions)
 
     # Sync snapshots in DB
     existing = {
@@ -73,12 +78,58 @@ def recompute_student_mastery(
         .all()
     }
 
-    updated = _calculate_snapshots(student, subject, submissions, existing, db)
+    updated = _calculate_snapshots(
+        student, subject, submissions, existing, db, excluded_qids=excluded_qids
+    )
     if commit:
         db.commit()
     else:
         db.flush()
     return updated
+
+
+def live_student_weakness_weights(
+    db: Session,
+    students: list[Student],
+    subject: str,
+) -> dict[int, dict[int, int]]:
+    """Compute live per-student node weakness weights (100 - mastery) strictly from valid non-suspect evidence."""
+    if not students:
+        return {}
+    by_id = {s.id: s for s in students}
+    submissions = (
+        db.query(ExamSubmission)
+        .join(Exam, ExamSubmission.exam_id == Exam.id)
+        .options(
+            joinedload(ExamSubmission.exam),
+            selectinload(ExamSubmission.questions)
+            .selectinload(QuestionRecord.knowledge_links)
+            .joinedload(QuestionKnowledgeLink.knowledge_node),
+            selectinload(ExamSubmission.questions).selectinload(QuestionRecord.appeals),
+            selectinload(ExamSubmission.questions).joinedload(QuestionRecord.evidence),
+        )
+        .filter(
+            ExamSubmission.student_id.in_(list(by_id.keys())),
+            Exam.subject == subject,
+            confirmed_submission_clause(),
+        )
+        .all()
+    )
+    excluded_qids, _ = collect_question_assessments(db, submissions)
+    subs_by_student: dict[int, list[ExamSubmission]] = defaultdict(list)
+    for sub in submissions:
+        st = by_id.get(sub.student_id)
+        if st and sub.tenant_id == st.tenant_id and sub.exam and sub.exam.stage == st.stage:
+            subs_by_student[st.id].append(sub)
+
+    out: dict[int, dict[int, int]] = defaultdict(dict)
+    for st in students:
+        snaps = _calculate_snapshots(
+            st, subject, subs_by_student.get(st.id, []), {}, excluded_qids=excluded_qids
+        )
+        for snap in snaps:
+            out[st.id][snap.knowledge_node_id] = int(100 - snap.mastery_score)
+    return out
 
 
 def _effective_link_weights(links: list[QuestionKnowledgeLink], subject: str) -> list[tuple[QuestionKnowledgeLink, float]]:
@@ -102,7 +153,15 @@ def _effective_link_weights(links: list[QuestionKnowledgeLink], subject: str) ->
     return [(lnk, w / total_w) for lnk, w in zip(relevant, raw_weights)]
 
 
-def _calculate_snapshots(student, subject, submissions, existing, db=None):
+def _calculate_snapshots(
+    student,
+    subject,
+    submissions,
+    existing,
+    db=None,
+    *,
+    excluded_qids: set[int] | None = None,
+):
     today = date.today()
     # node_id -> accumulators
     stats: dict[int, dict] = defaultdict(
@@ -125,7 +184,7 @@ def _calculate_snapshots(student, subject, submissions, existing, db=None):
         time_weight = 0.5 ** (days_ago / 45.0)
 
         for q in sub.questions:
-            if q.max_score <= 0:
+            if q.max_score <= 0 or (excluded_qids and q.id in excluded_qids):
                 continue
             for link, attr_weight in _effective_link_weights(list(q.knowledge_links or []), subject):
                 node = link.knowledge_node

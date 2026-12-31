@@ -438,31 +438,46 @@ async def stream_workbench_jobs(
     limit: int = 12,
     once: bool = False,
     ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
-    db: Session = Depends(get_db),
 ):
     """Real-time SSE stream pushing Agent collaboration job updates for the current workspace."""
     tenant, member = ctx
-    request.state.tenant_id = tenant.id
+    tenant_id = int(tenant.id)
+    member_id = int(member.id)
+    request.state.tenant_id = tenant_id
     statuses = None if status == "all" else (status,)
     cap = max(1, min(50, int(limit or 12)))
+    db_dep = request.app.dependency_overrides.get(get_db, get_db)
 
     def _snapshot_payload() -> dict[str, Any]:
-        db.expire_all()
-        rows = list_visible_jobs(db, tenant, member, None, statuses=statuses, limit=cap, asc=False)
-        pending_n = sum(1 for j in rows if j.status in ("pending", "claimed"))
-        out = []
-        for j in rows:
-            item = serialize_job(j)
-            item["prompt"] = build_agent_prompt_for_job(j)
-            out.append(item)
-        db.rollback()
-        return {"jobs": out, "pending_count": pending_n}
+        # Always open a fresh short-lived DB session inside a worker thread so SSE never
+        # reuses a closed FastAPI dependency session, never holds SQLite connections open
+        # across idle time, and never blocks the asyncio event loop.
+        gen = db_dep()
+        sess = next(gen)
+        try:
+            t_row = sess.get(Tenant, tenant_id)
+            m_row = sess.get(TenantMembership, member_id)
+            if t_row is None or m_row is None:
+                return {"jobs": [], "pending_count": 0}
+            rows = list_visible_jobs(sess, t_row, m_row, None, statuses=statuses, limit=cap, asc=False)
+            pending_n = sum(1 for j in rows if j.status in ("pending", "claimed"))
+            out = []
+            for j in rows:
+                item = serialize_job(j)
+                item["prompt"] = build_agent_prompt_for_job(j)
+                out.append(item)
+            return {"jobs": out, "pending_count": pending_n}
+        finally:
+            try:
+                next(gen, None)
+            finally:
+                gen.close()
 
     async def _gen():
         loop = asyncio.get_running_loop()
-        q = subscribe_agent_jobs(tenant.id, loop)
+        q = subscribe_agent_jobs(tenant_id, loop)
         try:
-            snap = _snapshot_payload()
+            snap = await asyncio.to_thread(_snapshot_payload)
             yield f"event: jobs\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n"
             if once:
                 return
@@ -477,12 +492,12 @@ async def stream_workbench_jobs(
                             q.get_nowait()
                         except asyncio.QueueEmpty:
                             break
-                    snap = _snapshot_payload()
+                    snap = await asyncio.to_thread(_snapshot_payload)
                     yield f"event: jobs\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n"
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
         finally:
-            unsubscribe_agent_jobs(tenant.id, loop, q)
+            unsubscribe_agent_jobs(tenant_id, loop, q)
 
     return StreamingResponse(
         _gen(),
@@ -818,22 +833,24 @@ async def stream_system_runtime_logs(
 ):
     """Real-time SSE stream of redacted, strictly tenant-isolated runtime diagnostics & error logs."""
     tenant, member = ctx
-    request.state.tenant_id = tenant.id
+    tenant_id = int(tenant.id)
     include_system = member.role == "owner"
+    can_clear = member.role == "owner"
+    request.state.tenant_id = tenant_id
 
     async def _gen():
         loop = asyncio.get_running_loop()
         queue = subscribe_runtime_logs(loop, maxsize=200)
         try:
             snap = query_runtime_logs(
-                tenant_id=tenant.id,
+                tenant_id=tenant_id,
                 include_system=include_system,
                 min_level=level,
                 category=category,
                 query=q,
                 limit=limit,
             )
-            payload = {**snap, "can_clear": member.role == "owner"}
+            payload = {**snap, "can_clear": can_clear}
             yield f"event: snapshot\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
             if once:
                 return
@@ -844,7 +861,7 @@ async def stream_system_runtime_logs(
                     entry = await asyncio.wait_for(queue.get(), timeout=20.0)
                     if entry_matches_filters(
                         entry,
-                        tenant_id=tenant.id,
+                        tenant_id=tenant_id,
                         include_system=include_system,
                         min_level=level,
                         category=category,
@@ -912,7 +929,7 @@ def managed_worker_status_endpoint(
     ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
 ):
     tenant, member = ctx
-    return get_managed_worker_status(tenant.id, can_control=(member.role == "owner"))
+    return get_managed_worker_status(tenant.id, can_control=(member.role == "owner"), tenant=tenant)
 
 
 @router.post("/api/v1/agent-bridge/worker/start")
@@ -943,4 +960,4 @@ def managed_worker_stop_endpoint(
     db: Session = Depends(get_db),
 ):
     tenant, _ = ctx
-    return stop_managed_worker(db, tenant_id=tenant.id, can_control=True)
+    return stop_managed_worker(db, tenant_id=tenant.id, can_control=True, tenant=tenant)

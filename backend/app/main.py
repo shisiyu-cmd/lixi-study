@@ -1,9 +1,8 @@
 from contextlib import asynccontextmanager
 import secrets
 import time
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
 from app.api.deps import backfill
 from app.services.build_info import PRODUCT_VERSION
 from app.services.runtime_logs import log_event
@@ -53,6 +52,9 @@ async def lifespan(_app: FastAPI):
             seed_demo_workspace(db)
         backfill(db, demo)
         expire_accounts(db)
+        from app.services.worker_host import cleanup_orphaned_managed_tokens
+
+        cleanup_orphaned_managed_tokens(db)
     finally:
         db.close()
 
@@ -109,62 +111,86 @@ def _classify_request_category(path: str) -> str:
     return "http"
 
 
-@app.middleware("http")
-async def structured_diagnostics_middleware(request: Request, call_next):
-    req_id = request.headers.get("X-Request-Id") or secrets.token_hex(4)
-    request.state.request_id = req_id
-    t0 = time.perf_counter()
-    raw_tid = request.headers.get("X-Tenant-Id")
-    req_tid = int(raw_tid) if raw_tid and raw_tid.isdigit() else None
-    path = request.url.path
-    cat = _classify_request_category(path)
-    try:
-        response = await call_next(request)
-    except Exception as exc:
-        ms = (time.perf_counter() - t0) * 1000.0
-        eff_tid = getattr(request.state, "tenant_id", req_tid)
-        log_event(
-            "ERROR",
-            cat,
-            "http.unhandled_exception",
-            f"{request.method} {path} 发生未捕获异常：{type(exc).__name__}: {exc}",
-            tenant_id=eff_tid,
-            request_id=req_id,
-            status_code=500,
-            duration_ms=ms,
-            path=f"{request.method} {path}",
-            exc=exc,
-        )
-        raise
-    ms = (time.perf_counter() - t0) * 1000.0
-    response.headers["X-Request-Id"] = req_id
-    eff_tid = getattr(request.state, "tenant_id", req_tid)
-    # Record every >=400 error/warning automatically (skip benign 401 auth probes on /auth/me)
-    if response.status_code >= 500:
-        log_event(
-            "ERROR",
-            cat,
-            "http.5xx",
-            f"{request.method} {path} 返回 HTTP {response.status_code}",
-            tenant_id=eff_tid,
-            request_id=req_id,
-            status_code=response.status_code,
-            duration_ms=ms,
-            path=f"{request.method} {path}",
-        )
-    elif response.status_code >= 400 and not (path == "/api/v1/auth/me" and response.status_code == 401):
-        log_event(
-            "WARNING",
-            cat,
-            "http.4xx",
-            f"{request.method} {path} 返回 HTTP {response.status_code}",
-            tenant_id=eff_tid,
-            request_id=req_id,
-            status_code=response.status_code,
-            duration_ms=ms,
-            path=f"{request.method} {path}",
-        )
-    return response
+class StructuredDiagnosticsMiddleware:
+    """Pure ASGI diagnostics middleware (zero BaseHTTPMiddleware task-group overhead on SSE streams)."""
+
+    def __init__(self, asgi_app):
+        self.app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            return await self.app(scope, receive, send)
+
+        hdrs = {k.lower(): v.decode("latin-1") for k, v in (scope.get("headers") or ())}
+        req_id = hdrs.get("x-request-id") or secrets.token_hex(4)
+        state = scope.setdefault("state", {})
+        state["request_id"] = req_id
+        t0 = time.perf_counter()
+        raw_tid = hdrs.get("x-tenant-id")
+        req_tid = int(raw_tid) if raw_tid and raw_tid.isdigit() else None
+        method = str(scope.get("method") or "GET")
+        path = str(scope.get("path") or "/")
+        cat = _classify_request_category(path)
+        status_code: int | None = None
+
+        async def send_wrapper(message):
+            nonlocal status_code
+            if message.get("type") == "http.response.start":
+                status_code = int(message.get("status") or 200)
+                headers = list(message.get("headers") or ())
+                headers.append((b"x-request-id", req_id.encode("latin-1")))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        except Exception as exc:
+            ms = (time.perf_counter() - t0) * 1000.0
+            eff_tid = state.get("tenant_id", req_tid)
+            log_event(
+                "ERROR",
+                cat,
+                "http.unhandled_exception",
+                f"{method} {path} 发生未捕获异常：{type(exc).__name__}: {exc}",
+                tenant_id=eff_tid,
+                request_id=req_id,
+                status_code=500,
+                duration_ms=ms,
+                path=f"{method} {path}",
+                exc=exc,
+            )
+            raise
+
+        if status_code is not None and status_code >= 400:
+            ms = (time.perf_counter() - t0) * 1000.0
+            eff_tid = state.get("tenant_id", req_tid)
+            if status_code >= 500:
+                log_event(
+                    "ERROR",
+                    cat,
+                    "http.5xx",
+                    f"{method} {path} 返回 HTTP {status_code}",
+                    tenant_id=eff_tid,
+                    request_id=req_id,
+                    status_code=status_code,
+                    duration_ms=ms,
+                    path=f"{method} {path}",
+                )
+            elif not (path == "/api/v1/auth/me" and status_code == 401):
+                log_event(
+                    "WARNING",
+                    cat,
+                    "http.4xx",
+                    f"{method} {path} 返回 HTTP {status_code}",
+                    tenant_id=eff_tid,
+                    request_id=req_id,
+                    status_code=status_code,
+                    duration_ms=ms,
+                    path=f"{method} {path}",
+                )
+
+
+app.add_middleware(StructuredDiagnosticsMiddleware)
 
 app.include_router(api_router)
 app.include_router(learning_router)

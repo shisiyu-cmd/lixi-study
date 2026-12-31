@@ -399,6 +399,9 @@ export const api = {
         is_correct: boolean
         error_type: string | null
         ai_analysis?: string | null
+        teacher_note?: string | null
+        resolution_action?: 'corrected' | 'confirmed_original' | null
+        resolution_reason?: string | null
         knowledge_node_ids: number[]
         marks?: { status: string; evidence: string }[]
         teacher_verified: boolean
@@ -1135,6 +1138,8 @@ export const api = {
       worker_script_found: boolean
       detected_clis: { codex: boolean; gemini: boolean; claude: boolean }
       running: boolean
+      ready: boolean
+      state: 'stopped' | 'starting' | 'online' | 'error'
       pid: number | null
       runner: string
       agent_kind: string
@@ -1143,10 +1148,20 @@ export const api = {
       max_retries: number
       started_at: string | null
       stopped_at: string | null
+      first_heartbeat_at: string | null
+      last_heartbeat_at: string | null
+      startup_error: string | null
       exit_code: number | null
       processed_count: number
       failed_count: number
       last_activity_at: string | null
+      matches_vision_route?: boolean
+      matches_reasoning_route?: boolean
+      vision_agent_effective?: string
+      vision_agent_name?: string
+      reasoning_agent_effective?: string
+      reasoning_agent_name?: string
+      route_mismatch_hint?: string | null
       logs: { ts: string; line: string }[]
     }>('/api/v1/agent-bridge/worker/status'),
 
@@ -1163,6 +1178,8 @@ export const api = {
       worker_script_found: boolean
       detected_clis: { codex: boolean; gemini: boolean; claude: boolean }
       running: boolean
+      ready: boolean
+      state: 'stopped' | 'starting' | 'online' | 'error'
       pid: number | null
       runner: string
       agent_kind: string
@@ -1171,10 +1188,20 @@ export const api = {
       max_retries: number
       started_at: string | null
       stopped_at: string | null
+      first_heartbeat_at: string | null
+      last_heartbeat_at: string | null
+      startup_error: string | null
       exit_code: number | null
       processed_count: number
       failed_count: number
       last_activity_at: string | null
+      matches_vision_route?: boolean
+      matches_reasoning_route?: boolean
+      vision_agent_effective?: string
+      vision_agent_name?: string
+      reasoning_agent_effective?: string
+      reasoning_agent_name?: string
+      route_mismatch_hint?: string | null
       logs: { ts: string; line: string }[]
     }>('/api/v1/agent-bridge/worker/start', {
       method: 'POST',
@@ -1188,6 +1215,8 @@ export const api = {
       worker_script_found: boolean
       detected_clis: { codex: boolean; gemini: boolean; claude: boolean }
       running: boolean
+      ready: boolean
+      state: 'stopped' | 'starting' | 'online' | 'error'
       pid: number | null
       runner: string
       agent_kind: string
@@ -1196,10 +1225,20 @@ export const api = {
       max_retries: number
       started_at: string | null
       stopped_at: string | null
+      first_heartbeat_at: string | null
+      last_heartbeat_at: string | null
+      startup_error: string | null
       exit_code: number | null
       processed_count: number
       failed_count: number
       last_activity_at: string | null
+      matches_vision_route?: boolean
+      matches_reasoning_route?: boolean
+      vision_agent_effective?: string
+      vision_agent_name?: string
+      reasoning_agent_effective?: string
+      reasoning_agent_name?: string
+      route_mismatch_hint?: string | null
       logs: { ts: string; line: string }[]
     }>('/api/v1/agent-bridge/worker/stop', {
       method: 'POST',

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { RubricEditor, marks } from '../../components/Answers'
+import { buildQuestionReviewPayload, RubricEditor, supportsStepMarks } from '../../components/Answers'
 import { MathText } from '../../components/MathText'
 import { Button, FileDrop, Hint, Input, Select, Skeleton } from '../../components/ui'
 import { api, authorized } from '../../lib/api'
@@ -116,16 +116,12 @@ export function OmrBatch({ changed }: { changed: () => void }) {
                       await api.reviewSubmission(s.id, {
                         expected_review_version: s.review_version,
                         questions: [
-                          {
-                            ...q,
-                            marks: marks(q, s),
-                            obtained_score:
-                              s.parser_provider === 'rubric' && q.rubric?.length
-                                ? q.obtained_score
-                                : Number(new FormData(e.currentTarget).get('score')),
-                            error_type: q.error_type || null,
-                            teacher_verified: true,
-                          },
+                          buildQuestionReviewPayload(q, s, {
+                            confirm: true,
+                            overrideScore: supportsStepMarks(q, s)
+                              ? undefined
+                              : Number(new FormData(e.currentTarget).get('score')),
+                          }),
                         ],
                         confirm: true,
                       })
@@ -144,7 +140,7 @@ export function OmrBatch({ changed }: { changed: () => void }) {
                     <MathText text={q.stem_latex} />
                   </p>
                   <p>{q.student_answer_summary}</p>
-                  {s.parser_provider === 'rubric' && q.rubric?.length ? (
+                  {supportsStepMarks(q, s) ? (
                     <RubricEditor
                       q={q}
                       change={(patch) =>

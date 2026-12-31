@@ -15,7 +15,13 @@ from app.services.paper_plan import (
     validate_planned_slots_feasibility,
 )
 from app.services.paper_plan.builder import _section_specs_from_planned, build_paper_plan
-from app.services.paper_scoring import align_scores, verify_scores
+from app.services.paper_scoring import (
+    align_scores,
+    find_legacy_defect_reason,
+    validate_auto_item_keys,
+    validate_item_key_detail,
+    verify_scores,
+)
 from app.services.paper_variations import _is_replacement_compatible
 from app.services.variants import (
     _scale_rubric, _scale_sub_questions, book_of, generate, inject_innovation_items, stem_family,
@@ -25,12 +31,19 @@ from app.services.variants import (
 def _mistake_signals(db, student_ids, subject, tenant_id):
     if not student_ids or tenant_id is None:
         return {}
+    from app.services.grading_evidence import collect_question_assessments
+
     sig_by_node: dict[int, list[str]] = defaultdict(list)
     recent_wrong = (
         db.query(QuestionRecord)
         .join(ExamSubmission, QuestionRecord.submission_id == ExamSubmission.id)
         .join(Exam, ExamSubmission.exam_id == Exam.id)
-        .options(joinedload(QuestionRecord.knowledge_links), joinedload(QuestionRecord.evidence))
+        .options(
+            joinedload(QuestionRecord.knowledge_links),
+            joinedload(QuestionRecord.evidence),
+            joinedload(QuestionRecord.appeals),
+            joinedload(QuestionRecord.submission).joinedload(ExamSubmission.exam),
+        )
         .filter(
             ExamSubmission.student_id.in_(student_ids),
             ExamSubmission.tenant_id == Exam.tenant_id,
@@ -43,7 +56,11 @@ def _mistake_signals(db, student_ids, subject, tenant_id):
         .limit(40)
         .all()
     )
+    subs = list({rq.submission.id: rq.submission for rq in recent_wrong if rq.submission}.values())
+    excluded_qids, _ = collect_question_assessments(db, subs)
     for rq in recent_wrong:
+        if rq.id in excluded_qids:
+            continue
         sigs = []
         if rq.error_type:
             sigs.append(f"易错类型：{rq.error_type}")
@@ -501,6 +518,36 @@ def build_items(
     if b.weak_practice:
         if len(generated_items) != b.count or {it["node"] for it in generated_items} != {n.id for n in pool}:
             raise HTTPException(422, "未能覆盖所选薄弱点，请调整题型或题量")
+    # Bounded same-node regeneration guard so internal generation never emits invalid/corrupt keys
+    node_lookup = {n.id: n for n in (full_catalog or pool)}
+    for idx, it in enumerate(generated_items):
+        if validate_item_key_detail(it, require_choices_for_dispatch=True) is None and find_legacy_defect_reason(it) is None:
+            continue
+        nd = node_lookup.get(it.get("node"))
+        if nd is not None:
+            repaired = None
+            pts = int(it.get("points") or 5)
+            sk = "choice" if it.get("choices") else ("essay" if it.get("kind") == "manual" else "blank")
+            qk = it.get("question_kind")
+            for _ in range(2):
+                try:
+                    cands = generate(
+                        [(nd, int(it.get("p") or target or 65))],
+                        target,
+                        bool(it.get("choices")),
+                        slots=[sk],
+                        slot_question_kinds=[qk] if qk else None,
+                        total_score=pts,
+                        explicit_points=[pts],
+                    )
+                except Exception:
+                    continue
+                if cands and validate_item_key_detail(cands[0], require_choices_for_dispatch=True) is None and find_legacy_defect_reason(cands[0]) is None:
+                    repaired = _merge_retrieved_into_slot(it, cands[0])
+                    break
+            if repaired is not None:
+                generated_items[idx] = repaired
+    validate_auto_item_keys(generated_items, reject_legacy_defects=True)
     generated_items = align_scores(generated_items)
     verify_scores(generated_items)
     return generated_items

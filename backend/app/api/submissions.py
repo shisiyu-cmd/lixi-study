@@ -25,8 +25,18 @@ from app.models.entities import (
     Student,
     Tenant,
     User,
+    utcnow,
 )
-from app.models.learning import AgentJob, Evidence, Event, Share
+from app.models.learning import AgentJob, Evidence, Event, Paper, Review, Share
+from app.services.grading_evidence import (
+    GRADING_RULE_VERSION,
+    collect_question_assessments,
+    collect_question_evidence_bundle,
+    compose_multi_blank_review_summary,
+    is_auto_generated_hit_evidence,
+    strip_auto_diag_prefix,
+)
+from app.services.paper_scoring import find_corrupt_auto_item_reason
 from app.schemas.schemas import (
     AddMissingQuestionRequest,
     SubmissionListItem,
@@ -35,6 +45,7 @@ from app.schemas.schemas import (
     SubmissionTransition,
 )
 from app.services.agent_bridge import (
+    describe_unmatched_vision_route,
     enqueue_agent_job,
     ensure_agent_route_claimable,
     has_active_agent_route,
@@ -79,6 +90,9 @@ def upload_and_parse_exam(
     if not demo_mode and not files:
         raise HTTPException(422, "请上传试卷并在服务端配置视觉识别，或明确选择演示模式")
     if not demo_mode and not use_agent and not resolved_api_key:
+        mismatch_msg = describe_unmatched_vision_route(db, tenant, subject=subject, student_id=student.id)
+        if mismatch_msg:
+            raise HTTPException(422, mismatch_msg)
         raise HTTPException(422, "请上传试卷并在「账号与设置」接入 Agent 或配置视觉识别，或明确选择演示模式")
     if len(files) > 20 or sum(f.size or 0 for f in files) > 50 * 1024**2:
         raise HTTPException(413, "每次最多上传 20 个文件、共 50 MB")
@@ -299,7 +313,7 @@ def upload_and_parse_exam(
         .filter(ExamSubmission.id == submission.id)
         .first()
     )
-    return _serialize_submission(loaded)
+    return _serialize_submission(loaded, role=role_used, db=db)
 
 
 @router.get("/submissions", response_model=list[SubmissionListItem])
@@ -355,6 +369,29 @@ def list_submissions(
     q = q.filter(ExamSubmission.status != "withdrawn")
     subs = q.order_by(Exam.exam_date.desc(), ExamSubmission.created_at.desc())
     subs = (subs if status_filter in ("review_needed", "pending_agent") else subs.limit(100)).all()
+    _, meta_by_qid = collect_question_assessments(db, subs) if role == "teacher" else (set(), {})
+    latest_jobs_by_sub: dict[int, tuple[int, str, str | None, str]] = {}
+    if role == "teacher" and subs:
+        from app.models.learning import AgentJob
+        from app.services.agent_bridge import AGENT_NAMES
+
+        agent_sub_ids = [
+            s.id for s in subs if s.status in ("pending_agent", "cancelled_agent") or (s.parser_provider or "").startswith("agent:")
+        ]
+        if agent_sub_ids:
+            for aj in (
+                db.query(AgentJob)
+                .filter(AgentJob.job_type == "grade_submission", AgentJob.resource_id.in_(agent_sub_ids))
+                .order_by(AgentJob.id.desc())
+                .all()
+            ):
+                if aj.resource_id is not None and aj.resource_id not in latest_jobs_by_sub:
+                    latest_jobs_by_sub[aj.resource_id] = (
+                        aj.id,
+                        aj.status,
+                        (aj.validation_error or "").strip() or None,
+                        AGENT_NAMES.get(aj.target_agent, aj.target_agent),
+                    )
     return [
         SubmissionListItem(
             id=s.id,
@@ -373,10 +410,19 @@ def list_submissions(
             parsed_max=parsed_max,
             has_score_gap=bool(s.questions) and maximum > 0 and abs(maximum - parsed_max) > 0.01,
             rubric_mismatch=role == "teacher" and bool(inconsistent_rubric(s)),
+            suspect_question_count=sum(
+                1
+                for q_item in s.questions
+                if (meta_by_qid.get(q_item.id) or {}).get("assessment") == "suspect"
+            ) if role == "teacher" else 0,
             question_count=len(s.questions),
             low_confidence_count=sum(
                 1 for q_item in s.questions if q_item.confidence < 0.8 and not q_item.teacher_verified
             ),
+            agent_job_id=latest_jobs_by_sub[s.id][0] if s.id in latest_jobs_by_sub else None,
+            agent_job_status=latest_jobs_by_sub[s.id][1] if s.id in latest_jobs_by_sub else None,
+            agent_job_error=latest_jobs_by_sub[s.id][2] if s.id in latest_jobs_by_sub else None,
+            agent_target_name=latest_jobs_by_sub[s.id][3] if s.id in latest_jobs_by_sub else None,
             created_at=s.created_at,
         )
         for s in subs
@@ -406,8 +452,8 @@ def get_submission_detail(
     )
     if not sub:
         raise HTTPException(status_code=404, detail="试卷记录不存在")
-    readable_submission(db, user, sub, x_tenant_id)
-    return _serialize_submission(sub)
+    _, role = readable_submission(db, user, sub, x_tenant_id)
+    return _serialize_submission(sub, role=role, db=db)
 
 
 @router.post("/submissions/{submission_id}/transition/{action}")
@@ -452,8 +498,44 @@ def transition_submission(
     record_audit(db, student.tenant_id, user.id, f"submission.{action}", "submission", sub.id,
                  {"reason": reason, "from": before, "to": sub.status, "rubrics": adjustments})
     db.flush()
-    recompute_student_mastery(db, student, sub.exam.subject)
+    recompute_student_mastery(db, student, sub.exam.subject, commit=False)
+    db.commit()
     return {"status": sub.status}
+
+
+def _has_pending_rubric_marks(q: QuestionRecord) -> bool:
+    return bool(
+        q.evidence
+        and any(
+            isinstance(h, dict) and h.get("status") == "pending"
+            for h in (q.evidence.hits or [])
+        )
+    )
+
+
+def _question_ready_for_confirmation(
+    sub: ExamSubmission,
+    q: QuestionRecord,
+    confirm_scope: set[int] | None,
+    *,
+    meta: dict | None = None,
+) -> bool:
+    """Ensure no unresolved appeal, suspect grading item, pending rubric step, unverified draft edit, or 待阅卷 enters official mastery."""
+    if any(not a.resolved for a in q.appeals):
+        return False
+    if _has_pending_rubric_marks(q):
+        return False
+    if meta and meta.get("assessment") == "suspect":
+        return False
+    if q.teacher_verified:
+        return True
+    if q.error_type == "待阅卷":
+        return False
+    return bool(
+        not (sub.parser_provider or "").startswith(("vlm:", "vlm-two-stage:"))
+        and (confirm_scope is None or sub.parser_provider in ("rubric", "OMR", "local"))
+        and float(q.confidence or 0.0) >= 0.8
+    )
 
 
 @router.put("/submissions/{submission_id}/review", response_model=SubmissionOut)
@@ -502,58 +584,395 @@ def review_submission(
     lock_submission(db, sub, payload.expected_review_version)
     if payload.confirm and inconsistent_rubric(sub):
         raise HTTPException(409, "原采分点与满分不符，请先重新分配采分点后复核")
+    _, meta_by_qid, item_by_qid = collect_question_evidence_bundle(db, [sub])
     status_before = sub.status
     confirmed_ids: list[int] = []
     for item in payload.questions:
         qr = q_map[item.id]
-        if sub.parser_provider == "rubric" and qr.evidence:
-            hits = qr.evidence.hits
-            if sum(h.get("points", 0) for h in hits) != qr.max_score:
+        verified_for_q = bool(payload.confirm and (confirm_scope is None or qr.id in confirm_scope))
+        prev_obtained = float(qr.obtained_score)
+        prev_max = float(qr.max_score)
+        prev_is_correct = bool(qr.is_correct)
+        prev_error_type = qr.error_type
+        prev_analysis = qr.ai_analysis
+        prev_nodes = [lk.knowledge_node_id for lk in sorted(qr.knowledge_links, key=lambda l: l.id)]
+        prev_hits = [
+            (h.get("status"), h.get("score"), h.get("evidence", ""))
+            for h in ((qr.evidence.hits or []) if qr.evidence else [])
+            if isinstance(h, dict)
+        ]
+
+        q_meta = dict(meta_by_qid.get(qr.id) or {})
+        matched_item = item_by_qid.get(qr.id)
+        is_corrupt_key = bool(isinstance(matched_item, dict) and find_corrupt_auto_item_reason(matched_item) is not None)
+        is_manual_rubric = bool(
+            sub.parser_provider == "rubric"
+            and qr.evidence
+            and qr.evidence.hits
+            and (matched_item is None or matched_item.get("kind") == "manual")
+        )
+        # Authoritative per-step / per-blank weights (recovering from Paper.items when legacy corrupt item lacked hits)
+        auth_steps: list[dict] = []
+        if qr.evidence and qr.evidence.hits:
+            auth_steps = [dict(h) for h in qr.evidence.hits if isinstance(h, dict)]
+        elif isinstance(matched_item, dict) and matched_item.get("sub_questions"):
+            sub_qs = [sq for sq in (matched_item.get("sub_questions") or []) if isinstance(sq, dict)]
+            if sub_qs and abs(sum(float(sq.get("points") or 0) for sq in sub_qs) - float(qr.max_score)) <= 0.01:
+                auth_steps = [
+                    {
+                        "name": str(sq.get("label") or f"第 {idx_s} 空").strip(),
+                        "prompt": str(sq.get("prompt") or "").strip(),
+                        "points": sq.get("points", 0),
+                        "status": "pending",
+                        "score": 0.0,
+                        "evidence": "",
+                    }
+                    for idx_s, sq in enumerate(sub_qs, 1)
+                ]
+
+        # Track explicit teacher intent BEFORE any missing-evidence fallback synthesis so untouched
+        # placeholder zeros on suspect/pending_key_review items can never masquerade as teacher edits.
+        score_changed = abs(float(item.obtained_score) - prev_obtained) > 1e-6
+        explicit_note: str | None = None
+        if item.teacher_note is not None:
+            explicit_note = item.teacher_note.strip()
+        elif item.ai_analysis is not None and item.ai_analysis.strip() != (prev_analysis or "").strip():
+            explicit_note = item.ai_analysis.strip()
+
+        user_submitted_marks = False
+        user_marks_changed = False
+        pending_fallback_sync: list[dict] | None = None
+
+        if is_manual_rubric:
+            if abs(sum(float(h.get("points", 0)) for h in auth_steps) - float(qr.max_score)) > 0.01:
+                db.rollback()
                 raise HTTPException(409, f"第 {qr.question_no} 题原采分点合计与满分不同，请先核对原卷，本次没有改写成绩")
-            if not item.marks or len(hits) != len(item.marks):
-                raise HTTPException(422, "请逐项评定采分点")
+            if not item.marks or len(auth_steps) != len(item.marks):
+                db.rollback()
+                raise HTTPException(422, f"第 {qr.question_no} 题请逐项评定采分点")
             judged = []
-            for step, mark in zip(hits, item.marks):
-                if mark.status == "pending" and payload.confirm:
-                    raise HTTPException(422, "确认前请评定全部采分点")
-                score = step["points"] * {"hit": 1, "partial": 0.5, "miss": 0, "pending": 0}[mark.status]
-                judged.append(dict(step, status=mark.status, score=score, evidence=mark.evidence))
+            for step, mark in zip(auth_steps, item.marks):
+                if mark.status == "pending" and verified_for_q:
+                    db.rollback()
+                    raise HTTPException(422, f"第 {qr.question_no} 题确认前请评定全部采分点")
+                score = round(float(step["points"]) * {"hit": 1.0, "partial": 0.5, "miss": 0.0, "pending": 0.0}[mark.status], 2)
+                ev_txt = mark.evidence
+                prev_ev = str(step.get("evidence") or "")
+                prev_st = str(step.get("status") or "")
+                ev_src = step.get("evidence_source")
+                if mark.status != prev_st and ev_txt == prev_ev and is_auto_generated_hit_evidence(step, prev_ev):
+                    ev_txt = ""
+                    ev_src = "teacher"
+                elif ev_txt != prev_ev:
+                    ev_src = "teacher"
+                judged.append(dict(step, status=mark.status, score=score, evidence=ev_txt, evidence_source=ev_src or "teacher"))
+            marks_sum = round(sum(h["score"] for h in judged), 2)
             qr.evidence.hits = judged
-            item.obtained_score = sum(h["score"] for h in judged)
+            item.obtained_score = marks_sum
+            score_changed = abs(float(item.obtained_score) - prev_obtained) > 1e-6
+            user_submitted_marks = True
+            judged_tuples = [(h.get("status"), h.get("score"), h.get("evidence", "")) for h in judged]
+            user_marks_changed = judged_tuples != prev_hits
             if item.error_type in (None, "待阅卷"):
                 item.error_type = "未完整命中采分点"
+        elif item.marks is not None:
+            if not auth_steps:
+                db.rollback()
+                raise HTTPException(422, f"第 {qr.question_no} 题没有逐空/采分点结构，不能提交逐项标记")
+            if len(auth_steps) != len(item.marks):
+                db.rollback()
+                raise HTTPException(
+                    422,
+                    f"第 {qr.question_no} 题逐空/采分点数量不匹配（应为 {len(auth_steps)} 项，收到 {len(item.marks)} 项）",
+                )
+            judged = []
+            for step, mark in zip(auth_steps, item.marks):
+                if mark.status == "pending" and verified_for_q:
+                    db.rollback()
+                    raise HTTPException(422, f"第 {qr.question_no} 题确认前请评定全部子空/采分点")
+                score = round(float(step.get("points", 0)) * {"hit": 1.0, "partial": 0.5, "miss": 0.0, "pending": 0.0}[mark.status], 2)
+                ev_txt = mark.evidence
+                prev_ev = str(step.get("evidence") or "")
+                prev_st = str(step.get("status") or "")
+                ev_src = step.get("evidence_source")
+                # Scrub stale auto-generated per-blank diagnostic text whenever the teacher changes a blank's
+                # verdict (or marks a blank as hit while carrying old auto miss text).
+                if (
+                    (mark.status != prev_st or mark.status == "hit")
+                    and ev_txt == prev_ev
+                    and is_auto_generated_hit_evidence(step, prev_ev)
+                ):
+                    ev_txt = ""
+                    ev_src = "teacher"
+                elif ev_txt != prev_ev:
+                    ev_src = "teacher"
+                judged.append(dict(step, status=mark.status, score=score, evidence=ev_txt, evidence_source=ev_src or "teacher"))
+            marks_sum = round(sum(h["score"] for h in judged), 2)
+            if abs(round(float(item.obtained_score), 2) - marks_sum) > 0.01:
+                db.rollback()
+                raise HTTPException(
+                    422,
+                    f"第 {qr.question_no} 题总分（{item.obtained_score:g} 分）与各空/采分点合计（{marks_sum:g} 分）不一致",
+                )
+            if qr.evidence is None:
+                qr.evidence = Evidence(question_id=qr.id, page=1, hits=judged)
+                db.add(qr.evidence)
+            else:
+                qr.evidence.hits = judged
+            item.obtained_score = marks_sum
+            score_changed = abs(float(item.obtained_score) - prev_obtained) > 1e-6
+            user_submitted_marks = True
+            judged_tuples = [(h.get("status"), h.get("score"), h.get("evidence", "")) for h in judged]
+            user_marks_changed = judged_tuples != prev_hits
+        elif auth_steps and len(auth_steps) >= 2:
+            # Multi-blank objective question without per-blank marks:
+            # validate consistency first and defer fallback hit synthesis until AFTER the suspect gate passes!
+            target_s = round(float(item.obtained_score), 2)
+            max_s = round(float(qr.max_score), 2)
+            if abs(target_s - max_s) <= 0.01:
+                pending_fallback_sync = [
+                    dict(h, status="hit", score=round(float(h.get("points", 0)), 2), evidence="", evidence_source="teacher")
+                    for h in auth_steps
+                ]
+            elif abs(target_s) <= 0.01:
+                pending_fallback_sync = [
+                    dict(h, status="miss", score=0.0, evidence="", evidence_source="teacher")
+                    for h in auth_steps
+                ]
+            else:
+                existing_hits_ok = bool(
+                    qr.evidence
+                    and qr.evidence.hits
+                    and not any(isinstance(h, dict) and h.get("status") == "pending" for h in qr.evidence.hits)
+                    and abs(sum(float(h.get("score") or 0.0) for h in qr.evidence.hits if isinstance(h, dict)) - target_s) <= 0.01
+                )
+                if not existing_hits_ok:
+                    db.rollback()
+                    raise HTTPException(
+                        422,
+                        f"第 {qr.question_no} 题为多空题，改为部分得分（{target_s:g}/{max_s:g} 分）时请逐空指定各空对错",
+                    )
+        elif qr.evidence and qr.evidence.hits and verified_for_q and any(
+            isinstance(h, dict) and h.get("status") == "pending" for h in qr.evidence.hits
+        ):
+            resolved_status = "hit" if abs(float(item.obtained_score) - float(item.max_score)) <= 0.01 else "miss"
+            pending_fallback_sync = [
+                (
+                    dict(
+                        h,
+                        status=resolved_status,
+                        score=h.get("points", 0) if resolved_status == "hit" else 0,
+                        evidence="",
+                        evidence_source="teacher",
+                    )
+                    if isinstance(h, dict) and h.get("status") == "pending"
+                    else h
+                )
+                for h in qr.evidence.hits
+            ]
+
         if sub.parser_provider in ("local", "rubric", "OMR") and item.max_score != qr.max_score:
+            db.rollback()
             raise HTTPException(422, "派发后不允许单独调整题目满分")
         if not 0 <= item.obtained_score <= item.max_score <= 10000 or item.max_score <= 0:
+            db.rollback()
             raise HTTPException(422, "分值超出范围")
         db.add(
             Event(
                 actor=user.id,
                 kind="review",
-                data={"question": qr.id, "before": qr.obtained_score, "after": item.obtained_score},
+                data={"question": qr.id, "before": prev_obtained, "after": item.obtained_score},
             )
         )
-        verified_for_q = bool(payload.confirm and (confirm_scope is None or qr.id in confirm_scope))
         if verified_for_q:
             for appeal in qr.appeals:
                 if appeal.resolved:
                     continue
                 if item.appeal_id != appeal.id or not payload.expected_review_version:
+                    db.rollback()
                     raise HTTPException(409, "存在尚未核对的学生申诉，请刷新后重新确认")
                 appeal.resolved = True
-        qr.obtained_score = item.obtained_score
-        qr.max_score = item.max_score
-        qr.is_correct = qr.obtained_score == qr.max_score
-        qr.error_type = None if qr.is_correct else item.error_type
-        if item.ai_analysis is not None:
-            qr.ai_analysis = item.ai_analysis
+        ordered_nids = list(dict.fromkeys(item.knowledge_node_ids))
+        next_is_correct = abs(float(item.obtained_score) - float(item.max_score)) <= 1e-2
+        next_error_type = None if next_is_correct else (
+            None if item.error_type == "待阅卷" and verified_for_q else item.error_type
+        )
+        if not next_is_correct and verified_for_q and next_error_type is None and (prev_error_type == "待阅卷" or prev_is_correct):
+            next_error_type = "教师复核扣分"
+
+        # Explicit teacher-intent flags BEFORE applying any deferred fallback hit synthesis
+        has_explicit_marks_decision = bool(
+            user_submitted_marks
+            and item.marks
+            and all(m.status != "pending" for m in item.marks)
+            and (user_marks_changed or not prev_hits or any(st == "pending" for st, _, _ in prev_hits))
+        )
+        hits_changed = user_marks_changed
+
+        # Suspect / historical review resolution gate (evaluated STRICTLY on explicit teacher actions!)
+        was_suspect = q_meta.get("assessment") == "suspect"
+        stored_prev_meta = qr.grading_meta if isinstance(qr.grading_meta, dict) else {}
+        draft_already_modified = bool(stored_prev_meta.get("draft_modified"))
+
+        if was_suspect:
+            updated_meta = dict(q_meta)
+            updated_meta.setdefault("original_score", prev_obtained)
+            if prev_analysis and "original_analysis" not in updated_meta:
+                updated_meta["original_analysis"] = prev_analysis
+            if verified_for_q:
+                res_action = item.resolution_action
+                res_reason = (item.resolution_reason or "").strip()
+                # Writing a teacher note / explanation alone is NEVER a grading decision for a suspect/pending item!
+                did_correct = bool(
+                    score_changed
+                    or has_explicit_marks_decision
+                    or draft_already_modified
+                    or (res_action == "corrected" and bool(res_reason))
+                )
+                if res_action == "confirmed_original" and not res_reason:
+                    db.rollback()
+                    raise HTTPException(422, f"第 {qr.question_no} 题保留原判时请填写核对理由")
+                if not did_correct and res_action != "confirmed_original":
+                    db.rollback()
+                    raise HTTPException(
+                        422,
+                        f"第 {qr.question_no} 题存在历史判分待核疑点，请修改得分/逐空结果，或明确选择保留原判并填写核对理由（仅填写教师讲解不会自动确认零分）",
+                    )
+                # Gate passed: now safely apply any deferred fallback hit synthesis
+                if pending_fallback_sync is not None:
+                    if qr.evidence is None:
+                        qr.evidence = Evidence(question_id=qr.id, page=1, hits=pending_fallback_sync)
+                        db.add(qr.evidence)
+                    else:
+                        qr.evidence.hits = pending_fallback_sync
+                updated_meta["rule_version"] = GRADING_RULE_VERSION
+                updated_meta["assessment"] = "resolved"
+                updated_meta["resolution_action"] = (
+                    "confirmed_original"
+                    if (res_action == "confirmed_original" and not score_changed and not has_explicit_marks_decision)
+                    else "corrected"
+                )
+                if res_reason:
+                    updated_meta["resolution_reason"] = res_reason
+                updated_meta["resolved_by"] = user.id
+                updated_meta["resolved_at"] = utcnow().isoformat()
+                updated_meta.pop("draft_modified", None)
+                updated_meta["answer_state"] = "withheld" if is_corrupt_key else ("corrected" if did_correct else "usable")
+                final_hits = list(qr.evidence.hits or []) if (qr.evidence and qr.evidence.hits) else []
+                if explicit_note:
+                    eff_fb = explicit_note
+                elif updated_meta["resolution_action"] == "confirmed_original":
+                    eff_fb = f"教师已核对确认原判（{res_reason}）。" if res_reason else "教师已核对确认原判。"
+                elif final_hits and len(final_hits) >= 2:
+                    eff_fb = compose_multi_blank_review_summary(
+                        final_hits,
+                        reference_tail=prev_analysis,
+                        is_corrupt_key=is_corrupt_key,
+                    )
+                elif next_is_correct:
+                    eff_fb = "教师已核对并更正为满分。"
+                else:
+                    eff_fb = (
+                        f"教师已核对并更正得分为 {item.obtained_score:g}/{item.max_score:g} 分（{res_reason}）。"
+                        if res_reason
+                        else f"教师已核对并更正得分为 {item.obtained_score:g}/{item.max_score:g} 分。"
+                    )
+                updated_meta["effective_feedback"] = eff_fb
+                qr.grading_meta = updated_meta
+                meta_by_qid[qr.id] = updated_meta
+                qr.ai_analysis = eff_fb
+            else:
+                # Draft save NEVER auto-resolves a suspect question and NEVER fabricates miss hits when untouched!
+                # Writing only a teacher note in draft does NOT mark the score as modified (prevents note->draft->confirm zeroing).
+                if score_changed or has_explicit_marks_decision:
+                    if pending_fallback_sync is not None:
+                        if qr.evidence is None:
+                            qr.evidence = Evidence(question_id=qr.id, page=1, hits=pending_fallback_sync)
+                            db.add(qr.evidence)
+                        else:
+                            qr.evidence.hits = pending_fallback_sync
+                    updated_meta["draft_modified"] = True
+                if explicit_note:
+                    updated_meta["effective_feedback"] = explicit_note
+                    qr.ai_analysis = explicit_note
+                qr.grading_meta = updated_meta
+                meta_by_qid[qr.id] = updated_meta
+        else:
+            if pending_fallback_sync is not None and (score_changed or verified_for_q):
+                if qr.evidence is None:
+                    qr.evidence = Evidence(question_id=qr.id, page=1, hits=pending_fallback_sync)
+                    db.add(qr.evidence)
+                else:
+                    qr.evidence.hits = pending_fallback_sync
+                hits_changed = True
+            if score_changed or hits_changed or (explicit_note is not None):
+                updated_meta = dict(q_meta)
+                updated_meta.setdefault("original_score", prev_obtained)
+                if prev_analysis and "original_analysis" not in updated_meta:
+                    updated_meta["original_analysis"] = prev_analysis
+                updated_meta["rule_version"] = GRADING_RULE_VERSION
+                updated_meta["assessment"] = "resolved" if verified_for_q else updated_meta.get("assessment", "normal")
+                updated_meta["answer_state"] = "withheld" if is_corrupt_key else "corrected"
+                final_hits = list(qr.evidence.hits or []) if (qr.evidence and qr.evidence.hits) else []
+                if explicit_note is not None and explicit_note != "":
+                    updated_meta["effective_feedback"] = explicit_note
+                    qr.ai_analysis = explicit_note
+                elif score_changed or hits_changed:
+                    if final_hits and len(final_hits) >= 2:
+                        eff_fb = compose_multi_blank_review_summary(
+                            final_hits,
+                            reference_tail=prev_analysis,
+                            is_corrupt_key=is_corrupt_key,
+                        )
+                        updated_meta["effective_feedback"] = eff_fb
+                        qr.ai_analysis = eff_fb
+                    elif is_corrupt_key:
+                        eff_fb = (
+                            "教师已核对并更正为满分。"
+                            if next_is_correct
+                            else f"教师已核对并更正得分为 {item.obtained_score:g}/{item.max_score:g} 分。"
+                        )
+                        updated_meta["effective_feedback"] = eff_fb
+                        qr.ai_analysis = eff_fb
+                    elif next_is_correct and not prev_is_correct:
+                        cleaned = strip_auto_diag_prefix(prev_analysis)
+                        updated_meta["effective_feedback"] = cleaned or "教师已核对并更正为满分。"
+                        qr.ai_analysis = updated_meta["effective_feedback"]
+                    elif not next_is_correct:
+                        cleaned = strip_auto_diag_prefix(prev_analysis)
+                        eff_fb = f"【教师复核结果】本题得分 {item.obtained_score:g}/{item.max_score:g} 分" + (
+                            f"　{cleaned}" if cleaned else ""
+                        )
+                        updated_meta["effective_feedback"] = eff_fb
+                        qr.ai_analysis = eff_fb
+                qr.grading_meta = updated_meta
+                meta_by_qid[qr.id] = updated_meta
+
+        substantive_changed = (
+            score_changed
+            or abs(float(item.max_score) - prev_max) > 1e-6
+            or next_error_type != prev_error_type
+            or ordered_nids != prev_nodes
+            or hits_changed
+            or (explicit_note is not None and explicit_note != "")
+        )
+
+        qr.obtained_score = round(float(item.obtained_score), 2)
+        qr.max_score = round(float(item.max_score), 2)
+        qr.is_correct = next_is_correct
+        qr.error_type = next_error_type
         if verified_for_q:
             qr.teacher_verified = True
             confirmed_ids.append(qr.id)
+        elif substantive_changed or _has_pending_rubric_marks(qr):
+            # Substantive draft edit (or reverting a rubric step to pending) invalidates prior confirmation
+            # until the teacher explicitly confirms this question again. Unchanged questions keep their verified flag.
+            qr.teacher_verified = False
+            if float(qr.confidence or 0.0) >= 0.8:
+                qr.confidence = 0.5
 
         # Replace knowledge links (preserving ordered primary/secondary weights)
         db.query(QuestionKnowledgeLink).filter(QuestionKnowledgeLink.question_record_id == qr.id).delete()
-        ordered_nids = list(dict.fromkeys(item.knowledge_node_ids))
         rev_weights = (
             [1.0] if len(ordered_nids) == 1
             else [0.7, 0.3] if len(ordered_nids) == 2
@@ -601,13 +1020,7 @@ def review_submission(
         # Preserve original declared full score — NEVER silently shrink 100 pts to 5 pts!
         sub.total_max = expected_full
         all_would_verify = all(
-            q.teacher_verified
-            or (
-                not (sub.parser_provider or "").startswith(("vlm:", "vlm-two-stage:"))
-                and (confirm_scope is None or sub.parser_provider in ("rubric", "OMR", "local"))
-                and q.confidence >= 0.8
-                and not any(not a.resolved for a in q.appeals)
-            )
+            _question_ready_for_confirmation(sub, q, confirm_scope, meta=meta_by_qid.get(q.id))
             for q in sub.questions
         )
         if payload.confirm and (confirm_scope is None or all_would_verify):
@@ -626,18 +1039,17 @@ def review_submission(
     if (
         payload.confirm
         and not has_gap
-        and all(
-            q.teacher_verified
-            or (
-                not (sub.parser_provider or "").startswith(("vlm:", "vlm-two-stage:"))
-                and (confirm_scope is None or sub.parser_provider in ("rubric", "OMR", "local"))
-                and q.confidence >= 0.8
-                and not any(not a.resolved for a in q.appeals)
-            )
-            for q in sub.questions
-        )
+        and all(_question_ready_for_confirmation(sub, q, confirm_scope, meta=meta_by_qid.get(q.id)) for q in sub.questions)
     ):
         sub.status = "confirmed"
+        corrected_qids = [q.id for q in sub.questions if q.is_correct]
+        if corrected_qids:
+            db.query(Review).filter(Review.question_id.in_(corrected_qids)).delete(synchronize_session=False)
+        # Clear stale pre-review warning summary once fully confirmed by teacher
+        if sub.ai_summary and any(
+            kw in sub.ai_summary for kw in ("待复核队列", "历史参考答案异常", "未经教师核准", "已被教师修订")
+        ):
+            sub.ai_summary = None
 
     if payload.confirm:
         record_audit(
@@ -665,7 +1077,8 @@ def review_submission(
     db.expire(sub, ["questions"])
     for record in q_map.values():
         db.expire(record, ["knowledge_links"])
-    recompute_student_mastery(db, student, sub.exam.subject)
+    recompute_student_mastery(db, student, sub.exam.subject, commit=False)
+    db.commit()
 
     reloaded = (
         db.query(ExamSubmission)
@@ -679,7 +1092,7 @@ def review_submission(
         .filter(ExamSubmission.id == sub.id)
         .first()
     )
-    return _serialize_submission(reloaded)
+    return _serialize_submission(reloaded, role="teacher", db=db)
 
 
 @router.post("/submissions/{submission_id}/questions", response_model=SubmissionOut)
@@ -784,4 +1197,4 @@ def add_missing_question(
         .filter(ExamSubmission.id == sub.id)
         .first()
     )
-    return _serialize_submission(reloaded)
+    return _serialize_submission(reloaded, role="teacher", db=db)

@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from app.models.entities import Exam, ExamSubmission, QuestionKnowledgeLink, QuestionRecord, Student
 from app.models.learning import Review
 from app.services.diagnosis.mastery import confirmed_submission_clause
+from app.services.grading_evidence import collect_question_assessments
 
 
 def evaluate_transfer_evidence(
@@ -28,6 +29,7 @@ def evaluate_transfer_evidence(
     submissions: list[ExamSubmission] | None = None,
     *,
     today: date | None = None,
+    excluded_qids: set[int] | None = None,
 ) -> dict[int, dict[str, Any]]:
     """Compute per-knowledge-node evidence distinguishing consolidation, transfer, hints, and retest due."""
     ref_day = today or date.today()
@@ -41,6 +43,7 @@ def evaluate_transfer_evidence(
                 .selectinload(QuestionRecord.knowledge_links)
                 .joinedload(QuestionKnowledgeLink.knowledge_node),
                 selectinload(ExamSubmission.questions).selectinload(QuestionRecord.appeals),
+                selectinload(ExamSubmission.questions).joinedload(QuestionRecord.evidence),
             )
             .filter(
                 ExamSubmission.tenant_id == student.tenant_id,
@@ -53,6 +56,8 @@ def evaluate_transfer_evidence(
             .order_by(Exam.exam_date.asc(), ExamSubmission.created_at.asc())
             .all()
         )
+    if excluded_qids is None:
+        excluded_qids, _ = collect_question_assessments(db, submissions)
 
     q_ids = [q.id for sub in submissions for q in sub.questions if q.id]
     reviews_by_qid: dict[int, Review] = {}
@@ -84,6 +89,8 @@ def evaluate_transfer_evidence(
             if q.max_score <= 0:
                 continue
             has_open_appeal = any(not a.resolved for a in (q.appeals or []))
+            if not has_open_appeal and q.id in excluded_qids:
+                continue
             hint_used = bool(getattr(q, "hint_used", False))
             fid = (getattr(q, "family_id", None) or "").strip() or None
             rev = reviews_by_qid.get(q.id)

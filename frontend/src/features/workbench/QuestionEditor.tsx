@@ -233,7 +233,7 @@ export function QuestionEditor(model: ReturnType<typeof useEditor>) {
               <Input
                 value={q.unit}
                 placeholder="如 m/s"
-                maxLength={16}
+                maxLength={32}
                 onChange={(e) => patch({ unit: e.target.value })}
               />
             </label>

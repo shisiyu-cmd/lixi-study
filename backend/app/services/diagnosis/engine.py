@@ -35,6 +35,7 @@ from .mastery import (
     _countable_submission_clause,
 )
 from .mastery import recompute_student_mastery as recompute_student_mastery
+from app.services.grading_evidence import collect_question_assessments
 
 
 def build_student_diagnosis_report(
@@ -50,6 +51,7 @@ def build_student_diagnosis_report(
         .options(
             joinedload(ExamSubmission.exam),
             selectinload(ExamSubmission.questions).selectinload(QuestionRecord.appeals),
+            selectinload(ExamSubmission.questions).joinedload(QuestionRecord.evidence),
             selectinload(ExamSubmission.questions)
             .selectinload(QuestionRecord.knowledge_links)
             .joinedload(QuestionKnowledgeLink.knowledge_node),
@@ -66,23 +68,38 @@ def build_student_diagnosis_report(
         .all()
     )
 
-    snapshots = _calculate_snapshots(student, subject, submissions, {})
+    excluded_qids, _ = collect_question_assessments(db, submissions)
+    snapshots = _calculate_snapshots(student, subject, submissions, {}, excluded_qids=excluded_qids)
     score_trend: list[ScoreTrendItem] = []
+    valid_trend_rates: list[float] = []
     for sub in submissions:
-        rate = round(100.0 * sub.total_obtained / sub.total_max, 1) if sub.total_max > 0 else 0.0
+        valid_qs = [q for q in (sub.questions or []) if q.id not in excluded_qids]
+        excl_cnt = len(sub.questions or []) - len(valid_qs)
+        if excl_cnt > 0:
+            eff_obt = round(sum(float(q.obtained_score or 0.0) for q in valid_qs), 1)
+            eff_max = round(sum(float(q.max_score or 0.0) for q in valid_qs), 1)
+        else:
+            eff_obt = round(float(sub.total_obtained or 0.0), 1)
+            eff_max = round(float(sub.total_max or 0.0), 1)
+        rate = round(100.0 * eff_obt / eff_max, 1) if eff_max > 0 else 0.0
+        if eff_max > 0:
+            valid_trend_rates.append(rate)
         score_trend.append(
             ScoreTrendItem(
                 submission_id=sub.id,
                 exam_title=sub.exam.title,
                 exam_date=sub.exam.exam_date,
-                obtained_score=round(sub.total_obtained, 1),
-                max_score=round(sub.total_max, 1),
+                obtained_score=eff_obt,
+                max_score=eff_max,
                 score_rate=rate,
+                raw_obtained_score=round(float(sub.total_obtained or 0.0), 1),
+                raw_max_score=round(float(sub.total_max or 0.0), 1),
+                excluded_question_count=excl_cnt,
             )
         )
 
     avg_score_rate = (
-        round(sum(t.score_rate for t in score_trend) / len(score_trend), 1) if score_trend else 0.0
+        round(sum(valid_trend_rates) / len(valid_trend_rates), 1) if valid_trend_rates else 0.0
     )
 
     # Collect chronological observations per node for BKT & Time-Weighted IRT-3PL cognitive modeling
@@ -92,7 +109,7 @@ def build_student_diagnosis_report(
     for sub in submissions:
         days_ago = max(0, (today - sub.exam.exam_date).days)
         for q in sub.questions:
-            if q.max_score <= 0:
+            if q.max_score <= 0 or q.id in excluded_qids:
                 continue
             ratio = max(0.0, min(1.0, q.obtained_score / q.max_score))
             is_ch = q.question_type == "choice"
@@ -106,7 +123,12 @@ def build_student_diagnosis_report(
             irt_responses.append((ratio, avg_diff, is_ch, days_ago))
 
     evidence = evaluate_transfer_evidence(
-        db, student, subject, submissions=[s for s in submissions if s.status == "confirmed"], today=today
+        db,
+        student,
+        subject,
+        submissions=[s for s in submissions if s.status == "confirmed"],
+        today=today,
+        excluded_qids=excluded_qids,
     )
     recently_correct = {nid for nid, ev in evidence.items() if is_observing(ev)}
 

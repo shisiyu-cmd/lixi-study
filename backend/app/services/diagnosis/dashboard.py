@@ -19,6 +19,7 @@ from app.schemas.schemas import (
 )
 
 from .mastery import _calculate_snapshots, _is_countable_submission
+from app.services.grading_evidence import collect_question_assessments
 
 
 def build_teacher_dashboard(
@@ -67,6 +68,8 @@ def build_teacher_dashboard(
             selectinload(ExamSubmission.questions)
             .selectinload(QuestionRecord.knowledge_links)
             .joinedload(QuestionKnowledgeLink.knowledge_node),
+            selectinload(ExamSubmission.questions).selectinload(QuestionRecord.appeals),
+            selectinload(ExamSubmission.questions).joinedload(QuestionRecord.evidence),
         )
         .filter(
             ExamSubmission.tenant_id == tenant.id,
@@ -84,6 +87,8 @@ def build_teacher_dashboard(
             and not sub.parser_provider.strip().lower().startswith(("demo", "seed-demo"))
         ]
 
+    excluded_qids, meta_by_qid = collect_question_assessments(db, submissions)
+
     subs_by_student: dict[int, list[ExamSubmission]] = defaultdict(list)
     pending_total = 0
     for sub in submissions:
@@ -95,7 +100,11 @@ def build_teacher_dashboard(
         snap
         for st in students
         for snap in _calculate_snapshots(
-            st, subject, [sub for sub in subs_by_student[st.id] if _is_countable_submission(sub)], {}
+            st,
+            subject,
+            [sub for sub in subs_by_student[st.id] if _is_countable_submission(sub)],
+            {},
+            excluded_qids=excluded_qids,
         )
     ]
 
@@ -152,8 +161,21 @@ def build_teacher_dashboard(
         st_snaps = snaps_by_student.get(st.id, [])
         latest_rate = None
         latest = next((s for s in st_subs if _is_countable_submission(s)), None)
-        if latest and latest.total_max > 0:
-            latest_rate = round(100.0 * latest.total_obtained / latest.total_max, 1)
+        if latest:
+            valid_qs = [q for q in (latest.questions or []) if q.id not in excluded_qids]
+            if len(valid_qs) < len(latest.questions or []):
+                eff_max = sum(float(q.max_score or 0.0) for q in valid_qs)
+                eff_obt = sum(float(q.obtained_score or 0.0) for q in valid_qs)
+                if eff_max > 0:
+                    latest_rate = round(100.0 * eff_obt / eff_max, 1)
+            elif latest.total_max > 0:
+                latest_rate = round(100.0 * latest.total_obtained / latest.total_max, 1)
+        suspect_cnt = sum(
+            1
+            for s in st_subs
+            for q in (s.questions or [])
+            if (meta_by_qid.get(q.id) or {}).get("assessment") == "suspect"
+        )
         overall_m = None
         top_weak = None
         if st_snaps:
@@ -174,6 +196,7 @@ def build_teacher_dashboard(
                 overall_mastery=overall_m,
                 top_weak_point=top_weak,
                 pending_review_count=pending_cnt,
+                suspect_question_count=suspect_cnt,
             )
         )
 

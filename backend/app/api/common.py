@@ -21,6 +21,7 @@ from app.models.learning import Assignment, Quota
 from app.schemas.schemas import QuestionOut, SubmissionOut, TenantSummary, UserProfile
 from app.services.diagrams import build_question_figure
 from app.services.grading_audit import audit_question_record, audit_submission_summary
+from app.services.grading_evidence import collect_question_evidence_bundle, derive_question_feedback
 from app.services.parser.vision_parser import parse_exam_images
 
 
@@ -98,7 +99,19 @@ def question_totals(sub: ExamSubmission) -> tuple[float, float]:
     return earned, effective_max
 
 
-def _serialize_submission(sub: ExamSubmission) -> SubmissionOut:
+def _serialize_submission(
+    sub: ExamSubmission,
+    *,
+    role: str = "teacher",
+    meta_by_qid: dict[int, dict] | None = None,
+    item_by_qid: dict[int, dict | None] | None = None,
+    db: Session | None = None,
+) -> SubmissionOut:
+    if meta_by_qid is None and db is not None:
+        _, meta_by_qid, item_by_qid = collect_question_evidence_bundle(db, [sub])
+    meta_map = meta_by_qid or {}
+    item_map = item_by_qid or {}
+    is_family = role in ("student", "parent")
     questions_out = []
     for q in sub.questions:
         has_crop = bool(q.evidence and q.evidence.box and sub.raw_images)
@@ -113,16 +126,31 @@ def _serialize_submission(sub: ExamSubmission) -> SubmissionOut:
             if built:
                 fig_svg, fig_cap = built
         open_appeal = next((a for a in q.appeals if not a.resolved), None)
+        fb = derive_question_feedback(
+            sub,
+            q,
+            role=role,
+            meta=meta_map.get(q.id),
+            paper_item=item_map.get(q.id),
+        )
         q_flags = audit_question_record(
             obtained_score=q.obtained_score,
             max_score=q.max_score,
             confidence=q.confidence,
             red_score=q.evidence.red_score if q.evidence else None,
-            rubric_hits=q.evidence.hits if q.evidence else None,
+            rubric_hits=fb["rubric"] if is_family else (q.evidence.hits if q.evidence else None),
             vlm_answer=q.student_answer_summary,
             has_open_appeal=bool(open_appeal),
             question_type=q.question_type,
         )
+        if not is_family and (fb["grading_meta"] or {}).get("assessment") == "suspect":
+            q_flags = list(q_flags) + [
+                {
+                    "code": (fb["grading_meta"] or {}).get("reason_code") or "grading_suspect",
+                    "severity": "warning",
+                    "message": (fb["grading_meta"] or {}).get("reason_detail") or "本题存在历史判分疑点，请教师复核",
+                }
+            ]
         questions_out.append(
             QuestionOut(
                 id=q.id,
@@ -135,11 +163,11 @@ def _serialize_submission(sub: ExamSubmission) -> SubmissionOut:
                 max_score=q.max_score,
                 obtained_score=q.obtained_score,
                 is_correct=q.is_correct,
-                error_type=q.error_type,
-                ai_analysis=q.ai_analysis,
+                error_type=fb["error_type"],
+                ai_analysis=fb["ai_analysis"],
                 confidence=q.confidence,
                 teacher_verified=q.teacher_verified,
-                rubric=q.evidence.hits if q.evidence else [],
+                rubric=fb["rubric"],
                 crop=has_crop,
                 page=q.evidence.page if q.evidence else None,
                 box=q.evidence.box if q.evidence else None,
@@ -149,7 +177,13 @@ def _serialize_submission(sub: ExamSubmission) -> SubmissionOut:
                 appeal_id=open_appeal.id if open_appeal else None,
                 knowledge_node_ids=[lnk.knowledge_node_id for lnk in q.knowledge_links],
                 knowledge_node_names=[lnk.knowledge_node.name for lnk in q.knowledge_links if lnk.knowledge_node],
-                audit_flags=q_flags,
+                audit_flags=[] if is_family else q_flags,
+                feedback_state=fb["feedback_state"],
+                counts_for_mastery=fb["counts_for_mastery"],
+                answer_state=fb["answer_state"],
+                display_analysis=fb["display_analysis"],
+                display_parts=fb["display_parts"],
+                grading_meta=fb["grading_meta"],
             )
         )
     sub_audit = audit_submission_summary(
@@ -169,6 +203,37 @@ def _serialize_submission(sub: ExamSubmission) -> SubmissionOut:
     exam_total_max = round(float(getattr(sub.exam, "total_score", 0.0) or maximum or parsed_max), 2)
     score_gap = round(maximum - parsed_max, 2) if sub.questions else 0.0
     has_score_gap = bool(sub.questions) and maximum > 0 and abs(maximum - parsed_max) > 0.01
+    out_summary = sub.ai_summary
+    if is_family and any(qo.feedback_state == "pending_key_review" for qo in questions_out):
+        out_summary = "部分题目参考答案正在核对，你的作答已保存，核对完成前暂不计入错题与掌握度。"
+    elif is_family and not out_summary and any(qo.feedback_state == "pending_review" for qo in questions_out):
+        out_summary = "本卷正在等待老师复核，确认后会更新成绩与学情分析。"
+    agent_job_id: int | None = None
+    agent_job_status: str | None = None
+    agent_job_error: str | None = None
+    agent_target_name: str | None = None
+    if not is_family and db is not None and (
+        sub.status in ("pending_agent", "cancelled_agent")
+        or (sub.parser_provider or "").startswith("agent:")
+    ):
+        from app.models.learning import AgentJob
+        from app.services.agent_bridge import AGENT_NAMES
+
+        latest_job = (
+            db.query(AgentJob)
+            .filter(
+                AgentJob.tenant_id == sub.tenant_id,
+                AgentJob.job_type == "grade_submission",
+                AgentJob.resource_id == sub.id,
+            )
+            .order_by(AgentJob.id.desc())
+            .first()
+        )
+        if latest_job is not None:
+            agent_job_id = latest_job.id
+            agent_job_status = latest_job.status
+            agent_job_error = (latest_job.validation_error or "").strip() or None
+            agent_target_name = AGENT_NAMES.get(latest_job.target_agent, latest_job.target_agent)
     return SubmissionOut(
         review_version=review_version(sub),
         can_withdraw=bool(sub.raw_images and sub.exam.source_mode == "free_photo"),
@@ -189,11 +254,15 @@ def _serialize_submission(sub: ExamSubmission) -> SubmissionOut:
         exam_total_max=exam_total_max,
         score_gap=score_gap,
         has_score_gap=has_score_gap,
-        ai_summary=sub.ai_summary,
+        ai_summary=out_summary,
         parser_provider=sub.parser_provider,
+        agent_job_id=agent_job_id,
+        agent_job_status=agent_job_status,
+        agent_job_error=agent_job_error,
+        agent_target_name=agent_target_name,
         created_at=sub.created_at,
         questions=questions_out,
-        audit_summary=sub_audit,
+        audit_summary={} if is_family else sub_audit,
     )
 
 def reserve_vision(db, tenant_id, pages):

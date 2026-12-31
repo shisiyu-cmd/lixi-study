@@ -27,9 +27,13 @@ type ModelOption = {
   recommended: boolean
 }
 
-export function AISettingsView() {
-  const [aiMode, setAiMode] = useState<ExecutionMode>('agent_first')
-  const [preferredAgentName, setPreferredAgentName] = useState('Antigravity')
+export function CloudApiSettingsCard({
+  aiMode = 'agent_first',
+  preferredAgentName = 'Antigravity',
+}: {
+  aiMode?: ExecutionMode
+  preferredAgentName?: string
+}) {
   const [usage, setUsage] = useState('')
   const [providers, setProviders] = useState<ProviderItem[]>([])
   const [providerId, setProviderId] = useState('')
@@ -50,18 +54,6 @@ export function AISettingsView() {
   const [saving, setSaving] = useState(false)
   const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null)
   const fetchTicketRef = useRef(0)
-
-  // Teacher subject profile
-  const [profSubjects, setProfSubjects] = useState<SubjectType[]>(['math', 'physics', 'chemistry', 'biology'])
-  const [profStages, setProfStages] = useState<StageType[]>(['junior', 'senior'])
-  const [profBio, setProfBio] = useState('')
-  const [profSaving, setProfSaving] = useState(false)
-  const [profMsg, setProfMsg] = useState('')
-
-  // Tenant compliance toggle (ranking visibility)
-  const [showRanking, setShowRanking] = useState(false)
-  const [canEditCompliance, setCanEditCompliance] = useState(false)
-  const [compMsg, setCompMsg] = useState('')
 
   const loadModelsForProvider = async (
     targetProviderId: string,
@@ -117,21 +109,6 @@ export function AISettingsView() {
       setLocalOcr(data.local_ocr || null)
       void loadModelsForProvider(activePid, data.effective_model)
     })
-    api
-      .getTeacherProfile()
-      .then((p) => {
-        setProfSubjects(p.subjects)
-        setProfStages(p.stages)
-        setProfBio(p.bio)
-      })
-      .catch(() => {})
-    api
-      .getTenantCompliance()
-      .then((c) => {
-        setShowRanking(c.show_ranking_to_family)
-        setCanEditCompliance(c.can_edit)
-      })
-      .catch(() => {})
   }, [])
 
   const activeProvider = providers.find((p) => p.id === providerId)
@@ -195,46 +172,8 @@ export function AISettingsView() {
     }
   }
 
-  const saveProfile = async () => {
-    if (profSubjects.length === 0 || profStages.length === 0) {
-      setProfMsg('请至少选择一个任教科目与一个学段')
-      return
-    }
-    setProfSaving(true)
-    setProfMsg('')
-    try {
-      await api.updateTeacherProfile({ subjects: profSubjects, stages: profStages, bio: profBio })
-      setProfMsg('教师任教档案已保存')
-    } catch (e) {
-      setProfMsg(e instanceof Error ? e.message : '保存失败')
-    } finally {
-      setProfSaving(false)
-    }
-  }
-
-  const toggleRanking = async (next: boolean) => {
-    setCompMsg('')
-    try {
-      await api.updateTenantCompliance(next)
-      setShowRanking(next)
-      setCompMsg(next ? '已允许家庭端查看参考排名' : '已按去焦虑合规原则隐藏家庭端排名（推荐）')
-    } catch (e) {
-      setCompMsg(e instanceof Error ? e.message : '修改失败')
-    }
-  }
-
   return (
-    <div className="max-w-3xl space-y-5">
-      {/* Primary Channel: Agent-First Multi-Agent Bridge (Zero API Key) */}
-      <AgentBridgePanel
-        onModeChange={(nextMode, agentName) => {
-          setAiMode(nextMode)
-          setPreferredAgentName(agentName)
-        }}
-      />
-
-      {/* Secondary / Fallback Channel: Traditional Cloud Model API Key + Local OCR */}
-      <Card className="block p-6 space-y-5">
+    <Card className="block p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <Cpu className="w-5 h-5 text-slate-700" />
@@ -438,10 +377,71 @@ export function AISettingsView() {
             <span>{result.message}</span>
           </div>
         )}
-      </Card>
+    </Card>
+  )
+}
 
+export function TeacherProfileAndCompliance() {
+  const [profSubjects, setProfSubjects] = useState<SubjectType[]>(['math', 'physics', 'chemistry', 'biology'])
+  const [profStages, setProfStages] = useState<StageType[]>(['junior', 'senior'])
+  const [profBio, setProfBio] = useState('')
+  const [profSaving, setProfSaving] = useState(false)
+  const [profMsg, setProfMsg] = useState('')
+
+  const [showRanking, setShowRanking] = useState(false)
+  const [canEditCompliance, setCanEditCompliance] = useState(false)
+  const [compMsg, setCompMsg] = useState('')
+
+  useEffect(() => {
+    api
+      .getTeacherProfile()
+      .then((p) => {
+        setProfSubjects(p.subjects)
+        setProfStages(p.stages)
+        setProfBio(p.bio)
+      })
+      .catch(() => {})
+    api
+      .getTenantCompliance()
+      .then((c) => {
+        setShowRanking(c.show_ranking_to_family)
+        setCanEditCompliance(c.can_edit)
+      })
+      .catch(() => {})
+  }, [])
+
+  const saveProfile = async () => {
+    if (profSubjects.length === 0 || profStages.length === 0) {
+      setProfMsg('请至少选择一个任教科目与一个学段')
+      return
+    }
+    setProfSaving(true)
+    setProfMsg('')
+    try {
+      await api.updateTeacherProfile({ subjects: profSubjects, stages: profStages, bio: profBio })
+      setProfMsg('教师任教档案已保存')
+    } catch (e) {
+      setProfMsg(e instanceof Error ? e.message : '保存失败')
+    } finally {
+      setProfSaving(false)
+    }
+  }
+
+  const toggleRanking = async (next: boolean) => {
+    setCompMsg('')
+    try {
+      await api.updateTenantCompliance(next)
+      setShowRanking(next)
+      setCompMsg(next ? '已允许家庭端查看参考排名' : '已按去焦虑合规原则隐藏家庭端排名（推荐）')
+    } catch (e) {
+      setCompMsg(e instanceof Error ? e.message : '修改失败')
+    }
+  }
+
+  return (
+    <div className="space-y-4">
       {/* Teacher Teaching Subjects & Stages Profile */}
-      <Card className="block p-6 space-y-4">
+      <Card className="block p-5 space-y-4">
         <div className="flex items-center gap-2.5">
           <GraduationCap className="w-5 h-5 text-teal-700" />
           <div>
@@ -518,7 +518,7 @@ export function AISettingsView() {
       </Card>
 
       {/* School / Tenant Compliance Switch */}
-      <Card className="block p-6 space-y-3">
+      <Card className="block p-5 space-y-3">
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
             <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0" />
@@ -540,6 +540,24 @@ export function AISettingsView() {
         </div>
         {compMsg && <div className="text-xs text-emerald-700">{compMsg}</div>}
       </Card>
+    </div>
+  )
+}
+
+export function AISettingsView() {
+  const [aiMode, setAiMode] = useState<ExecutionMode>('agent_first')
+  const [preferredAgentName, setPreferredAgentName] = useState('Antigravity')
+
+  return (
+    <div className="max-w-3xl space-y-5">
+      <AgentBridgePanel
+        onModeChange={(nextMode, agentName) => {
+          setAiMode(nextMode)
+          setPreferredAgentName(agentName)
+        }}
+      />
+      <CloudApiSettingsCard aiMode={aiMode} preferredAgentName={preferredAgentName} />
+      <TeacherProfileAndCompliance />
     </div>
   )
 }

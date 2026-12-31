@@ -47,18 +47,45 @@ type Row = {
   sub_questions?: SubRow[]
   partial_credit?: boolean
 }
+function splitMultiBlankValue(raw: string, count: number): string[] {
+  const text = String(raw || '').trim()
+  if (count <= 0) return []
+  if (!text) return Array(count).fill('')
+  if (text.startsWith('[')) {
+    try {
+      const arr = JSON.parse(text)
+      if (Array.isArray(arr) && arr.length === count) return arr.map((x) => String(x ?? '').trim())
+    } catch {
+      // ignore invalid JSON
+    }
+  }
+  const byPipe = text.split('||').map((p) => p.trim())
+  if (byPipe.length === count || text.includes('||')) {
+    return Array.from({ length: count }, (_, k) => byPipe[k] || '')
+  }
+  const bySep = text.split(/\r?\n|；|;/).map((p) => p.trim())
+  if (bySep.length === count) return bySep
+  if (!/[([（]/.test(text)) {
+    const byComma = text.split(/[，,]/).map((p) => p.trim())
+    if (byComma.length === count && byComma.every(Boolean)) return byComma
+  }
+  return Array.from({ length: count }, (_, k) => byPipe[k] || '')
+}
+
 export function ResponseField({
   item,
   i,
   value,
   change,
   disabled = false,
+  displayParts,
 }: {
   item: Row
   i: number
   value: string
   change: (v: string) => void
   disabled?: boolean
+  displayParts?: { index: number; student_answer?: string | null }[]
 }) {
   const subs = item.sub_questions || []
   const isMulti = item.question_kind === 'multi_choice'
@@ -71,7 +98,9 @@ export function ResponseField({
     placeholder: hints[item.kind || 'number'],
   }
   const blankParts = isMultiBlank
-    ? subs.map((_, k) => String(value || '').split('||')[k]?.trim() || '')
+    ? displayParts && displayParts.length === subs.length
+      ? displayParts.map((p) => String(p.student_answer || '').trim())
+      : splitMultiBlankValue(value, subs.length)
     : []
   function setBlank(k: number, v: string) {
     const next = subs.map((_, idx) => (idx === k ? v : blankParts[idx] || ''))
@@ -102,7 +131,13 @@ export function ResponseField({
                 value={blankParts[k] || ''}
                 disabled={disabled}
                 maxLength={240}
-                placeholder={sub.kind === 'number' ? `输入数值${sub.unit ? '（' + sub.unit + '）' : ''}` : '输入答案'}
+                placeholder={
+                  sub.kind === 'number'
+                    ? sub.unit
+                      ? `可只填数值，也可带单位 ${sub.unit}`
+                      : '输入数值或分数'
+                    : '输入答案'
+                }
                 onChange={(e) => setBlank(k, e.target.value)}
               />
             </div>
@@ -161,7 +196,22 @@ export function ResponseField({
                 onChange={(e) => change(e.target.value)}
               />
             ) : (
-              <Input {...field} className="w-full" maxLength={240} onChange={(e) => change(e.target.value)} />
+              <div className="space-y-1">
+                <Input
+                  {...field}
+                  placeholder={
+                    item.kind === 'number' && item.unit
+                      ? `可只填数值，也可带题目单位（${item.unit}）`
+                      : field.placeholder
+                  }
+                  className="w-full"
+                  maxLength={240}
+                  onChange={(e) => change(e.target.value)}
+                />
+                {item.kind === 'number' && item.unit && (
+                  <Hint>可只填数值，也可带题目单位（{item.unit}）</Hint>
+                )}
+              </div>
             ))}
         </>
       )}
@@ -211,56 +261,197 @@ export function submitEntry(
 }
 
 type Rubric = NonNullable<QuestionRecord['rubric']>
-export function marks(q: QuestionRecord, s: SubmissionDetail, allowPending = false) {
-  if (s.parser_provider !== 'rubric' || !q.rubric?.length) return undefined
-  if (!allowPending && q.rubric.some((r) => r.status === 'pending'))
-    throw new Error('请评定第 ' + q.question_no + ' 题的每个采分点')
-  return q.rubric.map(({ status, evidence }) => ({ status, evidence }))
+
+// Strict legacy fallback ONLY when backend hit lacks explicit `evidence_source`:
+// never matches broad teacher prefixes like bare "单位" or "书写格式".
+const LEGACY_AUTO_EVIDENCE_RE =
+  /^(?:作答：|参考答案\s|标准答案\s|答案不符|数值结果与标准答案不符|未作答(?:$|[\/（(：；])|单位「|单位换算疏漏|单位换算有误|单位不匹配|书写格式或守恒条件不符|少选得|少选不得分|错选|有错选)/
+
+export function isAutoEvidenceText(text?: string | null) {
+  const s = (text || '').trim()
+  return !s || LEGACY_AUTO_EVIDENCE_RE.test(s)
 }
+
+export function isAutoEvidenceStep(step: Rubric[number]) {
+  if (step.evidence_source === 'teacher') return false
+  if (step.evidence_source === 'auto') return true
+  return isAutoEvidenceText(step.evidence)
+}
+
+export function supportsStepMarks(q: QuestionRecord, s: SubmissionDetail) {
+  if (!q.rubric?.length) return false
+  return s.parser_provider === 'rubric' || s.parser_provider === 'local' || (q.display_parts?.length || 0) > 0
+}
+
+export function applyScoreShortcut(
+  q: QuestionRecord,
+  s: SubmissionDetail,
+  action: 'full' | 'zero' | number,
+): { ok: true; patch: Partial<QuestionRecord> } | { ok: false; message: string } {
+  const maxScore = Number(q.max_score || 0)
+  const stepLocked = supportsStepMarks(q, s)
+  const targetNum =
+    action === 'full' ? maxScore : action === 'zero' ? 0 : Math.min(maxScore, Math.max(0, Number(action)))
+  const isFull = action === 'full' || Math.abs(targetNum - maxScore) <= 0.01
+  const isZero = action === 'zero' || Math.abs(targetNum) <= 0.01
+
+  if (stepLocked && q.rubric?.length) {
+    if (isFull) {
+      const rubric = q.rubric.map((r) => {
+        const clearAuto = isAutoEvidenceStep(r)
+        return {
+          ...r,
+          status: 'hit' as const,
+          score: Number(r.points || 0),
+          evidence: clearAuto ? '' : r.evidence,
+          evidence_source: clearAuto ? ('teacher' as const) : r.evidence_source,
+        }
+      })
+      const total = Number(rubric.reduce((acc, r) => acc + Number(r.score || 0), 0).toFixed(2))
+      return {
+        ok: true,
+        patch: { rubric, obtained_score: total, is_correct: true, teacher_verified: true },
+      }
+    }
+    if (isZero) {
+      const rubric = q.rubric.map((r) => {
+        const clearAuto = isAutoEvidenceStep(r)
+        return {
+          ...r,
+          status: 'miss' as const,
+          score: 0,
+          evidence: clearAuto ? '' : r.evidence,
+          evidence_source: clearAuto ? ('teacher' as const) : r.evidence_source,
+        }
+      })
+      return {
+        ok: true,
+        patch: { rubric, obtained_score: 0, is_correct: false, teacher_verified: true },
+      }
+    }
+    return {
+      ok: false,
+      message: `第 ${q.question_no} 题为多空/采分点题，改为部分分（${targetNum}/${maxScore} 分）时请逐空评定，不能仅按数字键修改总分。`,
+    }
+  }
+
+  return {
+    ok: true,
+    patch: {
+      obtained_score: targetNum,
+      is_correct: targetNum >= maxScore - 0.01,
+      teacher_verified: true,
+    },
+  }
+}
+
+export function marks(q: QuestionRecord, s: SubmissionDetail, allowPending = false) {
+  if (!supportsStepMarks(q, s) || !q.rubric?.length) return undefined
+  if (
+    !allowPending &&
+    q.resolution_action === 'confirmed_original' &&
+    q.rubric.every((r) => r.status === 'pending')
+  ) {
+    return undefined
+  }
+  if (!allowPending && q.rubric.some((r) => r.status === 'pending'))
+    throw new Error('请评定第 ' + q.question_no + ' 题的每个采分点/子空')
+  return q.rubric.map(({ status, evidence }) => ({ status, evidence: evidence || '' }))
+}
+
+export function buildQuestionReviewPayload(
+  q: QuestionRecord,
+  s: SubmissionDetail,
+  opts: { confirm: boolean; overrideScore?: number },
+) {
+  const stepMarks = marks(q, s, !opts.confirm)
+  const rawScore =
+    stepMarks && q.rubric?.length
+      ? Number(q.rubric.reduce((acc, r) => acc + Number(r.score || 0), 0).toFixed(2))
+      : Number(opts.overrideScore ?? q.obtained_score ?? 0)
+  const maxScore = Number(q.max_score || 0)
+  const ok = rawScore >= maxScore - 0.01
+  return {
+    id: q.id,
+    appeal_id: q.appeal_id ?? null,
+    marks: stepMarks,
+    obtained_score: rawScore,
+    max_score: maxScore,
+    is_correct: ok,
+    error_type: ok ? null : q.error_type || null,
+    ai_analysis: q.ai_analysis,
+    ...(q.teacher_note !== undefined ? { teacher_note: q.teacher_note } : {}),
+    ...(q.resolution_action ? { resolution_action: q.resolution_action } : {}),
+    ...(q.resolution_reason ? { resolution_reason: q.resolution_reason } : {}),
+    knowledge_node_ids: q.knowledge_node_ids,
+    teacher_verified: opts.confirm,
+  }
+}
+
 export function RubricEditor({
   q,
   change,
+  label = '按步骤/逐空评分',
 }: {
   q: QuestionRecord
   change: (patch: Partial<QuestionRecord>) => void
+  label?: string
 }) {
+  const allPending = Boolean(q.rubric?.length && q.rubric.every((r) => r.status === 'pending'))
   function update(i: number, patch: Partial<Rubric[number]>) {
     const rubric = q.rubric!.map((r, k) => (k === i ? { ...r, ...patch } : r))
-    change({ rubric, obtained_score: rubric.reduce((s, r) => s + r.score, 0) })
+    const total = Number(rubric.reduce((s, r) => s + Number(r.score || 0), 0).toFixed(2))
+    change({ rubric, obtained_score: total, is_correct: total >= q.max_score - 0.01 })
   }
   return (
     <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-3">
       <b>
-        按步骤评分 · {q.obtained_score} / {q.max_score} 分
+        {label} · {allPending ? '待核' : q.obtained_score} / {q.max_score} 分
       </b>
       {q.rubric?.map((r, i) => (
         <div className="grid gap-2" key={i}>
-          <span>
-            {i + 1}. {r.name}　{r.points} 分
+          <span className="text-sm text-slate-800 break-words">
+            {i + 1}. <MathText text={r.name} />
+            {r.prompt ? (
+              <>
+                {' · '}
+                <MathText text={r.prompt} />
+              </>
+            ) : null}
+            {'　'}
+            {r.points} 分
           </span>
           <div className="flex flex-wrap items-center gap-2.5">
             {[
               ['hit', '全分'],
               ['partial', '半分'],
               ['miss', '未得分'],
-            ].map(([v, label], j) => (
+            ].map(([v, btnLabel], j) => (
               <Button
                 variant={v === r.status ? 'primary' : 'secondary'}
                 key={v}
                 type="button"
                 aria-pressed={v === r.status}
-                onClick={() => update(i, { status: v, score: r.points * (1 - j / 2) })}
+                onClick={() =>
+                  update(i, {
+                    status: v,
+                    score: Number((r.points * (1 - j / 2)).toFixed(2)),
+                    ...((v !== r.status || v === 'hit') && isAutoEvidenceStep(r)
+                      ? { evidence: '', evidence_source: 'teacher' }
+                      : {}),
+                  })
+                }
               >
-                {label}
+                {btnLabel}
               </Button>
             ))}
           </div>
           <Input
-            aria-label={'第' + (i + 1) + '步评语'}
+            aria-label={'第' + (i + 1) + '项评语'}
             placeholder="写下得分依据或改进建议（选填）"
             value={r.evidence}
             maxLength={200}
-            onChange={(e) => update(i, { evidence: e.target.value })}
+            onChange={(e) => update(i, { evidence: e.target.value, evidence_source: 'teacher' })}
           />
         </div>
       ))}

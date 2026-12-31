@@ -753,7 +753,7 @@ def ai_pregrade_subjective_submission(
     assert_student_access(db, user, sub.student_id, tid, sub.exam.subject, write=True)
     if sub.status != "review_needed":
         raise HTTPException(409, "仅待复核试卷可以生成核验建议")
-    detail = _serialize_submission(sub)
+    detail = _serialize_submission(sub, role="teacher", db=db)
     if mode == "model" and ensure_agent_route_claimable(
         db, tenant, job_type="review_hints", subject=sub.exam.subject, student_id=sub.student_id
     ):

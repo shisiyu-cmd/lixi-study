@@ -106,9 +106,6 @@ export function QuestionBlock({
           )}
           {item.points ? <span className="text-slate-700 mr-1">（{item.points} 分）</span> : null}
           <MathText text={item.stem} />
-          {item.external_id && item.source_note && (
-            <span className="mt-1 block break-all text-[11px] text-slate-500">{item.source_note}</span>
-          )}
           {!isStudentSheet && item.question_kind === 'multi_choice' && (
             <span className="ml-1.5 text-xs font-sans font-semibold text-teal-700">（多项选择）</span>
           )}

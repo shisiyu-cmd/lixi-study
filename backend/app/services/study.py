@@ -7,23 +7,19 @@ from sqlalchemy.orm import selectinload, joinedload
 from app.models.entities import (
     Exam,
     ExamSubmission,
+    QuestionKnowledgeLink,
     QuestionRecord,
     KnowledgeEdge,
     KnowledgeNode,
-    StudentMasterySnapshot,
 )
 from app.models.learning import Review
-from app.services.diagnosis.mastery import _countable_submission_clause
+from app.services.diagnosis.mastery import _calculate_snapshots, _countable_submission_clause
+from app.services.grading_evidence import collect_question_assessments
 from app.services.variants import BANK
 
 
 def daily(db, student, subject):
     nodes = {n.id: n for n in db.query(KnowledgeNode).filter_by(subject=subject, stage=student.stage)}
-    mastery = {
-        row.knowledge_node_id: row.mastery_score
-        for row in db.query(StudentMasterySnapshot).filter_by(student_id=student.id, subject=subject)
-        if row.knowledge_node_id in nodes
-    }
     attempts = defaultdict(list)
     evidence = defaultdict(list)
     variants = defaultdict(list)
@@ -32,7 +28,10 @@ def daily(db, student, subject):
         .join(Exam)
         .options(
             joinedload(ExamSubmission.exam),
-            selectinload(ExamSubmission.questions).selectinload(QuestionRecord.knowledge_links),
+            selectinload(ExamSubmission.questions)
+            .selectinload(QuestionRecord.knowledge_links)
+            .joinedload(QuestionKnowledgeLink.knowledge_node),
+            selectinload(ExamSubmission.questions).selectinload(QuestionRecord.appeals),
             selectinload(ExamSubmission.questions).joinedload(QuestionRecord.evidence),
         )
         .filter(
@@ -46,8 +45,23 @@ def daily(db, student, subject):
         .order_by(Exam.exam_date, ExamSubmission.id)
         .all()
     )
+    excluded_qids, meta_by_qid = collect_question_assessments(db, records)
+    live_snaps = _calculate_snapshots(student, subject, records, {}, excluded_qids=excluded_qids)
+    mastery = {
+        row.knowledge_node_id: row.mastery_score
+        for row in live_snaps
+        if row.knowledge_node_id in nodes
+    }
     for sub in records:
         for q in sub.questions:
+            if q.id in excluded_qids:
+                continue
+            q_meta = meta_by_qid.get(q.id) or {}
+            safe_tip = (
+                q_meta.get("effective_feedback")
+                if q_meta.get("answer_state") == "withheld"
+                else (q_meta.get("effective_feedback") or q.ai_analysis)
+            )
             for link in q.knowledge_links:
                 k = link.knowledge_node_id
                 if k not in nodes:
@@ -70,7 +84,7 @@ def daily(db, student, subject):
                             lost=round(q.max_score - q.obtained_score, 2),
                             error=q.error_type,
                             missed=steps,
-                            tip=q.ai_analysis,
+                            tip=safe_tip,
                             submission=sub.id,
                         )
                     )

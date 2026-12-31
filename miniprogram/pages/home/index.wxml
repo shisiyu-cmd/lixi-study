@@ -96,7 +96,7 @@
             <text wx:if="{{item.retrievability!=null}}" class="fsrs-tag">记忆 {{item.retrievability}}%</text>
           </view>
           <view>{{item.stem_latex}}</view>
-          <view class="line">{{item.ai_analysis}}</view>
+          <view class="line">{{item.display_analysis || item.ai_analysis || ''}}</view>
           <text wx:if="{{item.ready}}" class="due-tag">今日到期必清</text>
         </view>
       </block>
@@ -125,7 +125,7 @@
                 <input wx:if="{{role==='student' && !score && item.kind==='multi_blank'}}" name="q{{index}}__{{si}}" placeholder="填写本空答案"/>
               </view>
             </block>
-            <view wx:if="{{score}}">{{score.questions[index].ai_analysis}}</view>
+            <view wx:if="{{score}}">{{score.questions[index].display_analysis || score.questions[index].ai_analysis || ''}}</view>
             <textarea wx:elif="{{role==='student' && item.kind==='manual'}}" maxlength="3000" name="q{{index}}" placeholder="输入解题过程" />
             <input wx:elif="{{role==='student' && item.kind!=='multi_blank'}}" name="q{{index}}" placeholder="{{item.question_kind==='multi_choice' || (item.key && item.key.length>1) ? '填写多选字母（如 ABD）' : item.choices.length ? '填写选项字母' : '填写答案'}}"/>
           </view>

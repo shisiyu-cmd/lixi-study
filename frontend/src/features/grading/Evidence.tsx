@@ -1,33 +1,68 @@
 import { useEffect, useState } from 'react'
 import { CropFigure, VectorFigure } from '../../components/FigureBox'
+import { MathText } from '../../components/MathText'
 import { Button, Hint } from '../../components/ui'
 import { authorized } from '../../lib/api'
 import { type QuestionRecord } from '../../types'
 
 export function Evidence({ q, id, hideCrop = false }: { q: QuestionRecord; id: number; hideCrop?: boolean }) {
+  const hasRubric = Boolean(q.rubric && q.rubric.length > 0)
+  const parts = q.display_parts || []
   return (
     <>
       {!hideCrop && q.crop && <CropFigure submissionId={id} questionId={q.id} />}
       {!hideCrop && !q.crop && q.figure_svg && (
         <VectorFigure svg={q.figure_svg} caption={q.figure_caption || q.figure_desc} />
       )}
-      {q.rubric?.map((r, i) => {
-        const awarded =
-          typeof r.score === 'number'
-            ? r.score
-            : r.status === 'hit'
-              ? r.points
-              : r.status === 'partial'
-                ? Number((r.points / 2).toFixed(1))
-                : 0
-        return (
-          <p key={i} className={r.status === 'hit' ? 'text-emerald-700' : 'text-sky-800'}>
-            {r.status === 'hit' ? '✓' : r.status === 'miss' ? '×' : r.status === 'pending' ? '待阅' : '部分'}{' '}
-            {r.name}　{r.status === 'pending' ? r.points : awarded + '/' + r.points} 分　
-            {r.evidence}
-          </p>
-        )
-      })}
+      {hasRubric &&
+        q.rubric!.map((r, i) => {
+          const awarded =
+            typeof r.score === 'number'
+              ? r.score
+              : r.status === 'hit'
+                ? r.points
+                : r.status === 'partial'
+                  ? Number((r.points / 2).toFixed(1))
+                  : 0
+          return (
+            <p key={i} className={`text-sm break-words ${r.status === 'hit' ? 'text-emerald-700' : 'text-sky-800'}`}>
+              {r.status === 'hit' ? '✓' : r.status === 'miss' ? '×' : r.status === 'pending' ? '待阅' : '部分'}{' '}
+              <MathText text={r.name} />
+              {r.prompt ? (
+                <>
+                  {' · '}
+                  <MathText text={r.prompt} />
+                </>
+              ) : null}
+              {'　'}
+              {r.status === 'pending' ? r.points : awarded + '/' + r.points} 分
+              {r.evidence ? (
+                <>
+                  {'　'}
+                  <MathText text={r.evidence} />
+                </>
+              ) : null}
+            </p>
+          )
+        })}
+      {!hasRubric && parts.length > 0 && (
+        <div className="space-y-1 text-xs text-slate-700">
+          {parts.map((pt) => (
+            <div key={pt.index} className="break-words">
+              <span className="font-semibold text-slate-800">{pt.label}</span>
+              {pt.prompt ? (
+                <>
+                  {' '}
+                  <MathText text={pt.prompt} />
+                </>
+              ) : null}
+              {'：'}
+              <MathText text={pt.student_answer || '未作答'} />
+              {pt.score != null && pt.max_score != null ? `（${pt.score}/${pt.max_score} 分）` : null}
+            </div>
+          ))}
+        </div>
+      )}
     </>
   )
 }
