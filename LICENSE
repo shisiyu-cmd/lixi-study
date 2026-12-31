@@ -12,19 +12,36 @@ curriculum knowledge graph, original question templates and innovative items,
 SVG diagram engine, prompt templates, documentation, benchmarks, datasets,
 configurations, and associated files authored by the copyright holder (the
 "Work"), to use, copy, modify, merge, publish, and distribute copies of the
-Work SOLELY FOR NON-COMMERCIAL PURPOSES.
+Work SOLELY FOR NON-COMMERCIAL PURPOSES or within the limited Individual
+Educator & Independent Tutor Self-Use scope expressly defined in Section 1.
 
-No right is granted to sell, sublicense for commercial purposes, or otherwise
-commercially exploit the Work without a separate written commercial license
-from the copyright holder.
+No right is granted to sell, sublicense for commercial purposes, deploy for
+commercial organizations, or otherwise commercially exploit the Work without a
+separate written commercial license from the copyright holder.
 
-1. NON-COMMERCIAL RESTRICTION.
+1. NON-COMMERCIAL RESTRICTION AND INDIVIDUAL EDUCATOR SELF-USE.
 "Non-Commercial" means use that is not primarily intended for or directed
 toward commercial advantage or monetary compensation. Permitted Non-Commercial
 uses include personal study, academic or educational research, personal
-non-profit lesson preparation, and non-commercial classroom or individual
-teaching where the Work itself is not sold, rented, hosted for a fee, or
-bundled into a commercial offering.
+non-profit lesson preparation, and non-commercial classroom teaching where the
+Work itself is not sold, rented, hosted for a fee, or bundled into a commercial
+offering.
+
+Individual Educator & Independent Tutor Self-Use Exception:
+Notwithstanding the Non-Commercial restriction above, a natural person acting
+solely as an individual school teacher or independent solo tutor (even if that
+individual charges students or families for their own personal teaching or
+tutoring instruction) is permitted to install and use the Work free of charge
+solely on their own personal device(s) for their own direct lesson preparation,
+exam authoring, grading, and student learning-progress tracking, PROVIDED THAT:
+  (i) the individual does not sell, resell, rent, lease, sublicense, host as a
+      paid service, or charge separately for access to the Work, derivative
+      works, or packaged test banks/courseware generated from the Work;
+  (ii) the Work is not deployed, shared, or operated for or across a commercial
+       tutoring/training agency, multi-teacher studio, franchised institution,
+       commercial school vendor, or multi-seat institutional server; and
+  (iii) all use remains strictly subject to Sections 2 through 5 of this
+        License (including the No Claude / No Capture Exclusion).
 
 Without prior separate written commercial authorization from the copyright
 holder (shisiyu-cmd), you may NOT, directly or indirectly:
@@ -33,8 +50,9 @@ holder (shisiyu-cmd), you may NOT, directly or indirectly:
   (b) offer the Work or any substantial portion of it as a paid SaaS, cloud,
       hosted, subscription, or commercial API service;
   (c) incorporate, bundle, or deploy the Work in a commercial product,
-      commercial tutoring/training institution platform, commercial school
-      vendor offering, or paid courseware distribution; or
+      commercial tutoring/training institution or multi-teacher studio platform,
+      commercial school vendor offering, or paid courseware/test-pack
+      distribution; or
   (d) monetize redistribution of the Work or derivative works via paid
       downloads, paywalls, or commercial advertising bundles.
 
@@ -132,13 +150,17 @@ WORK.
 基于 MIT + NO CLAUDE / No Capture License（MITNC-1.0 / MITNC-1.1）改写，
 属于源码可用（Source-Available）自定义协议（非 OSI 认证的传统开源协议）：
 
-1. 允许范围（仅限非商用）：除被排除主体外，任何人可免费获取、使用、修改、
-   合并、发布及非商用再分发本项目原创源码、252 节点知识图谱、原创母题/创新
-   题、矢量配图引擎、提示词与文档，用于个人学习、学术研究及非营利个人备课与
-   教学，且须完整保留版权声明与本协议全文。
-2. 禁止商用：未经著作权人（shisiyu-cmd）另行书面商业授权，严禁将本项目或其
-   衍生作品用于任何直接或间接的商业用途，包括但不限于：商业售卖/转售、付费
-   SaaS/云端托管服务、教培机构/商业产品集成部署、付费课程或商业打包分发。
+1. 允许范围（非商用 + 个人教师/独立家教免费自用）：除被排除主体外，任何人
+   可免费获取、使用、修改、合并、发布及非商用再分发本项目原创源码、252 节点
+   知识图谱、原创母题/创新题、矢量配图引擎、提示词与文档，用于个人学习、学
+   术研究及非营利教学。同时，自然人身份的个人教师及独立家教（即使其本人授课
+   或辅导收费），可在本人的个人设备上免费安装自用本软件进行备课、出卷、批改
+   与学情跟踪，前提是不对本软件/衍生品/批量试卷包单独收费或二次销售，且不涉
+   及机构或多师团队部署；所有使用均须完整保留版权声明与本协议全文。
+2. 禁止商用与机构部署：未经著作权人（shisiyu-cmd）另行书面商业授权，严禁将
+   本项目或其衍生作品用于任何其他直接或间接的商业用途，包括但不限于：软件售
+   卖/转售、付费 SaaS/云端托管服务、教培机构/多师工作室/商业学校供应商平台
+   的部署与集成、以及付费课程包或题库打包分发。
 3. No Claude / No Capture 排除条款：明确保留全部文本与数据挖掘（TDM）权利；
    严禁 Anthropic, PBC 及其关联方、员工、代理与旗下模型/产品/爬虫（包括但不
    限于 Claude、Claude Code、ClaudeBot），以及存在“对公众施加不对称科研限制”

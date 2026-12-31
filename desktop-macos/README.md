@@ -2,15 +2,21 @@
 
 ## 安装与首次打开
 
-1. 从 [GitHub Releases](https://github.com/shisiyu-cmd/lixi-study/releases) 下载对应架构的安装镜像（Apple Silicon M1–M4 请选择 `LixiStudy-*-macOS-arm64.dmg`）。
+1. 从 [GitHub Latest Release](https://github.com/shisiyu-cmd/lixi-study/releases/latest) 下载对应架构的安装镜像（Apple Silicon M1–M4 请选择 `LixiStudy-*-macOS-arm64.dmg`）。
 2. 双击打开 `.dmg`，将「理析学情.app」拖入 `Applications`（应用程序）文件夹。
-3. 由于开源构建版本采用临时签名（Ad-hoc），**首次打开**如遇 macOS Gatekeeper 提示「无法验证开发者」或「已损坏」：
+3. 由于源码可用构建版本采用临时签名（Ad-hoc），**首次打开**如遇 macOS Gatekeeper 提示「无法验证开发者」或「已损坏」：
    - 方式一：在「应用程序」中右键点击「理析学情」→「打开」→ 再次确认打开；或在「系统设置 → 隐私与安全性」底部点击「仍要打开」。
    - 方式二：在终端执行一次解除隔离属性：
      ```bash
      xattr -dr com.apple.quarantine "/Applications/理析学情.app"
      ```
-4. 打开后无需安装 Python、Node.js 或命令行环境，内置全部 252 节点知识库、1,100+ 原创结构化母题、201 套创新题与 11 份离线网络题包。
+4. 打开后无需安装 Python、Node.js 或命令行环境，内置全部 252 节点知识库、1,480+ 原创结构化母题、201 套创新题与 11 份离线网络题包。
+
+## 版本升级
+
+1. 升级前建议先备份本机数据目录：`~/Library/Application Support/LixiStudy/`。
+2. 完全退出正在运行的旧版「理析学情」（`⌘Q`）。
+3. 从 [GitHub Latest Release](https://github.com/shisiyu-cmd/lixi-study/releases/latest) 下载新版 `.dmg`，打开并将新版「理析学情.app」拖入「应用程序」选择替换即可（本机数据库会在首次启动新版时自动留存升级快照）。
 
 ## 数据目录、安全与备份
 

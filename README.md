@@ -19,14 +19,15 @@
 
 ## 立即下载与 3 分钟上手
 
-**完全离线单机可用 · 无需配置任何 API Key 即可出卷、改题、排版与导出 PDF/Word。**  
-所有学生档案、成绩与原卷仅保存在你自己的电脑本机 SQLite 中，不上传任何第三方服务器。
+**本地优先，离线可用。** 默认单机模式下，无需配置 API Key 即可使用本地题库完成出卷、改题、排版与 PDF/Word 导出。学生档案和成绩保存在本机数据库，拍卷原图保存在本机文件目录。启用第三方 AI、Agent 或跨设备教学服务时，相关任务数据可能按照所选服务的配置与隐私政策进行传输或处理。
 
-| 平台 | 下载安装包（最新 `v1.2.5`） | 首次打开说明 |
+> 所有平台的最新安装包与 `.sha256` 校验文件均统一发布在 **[GitHub Latest Release](https://github.com/shisiyu-cmd/lixi-study/releases/latest)**，建议始终从该页面获取最新版本。
+
+| 平台 | 获取方式 | 安装与首次打开说明 |
 |---|---|---|
-| **Windows 10/11 (x64)** | [**下载 Windows 便携版 ZIP**](https://github.com/shisiyu-cmd/lixi-study/releases/download/v1.2.5/LixiStudy-1.2.5-Windows-x64.zip)（[SHA-256](https://github.com/shisiyu-cmd/lixi-study/releases/download/v1.2.5/LixiStudy-1.2.5-Windows-x64.zip.sha256)） | 完整解压后双击 `理析学情.exe`。若出现 Windows SmartScreen 蓝色提示，点击 **「更多信息 → 仍要运行」** 即可（开源/个人作品未购买商业代码签名证书）。 |
-| **macOS Apple Silicon (M1–M4)** | [**下载 macOS 安装镜像 DMG**](https://github.com/shisiyu-cmd/lixi-study/releases/download/v1.2.5/LixiStudy-1.2.5-macOS-arm64.dmg)（[SHA-256](https://github.com/shisiyu-cmd/lixi-study/releases/download/v1.2.5/LixiStudy-1.2.5-macOS-arm64.dmg.sha256)） | 打开 DMG 拖入「应用程序」。首次打开若提示无法验证开发者，在「系统设置 → 隐私与安全性」点击 **「仍要打开」**（详见 [macOS 说明](desktop-macos/README.md)）。 |
-| **已有旧版升级** | `v1.2.1` 及以上用户无需手动重下 | 在软件内打开「账号与设置 → 关于理析学情」，点击 **流式下载并安装**（自动备份数据库、SHA-256 校验、支持一键回退）。 |
+| **Windows 10/11 (x64)** | 前往 [**Latest Release**](https://github.com/shisiyu-cmd/lixi-study/releases/latest) 下载 `LixiStudy-*-Windows-x64.zip` 及同名 `.sha256` | 完整解压后双击 `理析学情.exe`。若出现 Windows SmartScreen 蓝色提示，点击 **「更多信息 → 仍要运行」** 即可（源码可用个人软件未购买商业代码签名证书）。 |
+| **macOS Apple Silicon (M1–M4)** | 前往 [**Latest Release**](https://github.com/shisiyu-cmd/lixi-study/releases/latest) 下载 `LixiStudy-*-macOS-arm64.dmg` 及同名 `.sha256` | 打开 DMG 拖入「应用程序」。首次打开若提示无法验证开发者，在「系统设置 → 隐私与安全性」点击 **「仍要打开」**（详见 [macOS 说明](desktop-macos/README.md)）。 |
+| **已有旧版升级** | **Windows**：支持的旧版本（`v1.2.1` 及以上）可在应用内打开「账号与设置 → 关于理析学情」，检查更新并流式安装（自动备份数据库、SHA-256 校验，支持一键回退）。<br>**macOS**：从 [Latest Release](https://github.com/shisiyu-cmd/lixi-study/releases/latest) 下载新版 DMG，退出旧版后将新版拖入「应用程序」替换；升级前建议备份 `~/Library/Application Support/LixiStudy/` 本地数据。 | — |
 
 **3 步跑出第一份可打印试卷：**
 1. 打开软件，选择 **「老师」 → 「立即注册」** 创建你的本机教学空间（仅存本机，无需手机号验证）。
@@ -94,8 +95,8 @@
 |---|---|---|
 | 个人自学刷题、家庭辅导、学术/教学研究 | ✅ **免费允许** | 无需申请，保留版权与许可声明即可 |
 | 公立/非营利学校教师备课、出卷与班级教学 | ✅ **免费允许** | 不得将本软件本身售卖、出租或打包为商业服务 |
-| 个人独立老师免费自用备课（不对外转售/托管本软件） | ✅ **免费允许** | 仅限本人非商用备课与教学辅助使用 |
-| 商业教培机构部署、付费 SaaS / 托管服务、集成进商业软件或付费课程包 | ❌ **禁止** | 须提前通过 [GitHub Issue](https://github.com/shisiyu-cmd/lixi-study/issues) 向作者 `shisiyu-cmd` 取得书面商业授权 |
+| 个人教师与独立家教在自有电脑免费自用（含个人收费授课备课、出卷与学情跟踪） | ✅ **免费允许** | 仅限自然人本人直接在自有设备自用；不得二次售卖、对外托管、按套售卖题包或用于多师/机构部署 |
+| 商业教培机构/多师工作室部署、付费 SaaS / 托管服务、软件转售或付费课程包分发 | ❌ **禁止** | 须提前通过 [GitHub Issue](https://github.com/shisiyu-cmd/lixi-study/issues) 向作者 `shisiyu-cmd` 取得书面商业授权 |
 | Anthropic / Claude / ClaudeBot 等被排除主体的抓取、训练、蒸馏或评测 | ❌ **禁止** | 详见 [LICENSE](./LICENSE) 第 3 条（No Claude / No Capture） |
 
 > **隐私与第三方题包说明**：
