@@ -109,10 +109,14 @@ def _candidate_question_bank_templates(
         return tier_sorted(eligible)
 
     if slot_kind == "essay":
+        from app.services.paper_plan.contracts import infer_question_kind
+
         mp = [t for t in pool if t.question_style == "essay_multi_part"]
         exp = [t for t in pool if t.question_style == "experiment"]
         num = [t for t in pool if t.question_style in ("number", "calculation")]
-        if "实验" in title or "探究" in title:
+        # Mixed chemistry theory slots are normalized by generate() before selection.
+        # Use the planner's rule here too: an inquiry essay need not be a lab blank.
+        if infer_question_kind(slot_kind, title) == "experiment":
             return tier_sorted(exp) + tier_sorted(mp) + tier_sorted(num)
         return tier_sorted(mp) + tier_sorted(num)
 

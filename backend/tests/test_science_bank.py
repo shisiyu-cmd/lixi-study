@@ -385,3 +385,33 @@ def test_junior_essay_rotation_preserves_selected_nodes_and_slots(monkeypatch):
     monkeypatch.setattr(variants.random, "shuffle", lambda items: items.reverse())
     ranked = variants.plan(nodes, 2, 65, {0: 100})
     assert [node.id for node, _ in ranked] == [0, 3]
+
+
+def test_inquiry_essay_slots_preserve_planned_question_kind():
+    """These four topics offer both lab blanks and multi-part essays."""
+    from app.seeds.knowledge_graph import KNOWLEDGE_NODES_SEED
+    from app.services.paper_plan.contracts import infer_question_kind
+    from app.services.tiered_bank import EXAM_BLUEPRINTS
+    from app.services.variants import generate
+
+    bp = next(b for b in EXAM_BLUEPRINTS if b["id"] == "zhongkao_biology_std")
+    section = bp["sections"][-1]
+    assert infer_question_kind(section["slot"], section["title"]) == "essay_multi_part"
+    topics = {
+        v[0]: SimpleNamespace(id=i, code=v[0], stage=v[1], subject=v[2],
+                              module=v[3], name=v[5], difficulty=v[6])
+        for i, v in enumerate(KNOWLEDGE_NODES_SEED, 1)
+        if v[0] in {"JB-01", "JB-02", "JB-08", "JB-26"}
+    }
+    for codes in (("JB-01", "JB-02"), ("JB-08", "JB-26")):
+        selection = [(topics[code], 60) for code in codes]
+        for spec in (section, {**section, "title": "实验设计与探究"}):
+            rows = generate(selection, 60, False, section_specs=[spec])
+            assert [q["code"] for q in rows] == list(codes)
+            assert [q["points"] for q in rows] == [12, 12]
+            assert all(q["question_kind"] == "essay_multi_part" and q["kind"] == "manual"
+                       and len(q["sub_questions"]) >= 2 and sum(s["points"] for s in q["rubric"]) == 12
+                       for q in rows)
+        for spec in ({**section, "title": "实验探究题"}, {**section, "question_kind": "experiment"}):
+            labs = generate(selection, 60, False, section_specs=[spec])
+            assert [q["question_kind"] for q in labs] == ["experiment", "experiment"]
