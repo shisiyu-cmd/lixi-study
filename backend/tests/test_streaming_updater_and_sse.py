@@ -217,6 +217,7 @@ def test_desktop_streaming_update_sha256_backup_rollback_and_rbac(client, monkey
 
     class _FakeStreamResp:
         def __init__(self, payload: bytes, url: str):
+            self.status_code = 200
             self._payload = payload
             self.url = url
             self.headers = {"content-length": str(len(payload))}

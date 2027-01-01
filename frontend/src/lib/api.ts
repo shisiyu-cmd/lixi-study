@@ -1184,6 +1184,7 @@ export const api = {
       asset_name: string | null
       asset_size: number
       asset_sha256_available: boolean
+      cached_bytes?: number
       staged_update: {
         build_id: string
         version: string

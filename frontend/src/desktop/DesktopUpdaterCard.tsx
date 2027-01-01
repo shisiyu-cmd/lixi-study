@@ -28,9 +28,9 @@ interface StreamProgressState {
 
 const STAGE_STEPS: { id: string; label: string }[] = [
   { id: 'checking', label: '核验版本' },
-  { id: 'backup', label: '备份数据' },
   { id: 'downloading', label: '流式下载' },
   { id: 'verifying', label: 'SHA-256' },
+  { id: 'backup', label: '备份数据' },
   { id: 'extracting', label: '并排解压' },
   { id: 'self_check', label: '隔离自检' },
   { id: 'switching', label: '切换入口' },
@@ -71,6 +71,7 @@ export function DesktopUpdaterCard({
   } | null>(null)
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const paused = useRef(false)
 
   const checkUpdate = async (force = false) => {
     setChecking(true)
@@ -84,6 +85,8 @@ export function DesktopUpdaterCard({
           buildId: res.staged_update.build_id,
           isRollback: res.staged_update.is_rollback,
         })
+      } else {
+        setReadyToRelaunch(null)
       }
       onUpdateFound?.(res)
       if (!res.ok && res.error) {
@@ -107,11 +110,14 @@ export function DesktopUpdaterCard({
     void checkUpdate(false)
     return () => {
       abortRef.current?.abort()
+      abortRef.current = null
     }
   }, [])
 
   const startStreamingUpdate = async () => {
-    abortRef.current?.abort()
+    if (abortRef.current) return
+    paused.current = false
+    let finished = false
     const ctrl = new AbortController()
     abortRef.current = ctrl
     setUpdating(true)
@@ -124,6 +130,7 @@ export function DesktopUpdaterCard({
         method: 'POST',
         signal: ctrl.signal,
         onEvent: (eventName, raw) => {
+          if (ctrl.signal.aborted) return
           const ev = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
           const msg = String(ev.message || '')
           const stg = String(ev.stage || '')
@@ -144,6 +151,7 @@ export function DesktopUpdaterCard({
               speedBps: Number(ev.speed_bps || 0),
             })
           } else if (eventName === 'done') {
+            finished = true
             setProgress({ stage: stg || 'ready', percent: 100, message: msg })
             setFeedback({ ok: true, text: msg })
             if (ev.requires_relaunch) {
@@ -156,22 +164,37 @@ export function DesktopUpdaterCard({
             }
             void checkUpdate(false)
           } else if (eventName === 'error') {
+            finished = true
+            void checkUpdate(false)
             setFeedback({ ok: false, text: msg || '流式更新失败，旧版本保持完好未受影响。' })
             setProgress(null)
           }
         },
       })
+      if (!finished && !ctrl.signal.aborted) throw new Error('更新连接已断开，可从保存的进度继续。')
     } catch (err) {
-      if ((err as Error)?.name !== 'AbortError') {
-        setFeedback({
-          ok: false,
-          text: err instanceof Error ? err.message : '更新连接中断，原有版本和数据未被修改。',
-        })
+      if (!ctrl.signal.aborted) {
+        setFeedback({ ok: false, text: err instanceof Error ? err.message : '连接已中断，请继续更新。' })
+        setProgress(null)
+        void checkUpdate(false)
       }
-      setProgress(null)
     } finally {
-      setUpdating(false)
+      if (abortRef.current === ctrl) {
+        abortRef.current = null
+        setUpdating(false)
+        if (paused.current) {
+          setProgress(null)
+          setFeedback({ ok: true, text: '已暂停。关闭本页后也可继续下载。' })
+          void checkUpdate(false)
+        }
+      }
     }
+  }
+
+  const pauseDownload = () => {
+    if (progress?.stage !== 'downloading') return
+    paused.current = true
+    abortRef.current?.abort()
   }
 
   const handleRollback = async () => {
@@ -205,6 +228,11 @@ export function DesktopUpdaterCard({
 
   const curStageIdx = progress ? stageIndex(progress.stage) : -1
 
+  const cached = info?.cached_bytes ?? 0
+  const complete = cached > 0 && cached === info?.asset_size
+  const canPause = updating && progress?.stage === 'downloading'
+    && (!progress.totalBytes || (progress.downloadedBytes ?? 0) < progress.totalBytes)
+
   const body = (
     <div className="space-y-3">
       <div className="flex flex-wrap items-start justify-between gap-2.5">
@@ -231,7 +259,7 @@ export function DesktopUpdaterCard({
               ) : null}
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              当前版本 <code className="font-mono text-slate-700">v{info?.current_version || '1.2.6'}</code>
+              当前版本 <code className="font-mono text-slate-700">v{info?.current_version || '1.2.7'}</code>
               {info?.current_build_id ? (
                 <span className="font-mono text-[11px] text-slate-400">（{info.current_build_id}）</span>
               ) : null}
@@ -263,16 +291,25 @@ export function DesktopUpdaterCard({
               <RotateCcw className="w-3.5 h-3.5" />
               {readyToRelaunch.isRollback ? '立即重启回退' : '立即重启切换到新版'}
             </Button>
+          ) : canPause ? (
+            <Button variant="glass" size="sm" type="button" onClick={pauseDownload}>
+              暂停下载
+            </Button>
           ) : info?.has_update && info.can_auto_install && canInstall ? (
             <Button
               variant="primary"
               size="sm"
               type="button"
-              disabled={updating}
+              disabled={updating || checking || rollingBack}
               onClick={() => void startStreamingUpdate()}
             >
               <CloudDownload className="w-3.5 h-3.5" />
-              {updating ? '流式升级中…' : `流式下载并安装 v${info.latest_version}`}
+              {
+                updating ? '更新中…'
+                  : complete ? '继续校验并安装'
+                  : cached > 0 ? '继续下载'
+                  : `下载并安装 v${info.latest_version}`
+              }
             </Button>
           ) : info?.has_update && info.release_url ? (
             <a
@@ -301,6 +338,14 @@ export function DesktopUpdaterCard({
           )}
         </div>
       </div>
+
+      {!updating && !readyToRelaunch && info?.has_update && canInstall && cached > 0 && (
+        <p className="text-xs text-teal-800" role="status">
+          {complete
+            ? '安装包已下载，继续时会先核验本地文件。'
+            : `已保存 ${formatMb(cached)}，服务器支持续传时只下载剩余部分。`}
+        </p>
+      )}
 
       {/* Streaming progress bar & 7-stage pipeline */}
       {progress && (

@@ -18,8 +18,6 @@ from __future__ import annotations
 
 from contextlib import closing
 from datetime import datetime, timezone
-import hashlib
-import hmac
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -39,6 +37,7 @@ import httpx
 
 from app.services.build_info import PRODUCT_NAME, PRODUCT_VERSION, get_build_info
 from app.services.runtime_logs import log_event
+from app.services.update_download import ReleaseCache
 
 UPDATE_REPO = "shisiyu-cmd/lixi-study"
 GITHUB_API_LATEST = f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
@@ -211,6 +210,10 @@ def check_for_updates(*, force: bool = False, tenant_id: int | None = None) -> d
         and (_windows_programs_dir() / prev_build / "理析学情.exe").is_file()
     )
     staged = _read_pending_relaunch() if is_desktop else None
+    # Opening the new desktop shortcut directly bypasses the shell relaunch handler.
+    if staged and (staged["build_id"] != install_state.get("current_build")
+                   or (staged["version"] == cur_ver and not staged["is_rollback"])):
+        staged = None
 
     now = time.monotonic()
     release_data: dict[str, Any] | None = None
@@ -264,6 +267,16 @@ def check_for_updates(*, force: bool = False, tenant_id: int | None = None) -> d
         is_desktop and sys.platform == "win32" and primary_asset is not None and sha_available
     )
     has_upd = is_newer_version(latest_ver, cur_ver)
+    if staged and not staged["is_rollback"] and (
+        (has_upd and latest_ver != staged["version"])
+        or (inline_sha and install_state.get("asset_sha256") not in (None, "", inline_sha))
+    ):
+        staged = None
+    cached_bytes = 0
+    if has_upd and can_auto_install and inline_sha and primary_asset:
+        cached_bytes = ReleaseCache(
+            _desktop_home_dir() / "updates", inline_sha, int(primary_asset.get("size") or 0)
+        ).cached_bytes()
 
     return {
         "ok": True,
@@ -283,6 +296,7 @@ def check_for_updates(*, force: bool = False, tenant_id: int | None = None) -> d
         "asset_name": str(primary_asset.get("name")) if primary_asset else None,
         "asset_size": int(primary_asset.get("size") or 0) if primary_asset else 0,
         "asset_sha256_available": sha_available,
+        "cached_bytes": cached_bytes,
         "staged_update": staged,
         "rollback_available": rollback_ready,
         "previous_build": prev_build if rollback_ready else "",
@@ -380,18 +394,11 @@ def safe_extract_zip(zip_path: Path, dest_dir: Path, *, progress_cb=None) -> int
 def repoint_current_junction(programs_dir: Path, target_dir: Path) -> Path:
     """Atomically point ``<programs_dir>/current`` to ``target_dir`` so Agent configs survive upgrades/pruning."""
     link = programs_dir / "current"
-    if link.exists() or link.is_symlink():
+    if link.exists() or link.is_symlink() or (os.name == "nt" and link.is_junction()):
         if os.name == "nt":
-            # Removing a directory junction via os.rmdir removes ONLY the junction link, never target files.
-            try:
-                os.rmdir(link)
-            except OSError:
-                subprocess.run(
-                    ["cmd", "/c", "rmdir", str(link)],
-                    capture_output=True,
-                    check=False,
-                    timeout=15,
-                )
+            if not (link.is_junction() or link.is_symlink()):
+                raise ValueError("稳定入口不是目录联接，已保留原目录")
+            os.rmdir(link)
         else:
             link.unlink()
     if os.name == "nt":
@@ -417,6 +424,7 @@ def _update_windows_shortcuts_and_state(
     product_version: str,
     backup_dir: Path | None,
     running_build_id: str,
+    asset_sha256: str = "",
 ) -> dict[str, Any]:
     """Update Desktop/Start Menu shortcuts (guarded) and ``current-install.json``, then prune older builds."""
     exe = new_dir / "理析学情.exe"
@@ -430,7 +438,10 @@ def _update_windows_shortcuts_and_state(
 
     # Update Desktop & Start Menu shortcuts + HKCU Uninstall entry via PowerShell (only if safe!)
     ps_script = r"""
-param([string]$ProgramsDir, [string]$DestDir, [string]$ExePath, [string]$Version)
+$ProgramsDir = $env:LIXI_LINK_ROOT
+$DestDir = $env:LIXI_LINK_DIR
+$ExePath = $env:LIXI_LINK_EXE
+$Version = $env:LIXI_LINK_VERSION
 $ErrorActionPreference = "Stop"
 $shell = New-Object -ComObject WScript.Shell
 $desktopShortcut = Join-Path ([Environment]::GetFolderPath("DesktopDirectory")) "理析学情.lnk"
@@ -481,19 +492,14 @@ if (Test-Path -LiteralPath $uninstallScript) {
             [
                 "powershell.exe",
                 "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
+                "-NonInteractive",
                 "-Command",
                 ps_script,
-                "-ProgramsDir",
-                str(programs_dir),
-                "-DestDir",
-                str(new_dir),
-                "-ExePath",
-                str(exe),
-                "-Version",
-                product_version,
             ],
+            env=dict(os.environ, LIXI_LINK_ROOT=str(programs_dir), LIXI_LINK_DIR=str(new_dir),
+                     LIXI_LINK_EXE=str(exe), LIXI_LINK_VERSION=product_version),
+            encoding="utf-8",
+            errors="replace",
             capture_output=True,
             text=True,
             timeout=30,
@@ -503,6 +509,7 @@ if (Test-Path -LiteralPath $uninstallScript) {
 
     new_state = {
         "current_build": new_build_id,
+        "asset_sha256": asset_sha256,
         "previous_build": prev_build,
         "product_version": product_version,
         "installed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -560,9 +567,8 @@ def stream_desktop_update(*, tenant_id: int | None = None, force_reinstall: bool
         yield _sse_frame("error", {"stage": "busy", "percent": 0, "message": "当前已有更新任务正在执行，请稍候。"})
         return
 
-    tmp_zip: Path | None = None
     dest_dir: Path | None = None
-    installed_ok = False
+    switching = False
     try:
         is_desktop = os.environ.get("LIXI_DESKTOP_MODE") == "1"
         if not is_desktop or sys.platform != "win32":
@@ -585,7 +591,7 @@ def stream_desktop_update(*, tenant_id: int | None = None, force_reinstall: bool
         updates_dir = home_dir / "updates"
         updates_dir.mkdir(parents=True, exist_ok=True)
 
-        yield _sse_frame("progress", {"stage": "checking", "percent": 4, "message": "正在向 GitHub 查询最新版本与校验签名…"})
+        yield _sse_frame("progress", {"stage": "checking", "percent": 4, "message": "正在向 GitHub 查询最新版本与校验信息…"})
         release = _fetch_latest_release_json()
         latest_tag = str(release.get("tag_name") or "").strip()
         latest_ver = latest_tag.lstrip("vV")
@@ -616,84 +622,36 @@ def stream_desktop_update(*, tenant_id: int | None = None, force_reinstall: bool
         if not expected_sha:
             raise ValueError("该 Release 缺少 SHA-256 校验值，出于安全策略已拒绝自动安装")
 
-        # Stage 2: Database backup
-        yield _sse_frame("progress", {"stage": "backup", "percent": 10, "message": "正在创建更新前数据库完整快照（自动保护现有学情与题库）…"})
+        # A lost final SSE event must not create a second install or destroy rollback history.
+        staged = _read_pending_relaunch()
+        state = _read_install_state()
+        if (not force_reinstall and staged and not staged["is_rollback"]
+                and staged["version"] == latest_ver and staged["build_id"] == state.get("current_build")
+                and state.get("asset_sha256") == expected_sha):
+            yield _sse_frame("done", {
+                "stage": "ready", "percent": 100, "requires_relaunch": True, "up_to_date": False,
+                "current_version": cur_ver, "latest_version": latest_ver, "installed_build": staged["build_id"],
+                "previous_build": state.get("previous_build", ""), "backup_dir": state.get("backup_dir", ""),
+                "sha256": expected_sha, "message": f"v{latest_ver} 已安装，重启即可切换。",
+            })
+            return
+
+        cache = ReleaseCache(updates_dir, expected_sha, int(primary.get("size") or 0))
+        for progress in cache.prepare(download_url, f"LixiStudy/{cur_ver}", validate_trusted_download_url):
+            yield _sse_frame("progress", progress)
+
+        # Save a fresh database snapshot only after the entire download has passed verification.
+        yield _sse_frame("progress", {"stage": "backup", "percent": 77, "message": "正在创建更新前数据库快照…"})
         backup_dir = backup_desktop_database(home_dir, latest_tag)
-        backup_msg = f"已备份至 {backup_dir.name}" if backup_dir else "当前无需备份旧库"
-
-        # Stage 3: Streaming download + incremental SHA-256
-        total_bytes = int(primary.get("size") or 0)
-        tmp_zip = updates_dir / f"download-{secrets.token_hex(6)}.zip"
-        hasher = hashlib.sha256()
-        downloaded = 0
-        t_start = time.monotonic()
-        last_emit = 0.0
-
-        yield _sse_frame(
-            "progress",
-            {
-                "stage": "downloading",
-                "percent": 12,
-                "downloaded_bytes": 0,
-                "total_bytes": total_bytes,
-                "speed_bps": 0,
-                "message": f"开始流式下载 {primary.get('name')}（{backup_msg}）…",
-            },
-        )
-        headers = {"User-Agent": f"LixiStudy/{cur_ver}"}
-        with httpx.Client(timeout=httpx.Timeout(connect=20.0, read=60.0, write=30.0, pool=20.0), follow_redirects=True) as client:
-            with client.stream("GET", download_url, headers=headers) as resp:
-                validate_trusted_download_url(str(resp.url))
-                resp.raise_for_status()
-                if not total_bytes:
-                    cl = resp.headers.get("content-length")
-                    if cl and cl.isdigit():
-                        total_bytes = int(cl)
-                with tmp_zip.open("wb") as fh:
-                    for chunk in resp.iter_bytes(chunk_size=128 * 1024):
-                        if not chunk:
-                            continue
-                        fh.write(chunk)
-                        hasher.update(chunk)
-                        downloaded += len(chunk)
-                        now = time.monotonic()
-                        if (now - last_emit) >= 0.25 or (total_bytes and downloaded >= total_bytes):
-                            last_emit = now
-                            elapsed = max(0.05, now - t_start)
-                            speed = int(downloaded / elapsed)
-                            frac = min(1.0, downloaded / total_bytes) if total_bytes > 0 else 0.5
-                            pct = 12 + int(frac * 60)
-                            mb_done = downloaded / (1024 * 1024)
-                            mb_tot = total_bytes / (1024 * 1024) if total_bytes else 0.0
-                            spd_mb = speed / (1024 * 1024)
-                            yield _sse_frame(
-                                "progress",
-                                {
-                                    "stage": "downloading",
-                                    "percent": pct,
-                                    "downloaded_bytes": downloaded,
-                                    "total_bytes": total_bytes,
-                                    "speed_bps": speed,
-                                    "message": (
-                                        f"正在下载 v{latest_ver}：{mb_done:.1f} / {mb_tot:.1f} MB（{spd_mb:.1f} MB/s）"
-                                        if total_bytes
-                                        else f"正在下载 v{latest_ver}：{mb_done:.1f} MB（{spd_mb:.1f} MB/s）"
-                                    ),
-                                },
-                            )
-
-        # Stage 4: Mandatory SHA-256 verification
-        yield _sse_frame("progress", {"stage": "verifying", "percent": 75, "message": "正在核验安装包 SHA-256 完整性指纹…"})
-        computed_sha = hasher.hexdigest().lower()
-        if not hmac.compare_digest(computed_sha, expected_sha):
-            raise ValueError(f"SHA-256 校验不匹配（预期 {expected_sha[:12]}…，实得 {computed_sha[:12]}…），已自动删除下载文件")
 
         # Stage 5: Side-by-side safe extraction
         ver_slug = re.sub(r"[^a-z0-9]", "", latest_ver.lower())[:10] or "new"
         new_build_id = f"build-upd{ver_slug}_{secrets.token_hex(3)}"
-        dest_dir = programs_dir / new_build_id
+        candidate = programs_dir / new_build_id
+        candidate.mkdir(exist_ok=False)
+        dest_dir = candidate
         yield _sse_frame("progress", {"stage": "extracting", "percent": 79, "message": f"校验通过，正在并排解压至独立目录 {new_build_id}…"})
-        extracted_n = safe_extract_zip(tmp_zip, dest_dir)
+        extracted_n = safe_extract_zip(cache.archive, dest_dir)
 
         # Verify required files exist
         required = ("理析学情.exe", "web/index.html", "backend/server.py", "runtime/python.exe", "WebView2Loader.dll")
@@ -717,6 +675,8 @@ def stream_desktop_update(*, tenant_id: int | None = None, force_reinstall: bool
 
         # Stage 7: Switch shortcuts & persist rollback metadata
         yield _sse_frame("progress", {"stage": "switching", "percent": 96, "message": "自检通过！正在更新桌面入口并保留上一版本回滚记录…"})
+        # From this point an OS shortcut may already reference the build, even on an I/O error.
+        switching = True
         sw = _update_windows_shortcuts_and_state(
             programs_dir=programs_dir,
             home_dir=home_dir,
@@ -725,8 +685,9 @@ def stream_desktop_update(*, tenant_id: int | None = None, force_reinstall: bool
             product_version=latest_ver,
             backup_dir=backup_dir,
             running_build_id=running_build,
+            asset_sha256=expected_sha,
         )
-        installed_ok = True
+        cache.prune_older()
         log_event(
             "INFO",
             "updater",
@@ -746,7 +707,7 @@ def stream_desktop_update(*, tenant_id: int | None = None, force_reinstall: bool
                 "installed_build": new_build_id,
                 "previous_build": sw["previous_build"],
                 "backup_dir": str(backup_dir) if backup_dir else "",
-                "sha256": computed_sha,
+                "sha256": expected_sha,
                 "message": f"v{latest_ver} 已完成校验并就绪！点击「立即重启切换到新版」即可生效（旧版 {sw['previous_build'] or '已保留'} 可随时回退）。",
             },
         )
@@ -759,19 +720,25 @@ def stream_desktop_update(*, tenant_id: int | None = None, force_reinstall: bool
             tenant_id=tenant_id,
             exc=exc,
         )
-        if not installed_ok and dest_dir is not None and dest_dir.exists():
-            shutil.rmtree(dest_dir, ignore_errors=True)
         yield _sse_frame("error", {"stage": "error", "percent": 0, "message": str(exc)})
     finally:
-        if tmp_zip is not None and tmp_zip.exists():
-            try:
-                tmp_zip.unlink()
-            except OSError:
-                pass
-        _INSTALL_LOCK.release()
+        try:
+            if not switching and dest_dir is not None:
+                shutil.rmtree(dest_dir, ignore_errors=True)
+        finally:
+            _INSTALL_LOCK.release()
 
 
 def rollback_desktop_update(*, tenant_id: int | None = None) -> dict[str, Any]:
+    if not _INSTALL_LOCK.acquire(blocking=False):
+        raise ValueError("更新正在执行，请稍后再回退")
+    try:
+        return _rollback_desktop_update(tenant_id=tenant_id)
+    finally:
+        _INSTALL_LOCK.release()
+
+
+def _rollback_desktop_update(*, tenant_id: int | None = None) -> dict[str, Any]:
     """Switch shortcuts and pending relaunch back to ``previous_build`` safely (Windows desktop only)."""
     if os.environ.get("LIXI_DESKTOP_MODE") != "1" or sys.platform != "win32":
         raise ValueError("版本回退仅支持 Windows 桌面版客户端")

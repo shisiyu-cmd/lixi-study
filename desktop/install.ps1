@@ -29,6 +29,12 @@ $desktopShortcut = Join-Path $desktopDir "理析学情.lnk"
 $startMenuDir = Join-Path ([Environment]::GetFolderPath("Programs")) "理析学情"
 $startMenuShortcut = Join-Path $startMenuDir "理析学情.lnk"
 $shell = New-Object -ComObject WScript.Shell
+$currentLink = Join-Path $programs "current"
+if (Test-Path -LiteralPath $currentLink) {
+    if ((Get-Item -LiteralPath $currentLink -Force).LinkType -ne "Junction") {
+        throw "稳定入口不是目录联接，已保留原目录。"
+    }
+}
 
 foreach ($entry in @("理析学情.exe","web\index.html","backend\server.py","runtime\python.exe","WebView2Loader.dll")) {
     if (!(Test-Path -LiteralPath (Join-Path $source $entry) -PathType Leaf)) { throw "安装包缺少文件：$entry" }
@@ -119,9 +125,8 @@ $installState = @{
 
 # Maintain stable upgrade-safe directory junction (Programs\LixiStudy\current -> active build)
 # so external Agent MCP/CLI configs never break when older build-* folders are pruned.
-$currentLink = Join-Path $programs "current"
 if (Test-Path -LiteralPath $currentLink) {
-    try { [IO.Directory]::Delete($currentLink, $false) } catch { cmd /c rmdir "$currentLink" | Out-Null }
+    [IO.Directory]::Delete($currentLink, $false)
 }
 New-Item -ItemType Junction -Path $currentLink -Target $dest | Out-Null
 

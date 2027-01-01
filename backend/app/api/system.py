@@ -87,7 +87,7 @@ def stream_system_update(
     force_reinstall: bool = False,
     ctx: tuple[Tenant, TenantMembership] = Depends(owner),
 ):
-    """Stream desktop update progress (SSE): backup -> download -> SHA-256 -> extract -> verify -> stage."""
+    """Stream desktop update progress (SSE): download/resume -> SHA-256 -> backup -> extract -> verify -> stage."""
     tenant, _ = ctx
     request.state.tenant_id = tenant.id
     return StreamingResponse(
