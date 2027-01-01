@@ -551,13 +551,18 @@ def preview_candidates(
     resource_id = p.exam_id if isinstance(p, PaperDraft) else p.id
     old_focus = describe_question_focus(old)
     old_fid = family_id_of(old)
-    from app.services.open_bank import count_clean_open_bank
+    from app.services.open_bank import count_clean_open_bank, inspect_open_bank_status
 
     old_qk_for_ob = str(
         old.get("question_kind")
         or ("essay_multi_part" if old.get("sub_questions") else ("single_choice" if old.get("choices") else "blank"))
     )
-    open_bank_available_count = count_clean_open_bank(node.stage, node.subject, node.code, old_qk_for_ob)
+    open_bank_status = inspect_open_bank_status(node.stage, node.subject)
+    open_bank_available_count = (
+        count_clean_open_bank(node.stage, node.subject, node.code, old_qk_for_ob, external_only=True)
+        if open_bank_status["available"]
+        else 0
+    )
     candidates_raw: list[dict[str, Any]] = []
     seen_available_count = 0
     cross_tier_available_count = 0
@@ -626,6 +631,11 @@ def preview_candidates(
         if not candidates_raw:
             reason_code = "module_exhausted"
             message = "当前模块在相同题型和分值下暂无更多不重复题目，原题已保留。"
+    elif include_open_bank and not open_bank_status["available"]:
+        # Teacher explicitly requested external open-bank source, but packs are missing/empty/corrupt.
+        # Refuse silent substitution with local-only templates; explain clearly so teacher can switch off toggle.
+        reason_code = open_bank_status["reason_code"] or "open_bank_unavailable"
+        message = open_bank_status["message"] or "所选外部题包不可用，已拒绝静默替换，原题已保留。"
     else:
         blocked = set(paper_stem_keys) if allow_seen else paper_stem_keys.union(recent)
         candidates_raw, cross_tier_available_count = _collect_same_node_candidates(
@@ -792,6 +802,7 @@ def preview_candidates(
         "seen_available_count": seen_available_count,
         "cross_tier_available_count": cross_tier_available_count,
         "open_bank_available_count": open_bank_available_count,
+        "open_bank_status": open_bank_status,
         "include_open_bank": include_open_bank,
         "reason_code": reason_code,
         "message": message,

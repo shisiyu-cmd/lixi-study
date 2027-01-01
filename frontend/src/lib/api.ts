@@ -40,10 +40,12 @@ export function setStoredTenantId(id: number | null) {
 
 export class ApiError extends Error {
   readonly status: number
+  readonly data?: Record<string, unknown>
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, data?: Record<string, unknown>) {
     super(message)
     this.status = status
+    this.data = data
   }
 }
 
@@ -66,6 +68,7 @@ export async function authorized(path: string, init: RequestInit = {}): Promise<
   const res = await fetch(path, { ...init, headers })
   if (!res.ok) {
     let detail = `请求失败 (${res.status})`
+    let detailData: Record<string, unknown> | undefined
     try {
       const err = await res.json()
       if (Array.isArray(err.detail)) {
@@ -75,11 +78,16 @@ export async function authorized(path: string, init: RequestInit = {}): Promise<
         detail =
           (num ? '第 ' + num + ' 题 · ' : '') +
           (/[一-龥]/.test(message) ? message : '请检查必填项、格式和长度')
-      } else detail = err.detail || detail
+      } else if (err.detail && typeof err.detail === 'object') {
+        detailData = err.detail as Record<string, unknown>
+        detail = String(detailData.message || detailData.detail || detail)
+      } else if (typeof err.detail === 'string' && err.detail) {
+        detail = err.detail
+      }
     } catch {
       // ignore
     }
-    throw new ApiError(res.status, res.status === 403 ? '当前账号无权访问。' + detail : detail)
+    throw new ApiError(res.status, res.status === 403 ? '当前账号无权访问。' + detail : detail, detailData)
   }
   return res
 }
@@ -584,10 +592,29 @@ export const api = {
         stage: string
         title: string
         base_revision: number
+        checkpoint_version: number
+        version_enforced?: boolean
         payload: Record<string, unknown>
         updated_at: string | null
       }[]
     >('/api/v1/workspace/checkpoints' + (docType ? '?doc_type=' + encodeURIComponent(docType) : '')),
+
+  getCheckpoint: (docType: 'template_draft' | 'review_draft' | 'paper_edit', resourceKey: string) =>
+    request<{
+      exists: boolean
+      is_deleted: boolean
+      id?: number
+      doc_type: string
+      resource_key: string
+      subject?: string
+      stage?: string
+      title?: string
+      base_revision?: number
+      checkpoint_version: number
+      version_enforced: boolean
+      payload: Record<string, unknown> | null
+      updated_at: string | null
+    }>(`/api/v1/workspace/checkpoints/${docType}/${encodeURIComponent(resourceKey)}`),
 
   saveCheckpoint: (
     docType: 'template_draft' | 'review_draft' | 'paper_edit',
@@ -597,10 +624,21 @@ export const api = {
       stage: string
       title: string
       base_revision?: number
+      expected_checkpoint_version?: number
+      operation_id?: string
+      save_conflict_copy?: boolean
       payload: Record<string, unknown>
     },
   ) =>
-    request<{ ok: boolean; updated_at: string }>(
+    request<{
+      ok: boolean
+      id: number
+      doc_type: string
+      resource_key: string
+      checkpoint_version: number
+      version_enforced: boolean
+      updated_at: string
+    }>(
       `/api/v1/workspace/checkpoints/${docType}/${encodeURIComponent(resourceKey)}`,
       {
         method: 'PUT',
@@ -608,11 +646,48 @@ export const api = {
       },
     ),
 
-  deleteCheckpoint: (docType: 'template_draft' | 'review_draft' | 'paper_edit', resourceKey: string) =>
-    request<{ ok: boolean }>(
-      `/api/v1/workspace/checkpoints/${docType}/${encodeURIComponent(resourceKey)}`,
+  deleteCheckpoint: (
+    docType: 'template_draft' | 'review_draft' | 'paper_edit',
+    resourceKey: string,
+    opts?: { expected_checkpoint_version?: number; operation_id?: string },
+  ) => {
+    const qs = new URLSearchParams()
+    if (opts?.expected_checkpoint_version != null) {
+      qs.set('expected_checkpoint_version', String(opts.expected_checkpoint_version))
+    }
+    if (opts?.operation_id) qs.set('operation_id', opts.operation_id)
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return request<{ ok: boolean; checkpoint_version?: number; is_deleted?: boolean }>(
+      `/api/v1/workspace/checkpoints/${docType}/${encodeURIComponent(resourceKey)}${suffix}`,
       { method: 'DELETE' },
-    ),
+    )
+  },
+
+  listCheckpointConflicts: (docType?: string, resourceKey?: string) => {
+    const qs = new URLSearchParams()
+    if (docType) qs.set('doc_type', docType)
+    if (resourceKey) qs.set('resource_key', resourceKey)
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return request<
+      {
+        id: number
+        doc_type: string
+        resource_key: string
+        subject: string
+        stage: string
+        title: string
+        base_checkpoint_version: number
+        server_checkpoint_version: number
+        base_revision: number
+        operation_id: string
+        payload: Record<string, unknown>
+        created_at: string | null
+      }[]
+    >(`/api/v1/workspace/checkpoint-conflicts${suffix}`)
+  },
+
+  deleteCheckpointConflict: (conflictId: number) =>
+    request<{ ok: boolean }>(`/api/v1/workspace/checkpoint-conflicts/${conflictId}`, { method: 'DELETE' }),
 
   listTasks: (subject?: string) =>
     request<

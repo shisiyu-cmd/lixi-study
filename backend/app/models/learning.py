@@ -375,8 +375,51 @@ class WorkspaceCheckpoint(Base):
     stage: Mapped[str] = mapped_column(default="")
     title: Mapped[str] = mapped_column(default="")
     base_revision: Mapped[int] = mapped_column(default=0)
+    checkpoint_version: Mapped[int] = mapped_column(default=1)
+    is_deleted: Mapped[bool] = mapped_column(default=False)
+    version_enforced: Mapped[bool] = mapped_column(default=False)
+    last_operation_id: Mapped[str] = mapped_column(default="")
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+
+
+class WorkspaceCheckpointReceipt(Base):
+    """Idempotent operation receipt for checkpoint writes/deletes scoped to (tenant, user, action, operation_id)."""
+
+    __tablename__ = "workspace_checkpoint_receipts"
+    __table_args__ = (UniqueConstraint("tenant_id", "user_id", "action", "operation_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    action: Mapped[str] = mapped_column(index=True)  # checkpoint_put | checkpoint_delete
+    doc_type: Mapped[str] = mapped_column(default="")
+    resource_key: Mapped[str] = mapped_column(default="")
+    operation_id: Mapped[str] = mapped_column(index=True)
+    request_digest: Mapped[str] = mapped_column(default="")
+    result_version: Mapped[int] = mapped_column(default=0)
+    status_code: Mapped[int] = mapped_column(default=200)
+    response_body: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
+
+
+class WorkspaceCheckpointConflict(Base):
+    """Isolated local conflict copy saved when a stale checkpoint write loses an optimistic version check."""
+
+    __tablename__ = "workspace_checkpoint_conflicts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    doc_type: Mapped[str] = mapped_column(index=True)
+    resource_key: Mapped[str] = mapped_column(index=True)
+    subject: Mapped[str] = mapped_column(default="")
+    stage: Mapped[str] = mapped_column(default="")
+    title: Mapped[str] = mapped_column(default="")
+    base_checkpoint_version: Mapped[int] = mapped_column(default=0)
+    server_checkpoint_version: Mapped[int] = mapped_column(default=0)
+    base_revision: Mapped[int] = mapped_column(default=0)
+    operation_id: Mapped[str] = mapped_column(default="")
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
 
 
 class DesktopTask(Base):

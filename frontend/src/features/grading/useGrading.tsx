@@ -486,6 +486,8 @@ export function useGrading({
     }
     setPendingReviewRestore({
       examId: targetExamId,
+      checkpointVersion: pendingCheckpoint.checkpoint_version,
+      conflictId: pendingCheckpoint.conflict_id,
       activeQNo: typeof pendingCheckpoint.payload?.activeQNo === 'string' ? pendingCheckpoint.payload.activeQNo : undefined,
       activeStudentId:
         typeof pendingCheckpoint.payload?.activeStudentId === 'number'

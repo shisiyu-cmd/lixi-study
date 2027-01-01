@@ -2,18 +2,27 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import secrets
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import allowed as student_scope, check_subject, get_active_teacher_tenant
 from app.core.database import get_db
 from app.models.entities import Exam, ExamSubmission, Student, Tenant, TenantMembership, utcnow
-from app.models.learning import DesktopTask, WorkspaceCheckpoint, WorkspaceState
+from app.models.learning import (
+    DesktopTask,
+    WorkspaceCheckpoint,
+    WorkspaceCheckpointConflict,
+    WorkspaceCheckpointReceipt,
+    WorkspaceState,
+)
 
 SUBJECTS = ("math", "physics", "chemistry", "biology")
 
@@ -159,7 +168,82 @@ class CheckpointPayload(BaseModel):
     stage: str = Field(default="", max_length=24)
     title: str = Field(default="", max_length=120)
     base_revision: int = Field(default=0, ge=0)
+    expected_checkpoint_version: int | None = Field(default=None, ge=0)
+    operation_id: str | None = Field(default=None, max_length=80)
+    save_conflict_copy: bool = Field(default=True)
     payload: dict[str, Any] = Field(default_factory=dict)
+
+
+def _checkpoint_digest(parts: dict[str, Any]) -> str:
+    canonical = json.dumps(parts, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _serialize_conflict(c: WorkspaceCheckpointConflict, payload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": c.id,
+        "doc_type": c.doc_type,
+        "resource_key": c.resource_key,
+        "subject": c.subject,
+        "stage": c.stage,
+        "title": c.title,
+        "base_checkpoint_version": int(c.base_checkpoint_version or 0),
+        "server_checkpoint_version": int(c.server_checkpoint_version or 0),
+        "base_revision": int(c.base_revision or 0),
+        "operation_id": c.operation_id or "",
+        "payload": payload,
+        "created_at": c.created_at.isoformat() if c.created_at else None,
+    }
+
+
+def _record_conflict_copy(
+    db: Session,
+    *,
+    tenant_id: int,
+    user_id: int,
+    doc_type: str,
+    resource_key: str,
+    body: CheckpointPayload,
+    server_version: int,
+) -> int | None:
+    if not body.save_conflict_copy:
+        return None
+    copy_row = WorkspaceCheckpointConflict(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        doc_type=doc_type,
+        resource_key=resource_key,
+        subject=body.subject,
+        stage=body.stage,
+        title=body.title.strip()[:120],
+        base_checkpoint_version=int(body.expected_checkpoint_version or 0),
+        server_checkpoint_version=int(server_version),
+        base_revision=int(body.base_revision or 0),
+        operation_id=(body.operation_id or "").strip()[:80],
+        payload=body.payload,
+        created_at=utcnow(),
+    )
+    db.add(copy_row)
+    db.flush()
+    # Keep at most 10 newest conflict copies per (user, tenant, doc_type, resource_key)
+    stale_ids = [
+        cid
+        for (cid,) in db.query(WorkspaceCheckpointConflict.id)
+        .filter(
+            WorkspaceCheckpointConflict.tenant_id == tenant_id,
+            WorkspaceCheckpointConflict.user_id == user_id,
+            WorkspaceCheckpointConflict.doc_type == doc_type,
+            WorkspaceCheckpointConflict.resource_key == resource_key,
+        )
+        .order_by(WorkspaceCheckpointConflict.id.desc())
+        .offset(10)
+        .all()
+    ]
+    if stale_ids:
+        db.query(WorkspaceCheckpointConflict).filter(
+            WorkspaceCheckpointConflict.id.in_(stale_ids)
+        ).delete(synchronize_session=False)
+    return copy_row.id
 
 
 def _review_payload(db, member, subject, payload):
@@ -198,6 +282,7 @@ def list_checkpoints(
     q = db.query(WorkspaceCheckpoint).filter(
         WorkspaceCheckpoint.user_id == member.user_id,
         WorkspaceCheckpoint.tenant_id == tenant.id,
+        WorkspaceCheckpoint.is_deleted.is_(False),
     )
     if doc_type:
         if doc_type not in ALLOWED_DOC_TYPES:
@@ -222,11 +307,219 @@ def list_checkpoints(
                 "stage": r.stage,
                 "title": r.title,
                 "base_revision": r.base_revision,
+                "checkpoint_version": int(r.checkpoint_version or 1),
+                "version_enforced": bool(r.version_enforced),
                 "payload": payload,
                 "updated_at": r.updated_at.isoformat() if r.updated_at else None,
             }
         )
     return out
+
+
+@router.get("/workspace/checkpoints/{doc_type}/{resource_key}")
+def get_checkpoint(
+    doc_type: str,
+    resource_key: str,
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    if doc_type not in ALLOWED_DOC_TYPES:
+        raise HTTPException(422, "不支持的恢复点类型")
+    clean_key = resource_key.strip()[:80]
+    if not clean_key:
+        raise HTTPException(422, "恢复点标识不能为空")
+    tenant, member = ctx
+    allowed = _allowed_subjects(db, member)
+    row = (
+        db.query(WorkspaceCheckpoint)
+        .filter_by(
+            user_id=member.user_id,
+            tenant_id=tenant.id,
+            doc_type=doc_type,
+            resource_key=clean_key,
+        )
+        .first()
+    )
+    if not row:
+        return {
+            "exists": False,
+            "is_deleted": False,
+            "doc_type": doc_type,
+            "resource_key": clean_key,
+            "checkpoint_version": 0,
+            "version_enforced": False,
+            "payload": None,
+            "updated_at": None,
+        }
+    if row.subject and row.subject not in allowed:
+        raise HTTPException(403, "当前账号无权查看该学科暂存记录")
+    if row.is_deleted:
+        return {
+            "exists": True,
+            "is_deleted": True,
+            "id": row.id,
+            "doc_type": row.doc_type,
+            "resource_key": row.resource_key,
+            "subject": row.subject,
+            "stage": row.stage,
+            "title": row.title,
+            "base_revision": row.base_revision,
+            "checkpoint_version": int(row.checkpoint_version or 1),
+            "version_enforced": bool(row.version_enforced),
+            "payload": None,
+            "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+        }
+    payload = row.payload
+    if row.doc_type == "review_draft":
+        payload = _review_payload(db, member, row.subject, payload)
+        if not payload:
+            raise HTTPException(403, "暂存记录包含当前无权复核的答卷")
+    return {
+        "exists": True,
+        "is_deleted": False,
+        "id": row.id,
+        "doc_type": row.doc_type,
+        "resource_key": row.resource_key,
+        "subject": row.subject,
+        "stage": row.stage,
+        "title": row.title,
+        "base_revision": row.base_revision,
+        "checkpoint_version": int(row.checkpoint_version or 1),
+        "version_enforced": bool(row.version_enforced),
+        "payload": payload,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+def _checkpoint_replay(db, key, digest):
+    if not key["operation_id"]:
+        return None
+    receipt = db.query(WorkspaceCheckpointReceipt).filter_by(**key).first()
+    if not receipt:
+        return None
+    if receipt.request_digest != digest:
+        raise HTTPException(409, detail={"code": "operation_id_conflict", "message": "操作标识已用于其他内容，请核对后重试。"})
+    if receipt.status_code != 200:
+        raise HTTPException(receipt.status_code, detail=receipt.response_body)
+    return receipt.response_body
+
+
+def _checkpoint_commit(db, key, digest, resource, reply, status=200):
+    if key["operation_id"]:
+        db.add(WorkspaceCheckpointReceipt(
+            **key, doc_type=resource["doc_type"], resource_key=resource["resource_key"],
+            request_digest=digest, status_code=status, response_body=reply,
+            result_version=reply.get("checkpoint_version", reply.get("current_checkpoint_version", 0)),
+            created_at=utcnow(),
+        ))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        # A concurrent retry may have committed both the effect and its receipt.
+        replay = _checkpoint_replay(db, key, digest)
+        if replay is not None:
+            return replay
+        raise
+    if status != 200:
+        raise HTTPException(status, detail=reply)
+    return reply
+
+
+def _mutate_checkpoint(db, tenant, member, doc_type, resource_key, operation_id, expected, body=None):
+    deleting = body is None
+    resource = dict(tenant_id=tenant.id, user_id=member.user_id, doc_type=doc_type, resource_key=resource_key)
+    key = dict(tenant_id=tenant.id, user_id=member.user_id,
+               action="checkpoint_delete" if deleting else "checkpoint_put", operation_id=operation_id)
+    request = dict(action=key["action"], doc_type=doc_type, resource_key=resource_key, expected_checkpoint_version=expected)
+    if body is not None:
+        request.update(subject=body.subject, stage=body.stage, title=body.title.strip()[:120],
+                       base_revision=body.base_revision, payload=body.payload)
+        if not body.save_conflict_copy:
+            request["save_conflict_copy"] = False
+    digest = _checkpoint_digest(request)
+    allowed = _allowed_subjects(db, member)
+
+    def current():
+        row = db.query(WorkspaceCheckpoint).filter_by(**resource).populate_existing().first()
+        if row and row.subject and row.subject not in allowed:
+            raise HTTPException(403, "当前账号无权操作该学科暂存记录")
+        if row and doc_type == "review_draft" and not row.is_deleted and member.role != "owner":
+            if _review_payload(db, member, row.subject, row.payload) != row.payload:
+                raise HTTPException(403, "暂存记录包含已不在当前复核范围内的答卷，无法整体替换")
+        return row
+
+    row = current()
+    replay = _checkpoint_replay(db, key, digest)
+    if replay is not None:
+        return replay
+    ref = f"/api/v1/workspace/checkpoints/{doc_type}/{resource_key}"
+    if row and (row.version_enforced or row.is_deleted) and expected is None:
+        raise HTTPException(428, detail={
+            "code": "checkpoint_version_required", "resource_ref": ref,
+            "message": "该暂存记录已启用版本保护。请保留输入，刷新或升级客户端后继续。",
+            "current_checkpoint_version": row.checkpoint_version, "is_deleted": row.is_deleted,
+        })
+    # An old client can update an unprotected row only if it has not changed since our read.
+    version = expected if expected is not None else (row.checkpoint_version if row else 0)
+    now = utcnow()
+    values = dict(updated_at=now, payload={} if deleting else body.payload,
+                  is_deleted=deleting, version_enforced=deleting or expected is not None,
+                  last_operation_id=operation_id, checkpoint_version=version + 1)
+    if not deleting:
+        values.update(subject=body.subject, stage=body.stage, title=body.title.strip()[:120],
+                      base_revision=body.base_revision)
+    written = False
+    if version == 0 and row is None:
+        # Create a tombstone even when a debounced first save is still in flight.
+        row = WorkspaceCheckpoint(**resource, **values)
+        db.add(row)
+        try:
+            db.flush()
+            written = True
+        except IntegrityError:
+            db.rollback()
+            if not current():
+                raise
+    elif version > 0 and row and row.checkpoint_version == version:
+        result = db.execute(
+            update(WorkspaceCheckpoint).where(
+                WorkspaceCheckpoint.id == row.id, WorkspaceCheckpoint.tenant_id == tenant.id,
+                WorkspaceCheckpoint.user_id == member.user_id, WorkspaceCheckpoint.doc_type == doc_type,
+                WorkspaceCheckpoint.resource_key == resource_key, WorkspaceCheckpoint.checkpoint_version == version,
+            ).values(**values).execution_options(synchronize_session=False)
+        )
+        written = result.rowcount == 1
+
+    if not written:
+        db.rollback()
+        row = current()
+        replay = _checkpoint_replay(db, key, digest)
+        if replay is not None:
+            return replay
+        current_version = row.checkpoint_version if row else 0
+        is_deleted = not row or row.is_deleted
+        detail = {
+            "code": "checkpoint_conflict", "current_checkpoint_version": current_version,
+            "is_deleted": is_deleted, "resource_ref": ref,
+            "message": "暂存记录已清理，请核对后继续。" if is_deleted else "暂存记录已更新，本次未覆盖，请先核对。",
+        }
+        if not deleting:
+            detail["conflict_id"] = _record_conflict_copy(
+                db, tenant_id=tenant.id, user_id=member.user_id, doc_type=doc_type,
+                resource_key=resource_key, body=body, server_version=current_version,
+            )
+            if detail["conflict_id"]:
+                detail["message"] += "已为你保留冲突副本。"
+        return _checkpoint_commit(db, key, digest, resource, detail, 409)
+
+    reply = {"ok": True, "checkpoint_version": version + 1, "updated_at": now.isoformat()}
+    if deleting:
+        reply["is_deleted"] = True
+    else:
+        reply.update(id=row.id, doc_type=doc_type, resource_key=resource_key,
+                     version_enforced=values["version_enforced"])
+    return _checkpoint_commit(db, key, digest, resource, reply)
 
 
 @router.put("/workspace/checkpoints/{doc_type}/{resource_key}")
@@ -243,6 +536,7 @@ def upsert_checkpoint(
     if not clean_key:
         raise HTTPException(422, "恢复点标识不能为空")
     tenant, member = ctx
+    # Always re-verify subject and review scope BEFORE checking receipts or mutating state
     if body.subject:
         if body.subject not in SUBJECTS:
             raise HTTPException(422, "学科无效")
@@ -253,61 +547,80 @@ def upsert_checkpoint(
     if len(encoded) > _MAX_CHECKPOINT_BYTES:
         raise HTTPException(413, "暂存数据超出限制（256 KB）")
 
-    row = (
-        db.query(WorkspaceCheckpoint)
-        .filter_by(
-            user_id=member.user_id,
-            tenant_id=tenant.id,
-            doc_type=doc_type,
-            resource_key=clean_key,
-        )
-        .first()
-    )
-    if not row:
-        row = WorkspaceCheckpoint(
-            user_id=member.user_id,
-            tenant_id=tenant.id,
-            doc_type=doc_type,
-            resource_key=clean_key,
-        )
-        db.add(row)
-    row.subject = body.subject
-    row.stage = body.stage
-    row.title = body.title.strip()[:120]
-    row.base_revision = body.base_revision
-    row.payload = body.payload
-    row.updated_at = utcnow()
-    db.commit()
-    return {
-        "ok": True,
-        "id": row.id,
-        "doc_type": row.doc_type,
-        "resource_key": row.resource_key,
-        "updated_at": row.updated_at.isoformat(),
-    }
+    return _mutate_checkpoint(db, tenant, member, doc_type, clean_key,
+                              (body.operation_id or "").strip(), body.expected_checkpoint_version, body)
 
 
 @router.delete("/workspace/checkpoints/{doc_type}/{resource_key}")
 def delete_checkpoint(
     doc_type: str,
     resource_key: str,
+    expected_checkpoint_version: int | None = Query(default=None, ge=0),
+    operation_id: str | None = Query(default=None, max_length=80),
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    if doc_type not in ALLOWED_DOC_TYPES:
+        raise HTTPException(422, "不支持的恢复点类型")
+    clean_key = resource_key.strip()[:80]
+    if not clean_key:
+        raise HTTPException(422, "恢复点标识不能为空")
+    tenant, member = ctx
+    return _mutate_checkpoint(db, tenant, member, doc_type, clean_key,
+                              (operation_id or "").strip(), expected_checkpoint_version)
+
+
+@router.get("/workspace/checkpoint-conflicts")
+def list_checkpoint_conflicts(
+    doc_type: str | None = None,
+    resource_key: str | None = None,
+    ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
+    db: Session = Depends(get_db),
+):
+    tenant, member = ctx
+    allowed = _allowed_subjects(db, member)
+    q = db.query(WorkspaceCheckpointConflict).filter(
+        WorkspaceCheckpointConflict.user_id == member.user_id,
+        WorkspaceCheckpointConflict.tenant_id == tenant.id,
+    )
+    if doc_type:
+        if doc_type not in ALLOWED_DOC_TYPES:
+            raise HTTPException(422, "不支持的恢复点类型")
+        q = q.filter(WorkspaceCheckpointConflict.doc_type == doc_type)
+    if resource_key:
+        q = q.filter(WorkspaceCheckpointConflict.resource_key == resource_key.strip()[:80])
+    rows = q.order_by(WorkspaceCheckpointConflict.created_at.desc()).limit(30).all()
+    out = []
+    for c in rows:
+        if c.subject and c.subject not in allowed:
+            continue
+        payload = c.payload
+        if c.doc_type == "review_draft":
+            payload = _review_payload(db, member, c.subject, payload)
+            if not payload:
+                continue
+        out.append(_serialize_conflict(c, payload))
+    return out
+
+
+@router.delete("/workspace/checkpoint-conflicts/{conflict_id}")
+def delete_checkpoint_conflict(
+    conflict_id: int,
     ctx: tuple[Tenant, TenantMembership] = Depends(get_active_teacher_tenant),
     db: Session = Depends(get_db),
 ):
     tenant, member = ctx
     row = (
-        db.query(WorkspaceCheckpoint)
-        .filter_by(
-            user_id=member.user_id,
-            tenant_id=tenant.id,
-            doc_type=doc_type,
-            resource_key=resource_key.strip()[:80],
-        )
+        db.query(WorkspaceCheckpointConflict)
+        .filter_by(id=conflict_id, tenant_id=tenant.id, user_id=member.user_id)
         .first()
     )
-    if row:
-        db.delete(row)
-        db.commit()
+    if not row:
+        raise HTTPException(404, "冲突副本不存在")
+    if row.subject and row.subject not in _allowed_subjects(db, member):
+        raise HTTPException(403, "当前账号无权删除该学科冲突副本")
+    db.delete(row)
+    db.commit()
     return {"ok": True}
 
 

@@ -110,12 +110,27 @@ def delete_draft(
         {"status": "cancelled", "validation_error": "所属试卷草稿已被教师删除"},
         synchronize_session=False,
     )
-    # Remove any private edit recovery checkpoints belonging to this draft.
+    # Permanently remove any private edit recovery checkpoints, receipts & conflict copies for this deleted draft.
+    from app.models.learning import WorkspaceCheckpointConflict, WorkspaceCheckpointReceipt
+
+    cp_keys = (f"draft:{draft_id}", str(draft_id))
     db.query(WorkspaceCheckpoint).filter(
         WorkspaceCheckpoint.tenant_id == tenant.id,
         WorkspaceCheckpoint.user_id == member.user_id,
         WorkspaceCheckpoint.doc_type == "paper_edit",
-        WorkspaceCheckpoint.resource_key.in_((f"draft:{draft_id}", str(draft_id))),
+        WorkspaceCheckpoint.resource_key.in_(cp_keys),
+    ).delete(synchronize_session=False)
+    db.query(WorkspaceCheckpointConflict).filter(
+        WorkspaceCheckpointConflict.tenant_id == tenant.id,
+        WorkspaceCheckpointConflict.user_id == member.user_id,
+        WorkspaceCheckpointConflict.doc_type == "paper_edit",
+        WorkspaceCheckpointConflict.resource_key.in_(cp_keys),
+    ).delete(synchronize_session=False)
+    db.query(WorkspaceCheckpointReceipt).filter(
+        WorkspaceCheckpointReceipt.tenant_id == tenant.id,
+        WorkspaceCheckpointReceipt.user_id == member.user_id,
+        WorkspaceCheckpointReceipt.doc_type == "paper_edit",
+        WorkspaceCheckpointReceipt.resource_key.in_(cp_keys),
     ).delete(synchronize_session=False)
 
     db.delete(draft)

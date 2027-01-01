@@ -247,6 +247,12 @@ export type CandidatePreviewResponse = {
   seen_available_count: number
   cross_tier_available_count?: number
   open_bank_available_count?: number
+  open_bank_status?: {
+    status: 'ready' | 'partial' | 'empty' | 'missing' | 'corrupt'
+    available: boolean
+    reason_code?: string | null
+    message?: string | null
+  }
   include_open_bank?: boolean
   reason_code?: string | null
   message?: string | null

@@ -703,4 +703,14 @@ def test_12_same_second_backups_unique_and_desktop_upgrade_snapshot(tmp_path, mo
     with sqlite3.connect(str(old_db)) as c:
         c.execute("CREATE TABLE draft_dispatches (exam_id INTEGER PRIMARY KEY)")
         c.commit()
+    # v1.2.5 (schema v9) -> v2.0 transition (schema v10) adds checkpoint versioning columns & tables.
+    assert mod.backup_before_upgrade(home) is not None
+    with sqlite3.connect(str(old_db)) as c:
+        c.execute("ALTER TABLE workspace_checkpoints ADD COLUMN checkpoint_version INTEGER NOT NULL DEFAULT 1")
+        c.execute("ALTER TABLE workspace_checkpoints ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0")
+        c.execute("ALTER TABLE workspace_checkpoints ADD COLUMN version_enforced INTEGER NOT NULL DEFAULT 0")
+        c.execute("ALTER TABLE workspace_checkpoints ADD COLUMN last_operation_id TEXT NOT NULL DEFAULT ''")
+        c.execute("CREATE TABLE IF NOT EXISTS workspace_checkpoint_receipts (id INTEGER PRIMARY KEY)")
+        c.execute("CREATE TABLE IF NOT EXISTS workspace_checkpoint_conflicts (id INTEGER PRIMARY KEY)")
+        c.commit()
     assert mod.backup_before_upgrade(home) is None

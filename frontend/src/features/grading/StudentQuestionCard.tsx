@@ -21,6 +21,7 @@ export function StudentQuestionCard({
   isFocused,
   dirty,
   saving,
+  locked,
   onFocus,
   change,
 }: {
@@ -29,6 +30,7 @@ export function StudentQuestionCard({
   isFocused: boolean
   dirty: boolean
   saving: boolean
+  locked: boolean
   onFocus: () => void
   change: (patch: Partial<QuestionRecord>) => void
 }) {
@@ -165,6 +167,7 @@ export function StudentQuestionCard({
 
   return (
     <div
+      inert={locked}
       role="group"
       aria-label={`${detail.student_name} 第 ${q.question_no} 题`}
       data-focused={isFocused}

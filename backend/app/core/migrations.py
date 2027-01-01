@@ -32,10 +32,19 @@ _TENANT_MIGRATIONS = {
     "reasoning_agent": "TEXT",
 }
 
+_CHECKPOINT_MIGRATIONS = {
+    "checkpoint_version": "INTEGER NOT NULL DEFAULT 1",
+    "is_deleted": "INTEGER NOT NULL DEFAULT 0",
+    "version_enforced": "INTEGER NOT NULL DEFAULT 0",
+    "last_operation_id": "TEXT NOT NULL DEFAULT ''",
+}
+
 
 _POSTGRES_DDL_OVERRIDES: dict[tuple[str, str], str] = {
     ("question_records", "hint_used"): "BOOLEAN NOT NULL DEFAULT FALSE",
     ("question_records", "grading_meta"): "JSONB",
+    ("workspace_checkpoints", "is_deleted"): "BOOLEAN NOT NULL DEFAULT FALSE",
+    ("workspace_checkpoints", "version_enforced"): "BOOLEAN NOT NULL DEFAULT FALSE",
 }
 
 
@@ -51,6 +60,7 @@ COLUMN_MIGRATIONS = {
     "knowledge_cards": _KNOWLEDGE_CARD_MIGRATIONS,
     "mistake_review_queue": _REVIEW_QUEUE_MIGRATIONS,
     "question_records": _QUESTION_RECORD_MIGRATIONS,
+    "workspace_checkpoints": _CHECKPOINT_MIGRATIONS,
     **{
         name: {
             "revision": "INTEGER NOT NULL DEFAULT 1",

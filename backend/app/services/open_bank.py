@@ -2,14 +2,18 @@
 
 import gzip
 import json
+import logging
 import random
 import re
+import zlib
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
+
+logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[1] / "seeds/open_bank"
 SOURCES = {
@@ -64,12 +68,100 @@ def _entry(row):
     return row, "".join(text.casefold().split())
 
 
-@lru_cache(maxsize=1)
-def _index():
+_CORRUPT_PACK_ERRORS = (
+    OSError,
+    gzip.BadGzipFile,
+    EOFError,
+    zlib.error,
+    json.JSONDecodeError,
+    UnicodeDecodeError,
+    KeyError,
+    TypeError,
+    ValueError,
+)
+
+
+def _root_key() -> str:
+    return str(Path(ROOT).resolve())
+
+
+def clear_caches() -> None:
+    """Clear all open-bank in-process caches (useful after updating pack files on disk)."""
+    for fn in (
+        _load_index_for_root,
+        _load_manifest_for_root,
+        _index_buckets_for_root,
+        _load_pack_for_root,
+        _code_index_for_root,
+        _clean_solved_index_for_root,
+    ):
+        fn.cache_clear()
+
+
+def _read_gzip_jsonl(path: Path) -> tuple[str, dict[str, tuple[dict[str, Any], str]]]:
+    """Read an external .jsonl.gz pack, classifying known missing/empty/corrupt states without swallowing unknown errors."""
+    entries = {}
+    source = "K12" if path.name.startswith("K12-") else path.name.removesuffix(".jsonl.gz")
+    try:
+        with gzip.open(path, "rt", encoding="utf8") as stream:
+            for line in stream:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                if not isinstance(row, dict) or not all(
+                    isinstance(row.get(k), str) and row[k].strip()
+                    for k in ("id", "stage", "subject", "source", "stem", "question_kind")
+                ):
+                    raise ValueError("missing or invalid fields")
+                # Some bundled papers legitimately have no curriculum mapping (code="").
+                if not isinstance(row.get("code"), str) or row["source"] != source:
+                    raise ValueError("invalid node or source")
+                if not isinstance(row.get("choices"), list) or not isinstance(row.get("sub_questions", []), list):
+                    raise ValueError("invalid choices or sub-questions")
+                if row["id"] in entries:
+                    raise ValueError("duplicate question id")
+                # Build privately. A bad nested prompt must discard this pack, not the local bank.
+                entries[row["id"]] = _entry(row)
+    except FileNotFoundError:
+        return "missing", {}
+    except _CORRUPT_PACK_ERRORS as exc:
+        logger.warning("Open-bank pack %s is unusable (%s)", path.name, type(exc).__name__)
+        return "corrupt", {}
+    return ("ok" if entries else "empty"), entries
+
+
+@lru_cache(maxsize=4)
+def _load_manifest_for_root(root_str: str) -> tuple[str, dict[str, Any]]:
+    path = Path(root_str) / "K12.json"
+    if not path.exists():
+        return "missing", {}
+    try:
+        data = json.loads(path.read_text(encoding="utf8"))
+        if not isinstance(data, dict) or not isinstance(data.get("packs"), dict):
+            raise ValueError("K12.json missing packs object")
+        packs = data["packs"]
+    except FileNotFoundError:
+        return "missing", {}
+    except _CORRUPT_PACK_ERRORS as exc:
+        logger.warning("Open-bank K12 manifest %s is corrupt: %s", path, exc)
+        return "corrupt", {}
+    if not packs:
+        return "empty", {}
+    return "ok", packs
+
+
+def _manifest() -> dict[str, Any]:
+    return _load_manifest_for_root(_root_key())[1]
+
+
+@lru_cache(maxsize=4)
+def _load_index_for_root(root_str: str) -> tuple[dict[str, tuple[dict[str, Any], str]], dict[str, tuple[str, int]]]:
     from app.services.question_bank.concept_checks import review_checks
     from app.services.question_bank.science_caps import review_rows
 
-    index = {}
+    root_path = Path(root_str)
+    index: dict[str, tuple[dict[str, Any], str]] = {}
+    pack_states: dict[str, tuple[str, int]] = {}
     for row in (*review_rows(), *review_checks()):
         if row["id"] in index:
             raise ValueError(f"重复原创题号 {row['id']}")
@@ -77,45 +169,171 @@ def _index():
     for source in SOURCES:
         if source in ("K12", "理析原创"):
             continue
-        with gzip.open(ROOT / (source + ".jsonl.gz"), "rt", encoding="utf8") as stream:
-            for row in map(json.loads, stream):
-                index[row["id"]] = _entry(row)
-    return index
+        state, rows = _read_gzip_jsonl(root_path / (source + ".jsonl.gz"))
+        if not rows.keys().isdisjoint(index):
+            pack_states[source] = ("corrupt", 0)
+            continue
+        pack_states[source] = (state, len(rows))
+        index.update(rows)
+    return index, pack_states
 
 
-@lru_cache(maxsize=1)
-def _manifest():
-    return json.loads((ROOT / "K12.json").read_text(encoding="utf8"))["packs"]
+def _index():
+    return _load_index_for_root(_root_key())[0]
 
 
-@lru_cache(maxsize=1)
-def _index_buckets():
+@lru_cache(maxsize=4)
+def _index_buckets_for_root(root_str: str) -> dict[tuple[str, str], list[tuple[dict, str]]]:
     buckets: dict[tuple[str, str], list[tuple[dict, str]]] = {}
-    for entry in _index().values():
+    for entry in _load_index_for_root(root_str)[0].values():
         row = entry[0]
         key = (row["stage"], row["subject"])
         buckets.setdefault(key, []).append(entry)
     return buckets
 
 
-@lru_cache(maxsize=8)
-def _pack(prefix):
-    if prefix not in _manifest():
-        return {}
-    with gzip.open(ROOT / f"K12-{prefix}.jsonl.gz", "rt", encoding="utf8") as stream:
-        return {r["id"]: _entry(r) for r in map(json.loads, stream)}
+def _index_buckets():
+    return _index_buckets_for_root(_root_key())
+
+
+@lru_cache(maxsize=16)
+def _load_pack_for_root(root_str: str, prefix: str) -> tuple[str, dict[str, tuple[dict[str, Any], str]]]:
+    m_state, manifest = _load_manifest_for_root(root_str)
+    if m_state in ("missing", "corrupt"):
+        return m_state, {}
+    if m_state == "empty" or prefix not in manifest:
+        # Check if pack file itself is corrupt/present even when omitted from K12.json
+        p_file = Path(root_str) / f"K12-{prefix}.jsonl.gz"
+        if p_file.exists():
+            st, rows = _read_gzip_jsonl(p_file)
+            if st == "corrupt":
+                return "corrupt", {}
+        return ("empty" if m_state == "empty" else "missing"), {}
+    return _read_gzip_jsonl(Path(root_str) / f"K12-{prefix}.jsonl.gz")
+
+
+def _pack(prefix: str):
+    return _load_pack_for_root(_root_key(), prefix)[1]
 
 
 def _prefix(stage, subject):
     return ("J" if stage == "junior" else "S") + subject[0].upper()
 
 
-@lru_cache(maxsize=8)
-def _code_index(stage: str, subject: str) -> dict[str, list[tuple[dict[str, Any], str]]]:
+_pack_snapshot = None
+
+
+def _refresh_packs(root: Path) -> None:
+    """Invalidate cached missing/corrupt states when a local pack is replaced in place."""
+    global _pack_snapshot
+    try:
+        snapshot = (root, tuple(sorted((p.name, st.st_size, st.st_mtime_ns)
+                                      for p in root.iterdir() if p.name.endswith((".jsonl.gz", ".json"))
+                                      for st in (p.stat(),))))
+    except OSError:
+        snapshot = (root, ())
+    if _pack_snapshot != snapshot:
+        clear_caches()
+        _pack_snapshot = snapshot
+
+
+def inspect_open_bank_status(stage: str | None = None, subject: str | None = None) -> dict[str, Any]:
+    """Return structured, honest status of optional external open-bank packs without crashing local replacement."""
+    root_str = _root_key()
+    _refresh_packs(Path(root_str))
+    _, pack_states = _load_index_for_root(root_str)
+    m_state, _manifest_map = _load_manifest_for_root(root_str)
+
+    ready_packs: list[str] = []
+    empty_packs: list[str] = []
+    missing_packs: list[str] = []
+    corrupt_packs: list[str] = []
+    external_rows = 0
+
+    for src, (st, cnt) in pack_states.items():
+        external_rows += cnt
+        if st == "ok":
+            ready_packs.append(src)
+        elif st == "empty":
+            empty_packs.append(src)
+        elif st == "corrupt":
+            corrupt_packs.append(src)
+        else:
+            missing_packs.append(src)
+
+    if stage and subject:
+        pref = _prefix(stage, subject)
+        k_st, k_entries = _load_pack_for_root(root_str, pref)
+        k_name = f"K12-{pref}"
+        external_rows += len(k_entries)
+        if k_st == "ok":
+            ready_packs.append(k_name)
+        elif k_st == "empty":
+            empty_packs.append(k_name)
+        elif k_st == "corrupt":
+            corrupt_packs.append(k_name)
+        else:
+            missing_packs.append(k_name)
+    else:
+        if m_state == "ok":
+            ready_packs.append("K12")
+        elif m_state == "empty":
+            empty_packs.append("K12")
+        elif m_state == "corrupt":
+            corrupt_packs.append("K12")
+        else:
+            missing_packs.append("K12")
+
+    available = len(ready_packs) > 0 and external_rows > 0
+    if available and not missing_packs and not corrupt_packs and not empty_packs:
+        status = "ready"
+        reason_code = None
+        message = None
+    elif available:
+        status = "partial"
+        reason_code = None
+        message = None
+    elif corrupt_packs:
+        status = "corrupt"
+        reason_code = "open_bank_corrupt"
+        message = (
+            f"所选本地外部题包已损坏（{', '.join(corrupt_packs)}），已拒绝静默改用其他题源。"
+            "请修复题包或取消勾选「联动本地题包」后继续使用本地内置题库换题。"
+        )
+    elif empty_packs and not missing_packs:
+        status = "empty"
+        reason_code = "open_bank_empty"
+        message = (
+            "所选本地外部题包当前为空（0 道外部题），已拒绝静默改用其他题源。"
+            "请补充题包或取消勾选「联动本地题包」后继续使用本地内置题库换题。"
+        )
+    else:
+        status = "missing"
+        reason_code = "open_bank_missing"
+        message = (
+            "当前环境未安装可选外部题包（.jsonl.gz 缺失），已拒绝静默改用其他题源。"
+            "请安装外部题包，或取消勾选「联动本地题包」后继续使用本地内置题库换题。"
+        )
+
+    return {
+        "status": status,
+        "available": available,
+        "external_row_count": external_rows,
+        "ready_packs": ready_packs,
+        "empty_packs": empty_packs,
+        "missing_packs": missing_packs,
+        "corrupt_packs": corrupt_packs,
+        "reason_code": reason_code,
+        "message": message,
+    }
+
+
+@lru_cache(maxsize=16)
+def _code_index_for_root(root_str: str, stage: str, subject: str) -> dict[str, list[tuple[dict[str, Any], str]]]:
     """O(1) inverted index mapping 252-node code -> list of (row, search_text) across ALL packs."""
     by_code: dict[str, list[tuple[dict[str, Any], str]]] = {}
     prefix = _prefix(stage, subject)
-    for pool in (_index_buckets().get((stage, subject), ()), _pack(prefix).values()):
+    for pool in (_index_buckets_for_root(root_str).get((stage, subject), ()), _load_pack_for_root(root_str, prefix)[1].values()):
         for row, text in pool:
             if row.get("subject") != subject or row.get("stage") != stage:
                 continue
@@ -123,6 +341,10 @@ def _code_index(stage: str, subject: str) -> dict[str, list[tuple[dict[str, Any]
             if cd:
                 by_code.setdefault(cd, []).append((row, text))
     return by_code
+
+
+def _code_index(stage: str, subject: str) -> dict[str, list[tuple[dict[str, Any], str]]]:
+    return _code_index_for_root(_root_key(), stage, subject)
 
 
 def _is_clean_solved_row(row: dict[str, Any], required_kind: str | None = None) -> bool:
@@ -178,16 +400,20 @@ def _is_clean_solved_row(row: dict[str, Any], required_kind: str | None = None) 
     return False
 
 
-@lru_cache(maxsize=8)
-def _clean_solved_index(stage: str, subject: str) -> dict[str, dict[str, list[dict[str, Any]]]]:
+@lru_cache(maxsize=16)
+def _clean_solved_index_for_root(root_str: str, stage: str, subject: str) -> dict[str, dict[str, list[dict[str, Any]]]]:
     """Cached O(1) index: code -> question_kind -> list of clean solved rows."""
     out: dict[str, dict[str, list[dict[str, Any]]]] = {}
-    for code, entries in _code_index(stage, subject).items():
+    for code, entries in _code_index_for_root(root_str, stage, subject).items():
         for row, _ in entries:
             if _is_clean_solved_row(row):
                 qk = str(row.get("question_kind") or "")
                 out.setdefault(code, {}).setdefault(qk, []).append(row)
     return out
+
+
+def _clean_solved_index(stage: str, subject: str) -> dict[str, dict[str, list[dict[str, Any]]]]:
+    return _clean_solved_index_for_root(_root_key(), stage, subject)
 
 
 def code_stats(stage: str, subject: str) -> dict[str, Any]:
@@ -217,10 +443,20 @@ def code_stats(stage: str, subject: str) -> dict[str, Any]:
     }
 
 
-def count_clean_open_bank(stage: str, subject: str, code: str, question_kind: str) -> int:
+def count_clean_open_bank(
+    stage: str,
+    subject: str,
+    code: str,
+    question_kind: str,
+    *,
+    external_only: bool = False,
+) -> int:
     """Fast O(1) count of clean solved open-bank items matching (stage, subject, code, question_kind)."""
     cd = str(code or "").strip().upper()
-    return len(_clean_solved_index(stage, subject).get(cd, {}).get(question_kind, ()))
+    rows = _clean_solved_index(stage, subject).get(cd, {}).get(question_kind, ())
+    if external_only:
+        return sum(1 for r in rows if r.get("source") != "理析原创")
+    return len(rows)
 
 
 def format_open_bank_item(
@@ -388,6 +624,7 @@ def search(
         "sources": SOURCES,
         "items": page,
         "size": len(_index()) + sum(x["count"] for x in _manifest().values()),
+        "open_bank_status": inspect_open_bank_status(stage, subject),
     }
 
 

@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 
 from app.services import omr
+from app.services.blind_eval_gate import evaluate_blind_gate, write_json_atomic
 from app.services.grading import evaluate_score
 from app.services.grading_audit import audit_question_record, audit_submission_summary
 
@@ -291,14 +292,64 @@ def run_builtin_benchmark() -> dict[str, Any]:
     }
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Stranger-paper & degraded-scan blind evaluation harness.")
-    ap.add_argument("--dataset-dir", type=str, default="", help="Optional real-paper manifest folder")
-    ap.add_argument("--json-out", type=str, default="")
-    args = ap.parse_args()
+    ap.add_argument("--dataset-dir", type=str, default="", help="Optional real-paper or fixture manifest folder")
+    ap.add_argument("--json-out", type=str, default="", help="Optional atomic JSON output report path")
+    mode_grp = ap.add_mutually_exclusive_group()
+    mode_grp.add_argument(
+        "--gate",
+        action="store_true",
+        help="Strict blind evaluation gate mode (independent spatial alignment, exit 0=pass, 1=quality fail, 2=data/evidence error)",
+    )
+    mode_grp.add_argument(
+        "--report-only",
+        action="store_true",
+        help="Explicit alias for legacy report-only mode (default when --gate is omitted)",
+    )
+    ap.add_argument(
+        "--profile",
+        choices=("fixture", "release"),
+        default=None,
+        help="Gate profile (requires --gate): fixture (synthetic regression) or release (real frozen blind set)",
+    )
+    ap.add_argument(
+        "--thresholds",
+        type=str,
+        default="",
+        help="Optional JSON thresholds override file (requires --gate)",
+    )
+    ap.add_argument(
+        "--run-id",
+        type=str,
+        default="",
+        help="Optional evaluation run ID embedded in gate report",
+    )
+    args = ap.parse_args(argv)
+
+    if args.gate:
+        dataset_str = (args.dataset_dir or "").strip()
+        if not dataset_str:
+            ap.error("--gate requires a non-empty --dataset-dir")
+        profile = args.profile or "fixture"
+        th_path = Path(args.thresholds) if (args.thresholds or "").strip() else None
+        report, exit_code = evaluate_blind_gate(
+            Path(dataset_str),
+            profile=profile,
+            thresholds_path=th_path,
+            run_id=args.run_id or None,
+        )
+        if args.json_out:
+            write_json_atomic(Path(args.json_out), report)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return exit_code
+
+    if args.profile is not None or (args.thresholds or "").strip():
+        ap.error("--profile and --thresholds require --gate")
+
     report = evaluate_custom_dataset(Path(args.dataset_dir)) if args.dataset_dir else run_builtin_benchmark()
     if args.json_out:
-        Path(args.json_out).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_json_atomic(Path(args.json_out), report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report.get("ok", True) else 1
 

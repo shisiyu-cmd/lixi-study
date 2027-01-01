@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { type ConfirmState, useToast } from '../../components/ui'
 import { notifyDirtyChange, registerDirtySource } from '../../desktop/leaveGuard'
-import { action, api, request } from '../../lib/api'
+import { ApiError, action, api, request } from '../../lib/api'
 import { type StageType } from '../../types'
 
 import type { KP } from '../exam-studio/models'
@@ -36,10 +36,54 @@ export function useEditor({
   const docRef = useRef(doc)
   const lastCheckpointAt = useRef(0)
   const skipNextAutoCheckpoint = useRef(false)
+  const restoredKey = useRef<string | null>(null)
   modifiedRef.current = modified
   busyRef.current = busy
   docRef.current = doc
   const checkpointKey = `${stage}-${subject}-${doc.id || 'new'}`
+  const [writableKey, setWritableKey] = useState('')
+  const base = useRef<{ key: string; version: number } | null>(null)
+  const generation = useRef(0)
+  useEffect(() => {
+    const gen = ++generation.current
+    if (restoredKey.current === checkpointKey) {
+      restoredKey.current = null
+      return () => { generation.current++ }
+    }
+    setWritableKey('')
+    base.current = null
+    void api.getCheckpoint('template_draft', checkpointKey).then((cp) => {
+      if (gen !== generation.current) return
+      if (cp.exists && !cp.is_deleted) {
+        setCheckpointNotice('此模板已有暂存。请从最近文档恢复或清理，当前编辑可手动另存。')
+        return
+      }
+      base.current = { key: checkpointKey, version: cp.checkpoint_version }
+      setWritableKey(checkpointKey)
+    }).catch(() => {
+      if (gen === generation.current) setCheckpointNotice('未能核对模板暂存，已暂停自动保存，可手动另存。')
+    })
+    return () => { generation.current++ }
+  }, [checkpointKey])
+
+  function clearOwnCheckpoint() {
+    const item = base.current
+    if (!item || item.key !== checkpointKey) return
+    const gen = generation.current
+    void api.deleteCheckpoint('template_draft', item.key, {
+      expected_checkpoint_version: item.version,
+      operation_id: `tpl-del-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+    }).then((res) => {
+      if (gen === generation.current && base.current === item && res.checkpoint_version != null) {
+        item.version = res.checkpoint_version
+      }
+    }).catch(() => {
+      if (gen !== generation.current) return
+      base.current = null
+      setWritableKey('')
+      setCheckpointNotice('主暂存未清理，请在最近文档中核对。')
+    })
+  }
   const nodes = bank.data || []
   const q = doc.items[index],
     sum = doc.items.reduce((n, it) => n + it.points, 0)
@@ -107,6 +151,18 @@ export function useEditor({
     }
     skipNextAutoCheckpoint.current = true
     lastCheckpointAt.current = Date.now()
+    const key = `${stage}-${subject}-${restoredId || 'new'}`
+    generation.current++
+    restoredKey.current = key !== checkpointKey ? key : null
+    if (pendingCheckpoint.conflict_id != null || key !== pendingCheckpoint.resource_key ||
+        pendingCheckpoint.checkpoint_version == null) {
+      base.current = null
+      setWritableKey('')
+      noticeMsg += '。当前为独立副本，自动暂存已暂停，请核对后另存为新模板。'
+    } else {
+      base.current = { key, version: pendingCheckpoint.checkpoint_version }
+      setWritableKey(key)
+    }
     replace(
       {
         ...(restoredId ? { id: restoredId } : {}),
@@ -128,7 +184,7 @@ export function useEditor({
   }, [modified, busy])
   // Auto-checkpoint unsubmitted template edits (2s debounce / 15s max) — never publishes a formal version.
   useEffect(() => {
-    if (!modified) return
+    if (!modified || writableKey !== checkpointKey) return
     if (skipNextAutoCheckpoint.current) {
       skipNextAutoCheckpoint.current = false
       return
@@ -136,24 +192,39 @@ export function useEditor({
     const now = Date.now()
     const delay = now - lastCheckpointAt.current > 15000 ? 400 : 2000
     const timer = window.setTimeout(() => {
+      const item = base.current
+      const gen = generation.current
+      if (!item || item.key !== checkpointKey) return
       lastCheckpointAt.current = Date.now()
+      const opId = `tpl-cp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
       void api
         .saveCheckpoint('template_draft', checkpointKey, {
           subject,
           stage,
           title: docRef.current.title || '未命名工坊模板',
           base_revision: docRef.current.version || 0,
+          expected_checkpoint_version: item.version,
+          operation_id: opId,
           payload: { doc: docRef.current },
         })
-        .then(() => {
+        .then((res) => {
+          if (gen !== generation.current || base.current !== item) return
+          item.version = res.checkpoint_version
           setCheckpointNotice('已自动暂存草稿 ' + new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }))
         })
-        .catch(() => {
-          setCheckpointNotice('自动暂存失败，请手动保存模板版本')
+        .catch((err) => {
+          if (gen !== generation.current || base.current !== item) return
+          if (err instanceof ApiError && (err.status === 409 || err.status === 428)) {
+            base.current = null
+            setWritableKey('')
+            setCheckpointNotice(err.message || '自动暂存检测到其他窗口更新，本窗口修改已保留并另存冲突副本')
+          } else {
+            setCheckpointNotice('自动暂存失败，请手动保存模板版本')
+          }
         })
     }, delay)
     return () => window.clearTimeout(timer)
-  }, [modified, doc, checkpointKey, subject, stage])
+  }, [modified, doc, checkpointKey, writableKey, subject, stage])
   useEffect(() => {
     return registerDirtySource({
       id: 'template-builder',
@@ -171,7 +242,7 @@ export function useEditor({
           const m = await action<Master>('/templates' + (id ? '?template_id=' + id : ''), body)
           replace(m)
           bump((r) => r + 1)
-          void api.deleteCheckpoint('template_draft', checkpointKey).catch(() => {})
+          clearOwnCheckpoint()
           return true
         } catch {
           return false
@@ -180,7 +251,7 @@ export function useEditor({
       discard: () => {
         modify(false)
         dirty(false)
-        void api.deleteCheckpoint('template_draft', checkpointKey).catch(() => {})
+        clearOwnCheckpoint()
       },
     })
   }, [doc.title, nodes, checkpointKey])
@@ -247,7 +318,7 @@ export function useEditor({
       replace(m)
       bump(rev + 1)
       setCheckpointNotice('')
-      void api.deleteCheckpoint('template_draft', checkpointKey).catch(() => {})
+      clearOwnCheckpoint()
       note('已保存第 ' + m.version + ' 版，可派发给学生。', 'success')
     })
   }

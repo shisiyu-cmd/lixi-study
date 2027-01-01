@@ -82,6 +82,7 @@ jobs:
           npm --prefix frontend ci
           npm --prefix frontend run build
           node frontend/scripts/verify-mini.mjs
+          node --experimental-strip-types frontend/scripts/verify-review-draft.mjs
 
   windows-package:
     name: Windows x64 package and isolated desktop smoke test

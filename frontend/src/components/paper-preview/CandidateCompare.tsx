@@ -112,11 +112,23 @@ export function CandidateCompare({
           size="sm"
           variant={data?.include_open_bank ? 'primary' : 'glass'}
           disabled={loading || applying}
-          title="切换是否在候选中联动检索 10.7 万本地题包的同考点带解析题"
+          title={
+            data?.open_bank_status && !data.open_bank_status.available
+              ? data.open_bank_status.message || '当前环境未安装外部题包'
+              : '切换是否在候选中联动检索 10.7 万本地题包的同考点带解析题'
+          }
           onClick={() => onReload({ mode: 'same_node', include_open_bank: !data?.include_open_bank })}
         >
           联动本地题包
-          {typeof data?.open_bank_available_count === 'number' ? `（${data.open_bank_available_count}）` : ''}
+          {data?.open_bank_status && !data.open_bank_status.available
+            ? data.open_bank_status.status === 'corrupt'
+              ? '（损坏）'
+              : data.open_bank_status.status === 'empty'
+                ? '（空）'
+                : '（未安装）'
+            : typeof data?.open_bank_available_count === 'number'
+              ? `（${data.open_bank_available_count}）`
+              : ''}
         </Button>
         <Button
           type="button"
@@ -130,6 +142,12 @@ export function CandidateCompare({
           换一批
         </Button>
       </div>
+
+      {!loading && !error && data?.include_open_bank && data.open_bank_status?.status === 'partial' && (
+        <p role="status" className="rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          部分题包不可用。{data.open_bank_available_count ? '已检索可用题包和内置题库。' : '此考点未命中可用外部题，当前仅检索内置题库。'}
+        </p>
+      )}
 
       {loading && (
         <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
@@ -171,6 +189,16 @@ export function CandidateCompare({
                 onClick={() => onReload({ mode: 'same_node', allow_cross_tier: true })}
               >
                 放宽难度查看（{data.cross_tier_available_count}）
+              </Button>
+            )}
+            {data.include_open_bank && data.open_bank_status && !data.open_bank_status.available && (
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                onClick={() => onReload({ mode: 'same_node', include_open_bank: false })}
+              >
+                改用本地内置题库换题
               </Button>
             )}
             {(data.open_bank_available_count ?? 0) > 0 && !data.include_open_bank && (

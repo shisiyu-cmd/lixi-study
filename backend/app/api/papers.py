@@ -848,6 +848,12 @@ def replace_question(db, p, index, body, *, actor_id=None):
         if new_item is None:
             raise HTTPException(422, "该模块在当前条件下暂无更多不重复题目，请更换难度或模式")
     else:
+        if body.include_open_bank:
+            from app.services.open_bank import inspect_open_bank_status
+
+            ob_st = inspect_open_bank_status(node.stage, node.subject)
+            if not ob_st["available"]:
+                raise HTTPException(422, ob_st["message"] or "所选外部题包不可用，已拒绝静默替换。")
         # Strictly same_node replacement across all verified same-node pools, avoiding every stem on the paper
         # Relax only the history, oldest first. Never relax the live paper constraint.
         for offset in range(len(recent) + 1):

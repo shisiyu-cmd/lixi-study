@@ -25,8 +25,8 @@ PRODUCT_NAME = "理析学情"
 APP_BUNDLE_NAME = "理析学情.app"
 EXECUTABLE_NAME = "LixiStudy"
 BUNDLE_ID = "com.lixistudy.desktop"
-PRODUCT_VERSION = "1.2.5"
-SCHEMA_VERSION = 9
+PRODUCT_VERSION = "1.2.6"
+SCHEMA_VERSION = 10
 
 STANDALONE_PYTHONS: dict[str, tuple[str, str]] = {
     "arm64": (

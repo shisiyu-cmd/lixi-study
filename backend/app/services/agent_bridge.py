@@ -3165,6 +3165,7 @@ MCP_TOOLS_SPEC: list[dict[str, Any]] = [
                 "mode": {"type": "string", "enum": ["same_node", "same_module", "renumber"], "default": "same_node"},
                 "allow_seen": {"type": "boolean", "default": False},
                 "allow_cross_tier": {"type": "boolean", "default": False},
+                "include_open_bank": {"type": "boolean", "default": False},
             },
         },
     },
@@ -4074,6 +4075,7 @@ def execute_mcp_tool(
             item_ref=str(args["item_ref"]), mode=str(args.get("mode") or "same_node"),
             allow_seen=bool(args.get("allow_seen", False)),
             allow_cross_tier=bool(args.get("allow_cross_tier", False)),
+            include_open_bank=bool(args.get("include_open_bank", False)),
         )
         return {
             "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],

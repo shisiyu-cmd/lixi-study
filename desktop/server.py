@@ -58,6 +58,8 @@ _EXPECTED_TABLES = {
     "audit_logs",
     "workspace_states",
     "workspace_checkpoints",
+    "workspace_checkpoint_receipts",
+    "workspace_checkpoint_conflicts",
     "desktop_tasks",
     "agent_tokens",
     "agent_jobs",

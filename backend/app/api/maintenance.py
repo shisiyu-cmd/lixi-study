@@ -211,6 +211,8 @@ def _prune_backup_db_to_tenant(conn: sqlite3.Connection, tenant_id: int) -> None
         "tenant_knowledge_cards",
         "audit_logs",
         "desktop_tasks",
+        "workspace_checkpoint_conflicts",
+        "workspace_checkpoint_receipts",
         "workspace_checkpoints",
         "workspace_states",
         "exam_parse_cache",

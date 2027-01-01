@@ -231,7 +231,7 @@ export function DesktopUpdaterCard({
               ) : null}
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              当前版本 <code className="font-mono text-slate-700">v{info?.current_version || '1.2.5'}</code>
+              当前版本 <code className="font-mono text-slate-700">v{info?.current_version || '1.2.6'}</code>
               {info?.current_build_id ? (
                 <span className="font-mono text-[11px] text-slate-400">（{info.current_build_id}）</span>
               ) : null}
